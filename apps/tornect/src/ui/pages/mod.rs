@@ -7330,4 +7330,366 @@ mod tests {
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
     }
+
+    /// The first run's artboard: while this computer's ID is being
+    /// published, as the hosting line says it (launching, or launched with
+    /// its descriptor not out yet), Home's ID card says it cannot be reached
+    /// yet; not while waiting for Tor (a window that only connects waits for
+    /// ever), not once reachable, not while Tor keeps trying or after it gave
+    /// up, and not when requests are off.
+    #[test]
+    fn home_says_the_id_cannot_be_reached_until_published() {
+        use tornect_signal::OnionPhase;
+        assert_eq!(
+            home::UNTIL_PUBLISHED,
+            "Others can reach this ID once it is published. Until then, you can copy it, but \
+             connections to it will not arrive yet."
+        );
+        let published = |reachable, phase| Hosting::Published {
+            reachable,
+            phase,
+            state: "Bootstrapping".to_owned(),
+            problem: None,
+        };
+        for (hosting, said) in [
+            (Hosting::Publishing, true),
+            (published(false, OnionPhase::Starting), true),
+            (Hosting::Waiting, false),
+            (published(true, OnionPhase::Reachable), false),
+            (published(false, OnionPhase::Trying), false),
+            (published(false, OnionPhase::Broken), false),
+            (
+                Hosting::Off("another Tornect answers here".to_owned()),
+                false,
+            ),
+        ] {
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let mut model = at_rest();
+                    model.hosting = hosting.clone();
+                    let window = Window::new(model, Page::Home, theme, size);
+                    let case = format!("{hosting:?} {theme:?} {size:?}");
+                    assert_eq!(has_text(&window, home::UNTIL_PUBLISHED), said, "{case}");
+                    assert_eq!(
+                        has_text(&window, home::PUBLISHING_LINE),
+                        said,
+                        "{case}: the hosting line above it"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A state as built: its name, the model and page that show it, the page's
+    /// own state, and the texts it draws.
+    type State<T> = (&'static str, Model, Page, Form, Vec<T>);
+
+    /// The empty states as built, each with the page it is on and the texts
+    /// it draws.
+    fn empty_states() -> Vec<State<&'static str>> {
+        let mut states = Vec::new();
+        states.push((
+            "Home with no saved computer",
+            at_rest(),
+            Page::Home,
+            Form::default(),
+            vec![
+                "No saved computers yet",
+                "Connect to one by its ID above: the first time, both screens show a 6-digit \
+                 code, and once the codes match it is saved here. The address book can also keep \
+                 an ID before the first connection.",
+            ],
+        ));
+        states.push((
+            "the address book with no saved computer",
+            at_rest(),
+            Page::AddressBook,
+            Form::default(),
+            vec![
+                "No saved computers yet",
+                "Connect to a computer by its ID on Home: the first time, both screens show a \
+                 6-digit code, and once the codes match it is listed here. Or add one by its ID \
+                 with Add computer.",
+            ],
+        ));
+        let mut search = Form::default();
+        search.book.search = "zzzz".to_owned();
+        states.push((
+            "a search with no match",
+            with_book(false),
+            Page::AddressBook,
+            search,
+            vec!["Nothing in the address book matches the search."],
+        ));
+        for (history, text) in [
+            (true, "No connections kept yet."),
+            (
+                false,
+                "History is off: no list of recent connections is kept.",
+            ),
+        ] {
+            let mut model = with_book(false);
+            model.book.recent.clear();
+            model.book.history = history;
+            let mut form = Form::default();
+            form.book.tab = Tab::Recent;
+            states.push((
+                "Recent with nothing kept",
+                model,
+                Page::AddressBook,
+                form,
+                vec![text],
+            ));
+        }
+        let mut devices = with_book(false);
+        devices.book.devices.clear();
+        let mut form = Form::default();
+        form.book.tab = Tab::Devices;
+        states.push((
+            "Devices with none paired",
+            devices,
+            Page::AddressBook,
+            form,
+            vec![
+                "No device has paired with this computer yet",
+                "A device that connects here for the first time pairs first: a 6-digit code on \
+                 both screens, and your yes.",
+            ],
+        ));
+        let mut sessions = at_rest();
+        sessions.sessions = Some(Vec::new());
+        states.push((
+            "Sessions with none recorded",
+            sessions,
+            Page::Sessions,
+            Form::default(),
+            vec![sessions::NONE_YET],
+        ));
+        let mut security = at_rest();
+        security.manager = Some(super::super::model::Manager {
+            readiness: vec![("panic_key", tornect_core::unattended::readiness::Probe::Ok)],
+            ..super::super::model::Manager::default()
+        });
+        let mut form = Form::default();
+        form.settings.section = settings::Section::Security;
+        states.push((
+            "Security with no device",
+            security,
+            Page::Settings,
+            form,
+            vec![settings::security::NO_DEVICE],
+        ));
+        states
+    }
+
+    /// The error states as built, each with the page it is on and the texts
+    /// it draws (the details from below are the tests' own words).
+    fn error_states() -> Vec<State<String>> {
+        use super::super::model::{ClientStage, Dial, Failure};
+        let mut states = Vec::new();
+        let mut check = with_book(false);
+        let id = office(&check);
+        check.book.checks = vec![(id, Check::Unreachable("timed out".to_owned()))];
+        let mut form = Form::default();
+        form.book.selected = Some(id);
+        states.push((
+            "the check that got no answer",
+            check,
+            Page::AddressBook,
+            form,
+            vec!["No answer: timed out".to_owned()],
+        ));
+        let mut unread = at_rest();
+        unread.sessions = Some(Vec::new());
+        unread.sessions_partial = true;
+        states.push((
+            "Sessions with part of the log unread",
+            unread,
+            Page::Sessions,
+            Form::default(),
+            vec![sessions::PART_UNREADABLE.to_owned()],
+        ));
+        let mut install = at_rest();
+        install.manager = Some(super::super::model::Manager {
+            installed: None,
+            ..one_device()
+        });
+        states.push((
+            "General when the install could not be read",
+            install,
+            Page::Settings,
+            Form::default(),
+            vec![
+                "Whether Tornect is installed could not be read.".to_owned(),
+                settings::general::INSTALL_HOW.to_owned(),
+            ],
+        ));
+        // Tor's failure in the window's own words (B02), not Tor's.
+        let mut tor = at_rest();
+        tor.tor = TorState::Failed(super::super::backend::TOR_DOWN.to_owned());
+        states.push((
+            "Tor failing",
+            tor,
+            Page::Home,
+            Form::default(),
+            vec![format!(
+                "Tor: not reachable. {}",
+                super::super::backend::TOR_DOWN
+            )],
+        ));
+        let mut off = at_rest();
+        off.hosting = Hosting::Off("another Tornect answers here".to_owned());
+        states.push((
+            "requests off",
+            off,
+            Page::Home,
+            Form::default(),
+            vec!["Incoming requests: off (another Tornect answers here)".to_owned()],
+        ));
+        // Arti's state and problem are Recent activity's, not this line's.
+        let mut unreachable = at_rest();
+        unreachable.hosting = Hosting::Published {
+            reachable: false,
+            phase: tornect_signal::OnionPhase::Trying,
+            state: "Recovering".to_owned(),
+            problem: Some("no circuit yet".to_owned()),
+        };
+        states.push((
+            "not reachable yet",
+            unreachable,
+            Page::Home,
+            Form::default(),
+            vec![home::PUBLISH_TRYING_LINE.to_owned()],
+        ));
+        for failure in [
+            Failure::Unreachable,
+            Failure::CodesDiffer,
+            Failure::Denied,
+            Failure::TimedOut,
+            Failure::VersionMismatch,
+        ] {
+            let mut stopped = at_rest();
+            stopped.client = ClientStage::Ended("the stage's own words".to_owned());
+            stopped.dial = Dial {
+                id: Some(TornectId::from_bytes([0; 32])),
+                since: Some(Instant::now()),
+                paired_now: true,
+                failed: Some((failure, 1)),
+                unattended: false,
+                went_live: false,
+            };
+            states.push((
+                "the connect stepper stopped",
+                stopped,
+                Page::Home,
+                Form::default(),
+                vec![failure.title().to_owned(), failure.advice().to_owned()],
+            ));
+        }
+        states
+    }
+
+    /// `form`'s page state copied into a window's own (`Form` holds what the
+    /// window remembers of its cards, which a test does not set).
+    fn window_with(
+        model: Model,
+        page: Page,
+        form: &Form,
+        theme: egui::Theme,
+        size: (f32, f32),
+    ) -> Window {
+        let mut window = Window::new(model, page, theme, size);
+        window.form.book.search.clone_from(&form.book.search);
+        window.form.book.tab = form.book.tab;
+        window.form.book.selected = form.book.selected;
+        window.form.settings.section = form.settings.section;
+        window.pass(Vec::new());
+        window.pass(Vec::new());
+        window
+    }
+
+    /// The redesign's empty states: each draws its texts as built, in both
+    /// themes, at both sizes.
+    #[test]
+    fn every_empty_state_draws_its_text() {
+        for (what, model, page, form, texts) in empty_states() {
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let window = window_with(model.clone(), page, &form, theme, size);
+                    for text in &texts {
+                        assert!(has_text(&window, text), "{what} {theme:?} {size:?}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The redesign's error states: each draws its texts as built, in both
+    /// themes, at both sizes.
+    #[test]
+    fn every_error_state_draws_its_text() {
+        // The viewer's own: its toast, drawn by the viewer's tests.
+        assert_eq!(
+            super::super::screenshot::NOT_SAVED,
+            "The screenshot could not be saved."
+        );
+        for (what, model, page, form, texts) in error_states() {
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let window = window_with(model.clone(), page, &form, theme, size);
+                    for text in &texts {
+                        assert!(has_text(&window, text), "{what} {theme:?} {size:?}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// No empty or error state names a host, a path or an ID: what each
+    /// draws holds none of the made-up book's names, no path separator and
+    /// no group of an ID; while this screen is shared, the book's pages show
+    /// their hidden card.
+    #[test]
+    fn no_empty_or_error_state_names_a_host_a_path_or_an_id() {
+        let book = with_book(false);
+        let names: Vec<String> = book.book.computers.iter().map(|c| c.title()).collect();
+        let groups = TornectId::from_bytes([0; 32]).display_groups();
+        let first_group = groups
+            .split_whitespace()
+            .next()
+            .expect("a group")
+            .to_owned();
+        let empty = empty_states()
+            .into_iter()
+            .map(|(what, model, page, form, texts)| {
+                (
+                    what,
+                    model,
+                    page,
+                    form,
+                    texts.into_iter().map(str::to_owned).collect(),
+                )
+            });
+        for (what, model, page, form, texts) in empty.chain(error_states()) {
+            for text in &texts {
+                // The install command names the program in its own folder
+                // (`./tornect`, `.\tornect`), no path of this computer.
+                let bare = text.replace("./tornect", "").replace(".\\tornect", "");
+                assert!(
+                    !bare.contains('/') && !bare.contains('\\'),
+                    "{what}: {text}"
+                );
+                assert!(!text.contains(&first_group), "{what}: {text}");
+                for name in &names {
+                    assert!(!text.contains(name.as_str()), "{what}: {text}");
+                }
+            }
+            if page == Page::AddressBook {
+                let mut shared = model;
+                shared.hosted_elsewhere = true;
+                let window = window_with(shared, page, &form, egui::Theme::Dark, WIDE);
+                assert!(has_text(&window, HIDDEN_WHILE_SHARED), "{what}");
+            }
+        }
+    }
 }

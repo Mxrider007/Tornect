@@ -464,6 +464,12 @@ fn id_card(
                 Icon::ShieldCheck,
                 hosting_line(t, &model.hosting, hosting_retry),
             );
+            // Only while the ID is being published, as the hosting line
+            // says it: a window that only connects stays at "waiting" for
+            // ever, where the sentence would not be true.
+            if publishing(&model.hosting) {
+                status_line(ui, Icon::Info, (UNTIL_PUBLISHED.to_owned(), t.text_muted));
+            }
             retry_button(ui, model, actions);
             needs = content_height(ui, top) + CARD_FRAME_HEIGHT;
         });
@@ -833,6 +839,26 @@ pub(super) const PUBLISH_TRYING_LINE: &str =
 
 /// The hosting line once Tor gave up publishing this ID.
 pub(super) const PUBLISH_BROKEN_LINE: &str = "Incoming requests: publishing this ID failed";
+
+/// What Home's ID card adds while this computer's ID is being published
+/// (the first run's artboard): nothing can reach it yet.
+pub(super) const UNTIL_PUBLISHED: &str = "Others can reach this ID once it is published. Until \
+    then, you can copy it, but connections to it will not arrive yet.";
+
+/// Whether this ID is being published, as the hosting line says it
+/// ([`PUBLISHING_LINE`]): launching, or launched with its descriptor not out
+/// yet.
+fn publishing(hosting: &Hosting) -> bool {
+    matches!(
+        hosting,
+        Hosting::Publishing
+            | Hosting::Published {
+                reachable: false,
+                phase: OnionPhase::Starting,
+                ..
+            }
+    )
+}
 
 /// The hosting line, in words and colour. One label, whatever the state:
 /// the promise it makes must stay true (SLICE-E E1-5). `retry`: how long
