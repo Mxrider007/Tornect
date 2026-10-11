@@ -595,7 +595,8 @@ pub(super) fn clock(since: Instant, now: Instant) -> String {
 /// and chat card), the open questions, the page and the sidebar. The
 /// keyboard reaches them in that order: the banner's Stop, the strip and the
 /// chat, the questions (a refusal first in each), the page, and last the
-/// navigation, whose room is reserved first and filled after the page.
+/// navigation, whose room is reserved first and filled after the page; while
+/// a question is open, only the banner's Stop and the question.
 pub fn main_window(
     ui: &mut egui::Ui,
     model: &Model,
@@ -613,6 +614,21 @@ pub fn main_window(
     }
     let window = ui.max_rect().width();
     let mut below = ui.max_rect();
+    let asking = !model.popups.is_empty() || model.confirm.is_some();
+    // While a question is open the focus keys are the window's: egui would
+    // hand the focus on to the page in the middle of this pass, so its own
+    // move is cancelled here, before anything is drawn, and the focus moves
+    // among the banner's Stop and the question's stops once they are drawn,
+    // before the page is.
+    let focus_move = if asking { focus_key(ui) } else { None };
+    if focus_move.is_some() {
+        ui.ctx()
+            .memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+    let layer = ui.layer_id();
+    let drawn_before = ui
+        .ctx()
+        .viewport(|v| v.this_pass.widgets.get_layer(layer).count());
     if !model.sharing.is_empty() {
         let banner = egui::Panel::top("sharing")
             .frame(
@@ -678,7 +694,6 @@ pub fn main_window(
             rect
         })
         .inner;
-    let asking = !model.popups.is_empty() || model.confirm.is_some();
     if !asking {
         form.sheet_view = None;
     }
@@ -699,6 +714,7 @@ pub fn main_window(
             // page, so the keyboard and a screen reader reach it first.
             if asking {
                 sheet = Some(request_sheet(ui, model, form, now, actions));
+                keep_the_keyboard_on_the_question(ui.ctx(), layer, drawn_before, focus_move);
                 ui.add_space(8.0);
             } else {
                 // The page's widgets keep their ids whether a sheet is up or
@@ -808,6 +824,131 @@ fn direct_notice(ui: &mut egui::Ui, model: &Model, actions: &mut Vec<Action>) {
             }
         });
     });
+}
+
+/// The focus move this pass's keys ask for, by egui's own rule: Tab,
+/// Shift+Tab and the four arrows without another modifier; the last of them
+/// wins, and Escape (which clears the focus) cancels it.
+fn focus_key(ui: &egui::Ui) -> Option<egui::FocusDirection> {
+    use egui::FocusDirection as Move;
+    ui.input(|i| {
+        let mut asked = None;
+        for event in &i.events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let plain = !modifiers.any();
+            asked = match key {
+                egui::Key::Tab if plain => Some(Move::Next),
+                egui::Key::Tab if modifiers.shift_only() => Some(Move::Previous),
+                egui::Key::ArrowUp if plain => Some(Move::Up),
+                egui::Key::ArrowRight if plain => Some(Move::Right),
+                egui::Key::ArrowDown if plain => Some(Move::Down),
+                egui::Key::ArrowLeft if plain => Some(Move::Left),
+                egui::Key::Escape if plain => None,
+                _ => asked,
+            };
+        }
+        asked
+    })
+}
+
+/// While a question is open the keyboard reaches only the banner's Stop and
+/// the question's own stops (§B.2.1: its refusal first; an accept is never
+/// one): the widgets that can take the focus which `layer` gained in this
+/// pass after its first `from`, in their order. `key` moves the focus among
+/// them: Tab and Shift+Tab in that order, round from the last to the first
+/// and back; an arrow to the nearest one that way, chosen as egui chooses
+/// for its own arrows (none from a field, whose cursor takes the arrows);
+/// from outside them, to the first (Tab, Down, Right) or the last
+/// (Shift+Tab, Up, Left). Without a key nothing moves, and nothing is ever
+/// focused on its own.
+fn keep_the_keyboard_on_the_question(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    from: usize,
+    key: Option<egui::FocusDirection>,
+) {
+    use egui::FocusDirection as Move;
+    let Some(key) = key else {
+        return;
+    };
+    let stops: Vec<(egui::Id, egui::Rect)> = ctx.viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(layer)
+            .skip(from)
+            .filter(|w| w.enabled && w.sense.is_focusable())
+            .map(|w| (w.id, w.rect))
+            .collect()
+    });
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return;
+    };
+    let focused = ctx.memory(|m| m.focused());
+    let at = focused.and_then(|id| stops.iter().position(|(stop, _)| *stop == id));
+    let target = match (at, key) {
+        (Some(i), Move::Next) => Some(stops[(i + 1) % stops.len()].0),
+        (Some(i), Move::Previous) => Some(stops[(i + stops.len() - 1) % stops.len()].0),
+        (Some(i), _) if egui::text_edit::TextEditState::load(ctx, stops[i].0).is_some() => None,
+        (Some(i), arrow) => nearest(&stops, i, arrow),
+        (None, Move::Next) => Some(first.0),
+        (None, Move::Previous) => Some(last.0),
+        (None, Move::Down | Move::Right) if focused.is_some() => Some(first.0),
+        (None, Move::Up | Move::Left) if focused.is_some() => Some(last.0),
+        (None, _) => None,
+    };
+    if let Some(target) = target {
+        ctx.memory_mut(|m| m.request_focus(target));
+    }
+}
+
+/// The stop nearest to `stops[from]` in `arrow`'s direction, within 45° of
+/// it, scored as egui scores its own arrow moves (the distance over the
+/// squared cosine); `None` when no stop lies that way.
+fn nearest(
+    stops: &[(egui::Id, egui::Rect)],
+    from: usize,
+    arrow: egui::FocusDirection,
+) -> Option<egui::Id> {
+    use egui::FocusDirection as Move;
+    let toward = match arrow {
+        Move::Up => egui::Vec2::UP,
+        Move::Right => egui::Vec2::RIGHT,
+        Move::Down => egui::Vec2::DOWN,
+        Move::Left => egui::Vec2::LEFT,
+        Move::Previous | Move::Next | Move::None => return None,
+    };
+    // Along one axis: none when the ranges overlap by half the shorter one,
+    // else how far apart their centres are.
+    let apart = |a: egui::Rangef, b: egui::Rangef| {
+        if a.intersection(b).span() >= 0.5 * b.span().min(a.span()) {
+            0.0
+        } else {
+            a.center() - b.center()
+        }
+    };
+    let here = stops[from].1;
+    stops
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != from)
+        .filter_map(|(_, (id, rect))| {
+            let to = egui::vec2(
+                apart(rect.x_range(), here.x_range()),
+                apart(rect.y_range(), here.y_range()),
+            );
+            let cos = to.normalized().dot(toward);
+            (cos >= 0.5_f32.sqrt()).then(|| (to.length() / (cos * cos), *id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id)| id)
 }
 
 /// The id of the prompt's password field.

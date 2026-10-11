@@ -172,6 +172,8 @@ mod tests {
         /// How far the window's clock has moved past its five seconds.
         later: Duration,
         nodes: Vec<Node>,
+        /// The node that has the keyboard after the last pass, if any.
+        focused: Option<Node>,
     }
 
     impl Window {
@@ -189,6 +191,7 @@ mod tests {
                 start: Instant::now(),
                 later: Duration::ZERO,
                 nodes: Vec::new(),
+                focused: None,
             };
             // The fonts are active from the second pass; a third lays out
             // with them throughout.
@@ -213,6 +216,12 @@ mod tests {
             });
             if let Some(update) = &out.platform_output.accesskit_update {
                 self.nodes = update.nodes.iter().map(|(_, n)| n.clone()).collect();
+                let root = update.tree.as_ref().map(|tree| tree.root);
+                self.focused = update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == update.focus && Some(*id) != root)
+                    .map(|(_, n)| n.clone());
             }
             out.drop_without_applying_deltas();
             actions
@@ -5978,6 +5987,7 @@ mod tests {
                 start: Instant::now(),
                 later: Duration::ZERO,
                 nodes: Vec::new(),
+                focused: None,
             };
             // The scale takes effect in the first pass and the fonts at it in
             // the second; a third lays out with them throughout.
@@ -6276,5 +6286,317 @@ mod tests {
                 "at {scale}: still waiting a second after the move"
             );
         }
+    }
+
+    impl Window {
+        /// `key` pressed and released in one pass with `modifiers` held.
+        fn key_with(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> Vec<Action> {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.pass(vec![event(true), event(false)])
+        }
+    }
+
+    /// The keys that move the keyboard's focus: Tab, Shift+Tab and the four
+    /// arrows; and Escape, which clears it.
+    const FOCUS_KEYS: [(egui::Key, egui::Modifiers); 7] = [
+        (egui::Key::Tab, egui::Modifiers::NONE),
+        (egui::Key::Tab, egui::Modifiers::SHIFT),
+        (egui::Key::ArrowUp, egui::Modifiers::NONE),
+        (egui::Key::ArrowDown, egui::Modifiers::NONE),
+        (egui::Key::ArrowLeft, egui::Modifiers::NONE),
+        (egui::Key::ArrowRight, egui::Modifiers::NONE),
+        (egui::Key::Escape, egui::Modifiers::NONE),
+    ];
+
+    /// Every sheet with a question open, alone and with this screen shared
+    /// (the banner's Stop above it).
+    fn open_questions() -> Vec<(String, Model)> {
+        let mut found = Vec::new();
+        for sheet in every_sheet() {
+            let model = with_sheet(sheet);
+            if model.popups.is_empty() && model.confirm.is_none() {
+                continue;
+            }
+            found.push((format!("{sheet:?}"), model.clone()));
+            found.push((format!("{sheet:?} shared"), with_banner(model)));
+        }
+        found
+    }
+
+    /// The open question's refusal in the last pass.
+    fn the_refusal(window: &Window) -> egui::accesskit::Rect {
+        trust_buttons(window)
+            .into_iter()
+            .find(|(label, _)| REFUSALS.contains(label))
+            .map(|(_, b)| b)
+            .expect("a refusal")
+    }
+
+    /// Whether `node` is one the keyboard may reach while a question is
+    /// open: the banner's Stop, the question's refusal, or a field of the
+    /// question (above its refusal's row and right of the sidebar). The page
+    /// lies below the question and the sidebar left of it.
+    fn of_the_question(node: &Node, refusal: egui::accesskit::Rect) -> bool {
+        let b = node.bounds().expect("bounds");
+        node.label() == Some("Stop sharing")
+            || (node.role() == Role::Button && node.label().is_some_and(|l| REFUSALS.contains(&l)))
+            || (node.role() == Role::TextInput && b.y1 <= refusal.y0 && b.x0 >= refusal.x0)
+    }
+
+    /// The focused node as the tests name it: its role, label and place.
+    fn focus_of(window: &Window) -> Option<String> {
+        window.focused.as_ref().map(|n| {
+            let b = n.bounds().expect("bounds");
+            format!(
+                "{:?} {:?} at ({:.1}, {:.1})",
+                n.role(),
+                n.label(),
+                b.x0,
+                b.y0
+            )
+        })
+    }
+
+    /// Tab until the question's refusal has the keyboard (its last stop).
+    fn tab_to_the_refusal(window: &mut Window, case: &str) {
+        for _ in 0..4 {
+            assert!(window.key(egui::Key::Tab).is_empty(), "{case}");
+            if window
+                .focused
+                .as_ref()
+                .is_some_and(|n| n.label().is_some_and(|l| REFUSALS.contains(&l)))
+            {
+                return;
+            }
+        }
+        panic!("{case}: Tab never reached the refusal");
+    }
+
+    /// Whether every action in `asked` refuses: the question's refusal or
+    /// the banner's Stop.
+    fn only_refusals(asked: &[Action]) -> bool {
+        asked.iter().all(|a| {
+            matches!(
+                a,
+                Action::Session {
+                    decision: SessionDecision::Deny,
+                    ..
+                } | Action::Pair {
+                    decision: tornect_signal::pairing::PairDecision::Reject,
+                    ..
+                } | Action::Confirm { matched: false, .. }
+                    | Action::Ask { allow: false, .. }
+                    | Action::StopSharing
+            )
+        })
+    }
+
+    /// Whether `action` accepts a question: allows a session, pairs, says
+    /// the codes match, or goes on to an administrator answer or a password.
+    fn accepts(action: &Action) -> bool {
+        matches!(
+            action,
+            Action::Session {
+                decision: SessionDecision::AllowOnce
+                    | SessionDecision::AllowOnceViewOnly
+                    | SessionDecision::AllowOnceAdmin,
+                ..
+            } | Action::Pair {
+                decision: tornect_signal::pairing::PairDecision::Accept { .. },
+                ..
+            } | Action::PairCode { .. }
+                | Action::Confirm { matched: true, .. }
+                | Action::AdminConfirm { .. }
+                | Action::AdminPrompt { .. }
+                | Action::SubmitPrompt { .. }
+                | Action::Ask { allow: true, .. }
+        )
+    }
+
+    /// What the page and the sidebar keep in the window's state (not the
+    /// question's own fields), to compare before and after keys.
+    fn page_state(form: &Form) -> String {
+        format!(
+            "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+            form.page,
+            form.connect_to,
+            form.copied,
+            form.qr,
+            form.book,
+            form.settings,
+            form.first_name,
+            form.ua,
+            form.log_folder_shown
+        )
+    }
+
+    /// §B.2.1 and the redesign §4: while a question is open, Tab and
+    /// Shift+Tab reach only the banner's Stop and the question (its refusal
+    /// first among the answers), round and round, never the page or the
+    /// sidebar; nothing has the keyboard before a key.
+    #[test]
+    fn with_a_sheet_open_tab_never_reaches_the_page_or_the_sidebar() {
+        for (case, model) in open_questions() {
+            for page in [Page::Home, Page::Settings] {
+                for theme in THEMES {
+                    for size in [WIDE, NARROW] {
+                        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+                            let mut window = Window::new(model.clone(), page, theme, size);
+                            assert!(window.focused.is_none(), "{case}: focused on its own");
+                            let refusal = the_refusal(&window);
+                            for presses in 1..=12 {
+                                let asked = window.key_with(egui::Key::Tab, modifiers);
+                                assert!(asked.is_empty(), "{case}: {asked:?}");
+                                let focused = window.focused.as_ref().unwrap_or_else(|| {
+                                    panic!("{case} {page:?}: nothing after {presses} Tab(s)")
+                                });
+                                assert!(
+                                    of_the_question(focused, refusal),
+                                    "{case} {page:?} {theme:?} {size:?}, {modifiers:?}: Tab {presses} \
+                                     reached {:?}",
+                                    focus_of(&window)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// While a question is open the four arrows, from its refusal, move the
+    /// keyboard only among the banner's Stop and the question.
+    #[test]
+    fn with_a_sheet_open_the_arrows_stay_on_the_sheet() {
+        let arrows = [
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+        ];
+        for (case, model) in open_questions() {
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let mut runs: Vec<Vec<egui::Key>> =
+                        arrows.iter().map(|arrow| vec![*arrow; 12]).collect();
+                    runs.push(arrows.iter().cycle().take(12).copied().collect());
+                    for run in runs {
+                        let mut window = Window::new(model.clone(), Page::Home, theme, size);
+                        tab_to_the_refusal(&mut window, &case);
+                        let refusal = the_refusal(&window);
+                        for (i, arrow) in run.iter().enumerate() {
+                            assert!(window.key(*arrow).is_empty(), "{case}");
+                            let focused = window.focused.as_ref().unwrap_or_else(|| {
+                                panic!("{case}: nothing has the keyboard after {arrow:?}")
+                            });
+                            assert!(
+                                of_the_question(focused, refusal),
+                                "{case} {theme:?} {size:?}: {arrow:?} ({}) reached {:?}",
+                                i + 1,
+                                focus_of(&window)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// While a question is open, a key after Tab from its last stop reaches
+    /// no widget of the page or the sidebar, in the next pass or in Tab's own:
+    /// Space, Enter and a typed letter answer nothing but a refusal, change
+    /// no field and flip no switch of the page.
+    #[test]
+    fn with_a_sheet_open_a_key_after_tab_reaches_no_page_widget() {
+        let press = |key| {
+            [true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+        };
+        let keys: Vec<egui::Event> = press(egui::Key::Space)
+            .into_iter()
+            .chain(press(egui::Key::Enter))
+            .chain([egui::Event::Text("x".to_owned())])
+            .collect();
+        for (case, model) in open_questions() {
+            for page in [Page::Home, Page::AddressBook, Page::Settings] {
+                for same_pass in [false, true] {
+                    let mut window = Window::new(model.clone(), page, egui::Theme::Dark, WIDE);
+                    tab_to_the_refusal(&mut window, &case);
+                    let before = page_state(&window.form);
+                    let asked = if same_pass {
+                        window.pass(
+                            press(egui::Key::Tab)
+                                .into_iter()
+                                .chain(keys.clone())
+                                .collect(),
+                        )
+                    } else {
+                        let mut asked = window.key(egui::Key::Tab);
+                        asked.extend(window.pass(keys.clone()));
+                        asked
+                    };
+                    let case = format!("{case} {page:?}, in Tab's own pass {same_pass}");
+                    assert!(only_refusals(&asked), "{case}: {asked:?}");
+                    assert_eq!(page_state(&window.form), before, "{case}");
+                }
+            }
+        }
+    }
+
+    /// M1-50 with the keyboard kept on an open question: from no focus, every
+    /// focus each of Tab, Shift+Tab, the four arrows and Escape reaches, one
+    /// key at a time, is reached in a fresh window and Space and Enter are
+    /// pressed there: no accept answers, on any sheet or stage.
+    #[test]
+    fn no_run_of_keys_reaches_an_accept() {
+        let mut windows = 0;
+        for (case, model) in open_questions() {
+            let mut seen = std::collections::HashSet::new();
+            let mut paths = std::collections::VecDeque::from([Vec::new()]);
+            while let Some(path) = paths.pop_front() {
+                let replay = |path: &[(egui::Key, egui::Modifiers)]| {
+                    let mut window =
+                        Window::new(model.clone(), Page::Home, egui::Theme::Dark, WIDE);
+                    let mut asked = Vec::new();
+                    for (key, modifiers) in path {
+                        asked.extend(window.key_with(*key, *modifiers));
+                    }
+                    (window, asked)
+                };
+                let (window, asked) = replay(&path);
+                windows += 1;
+                assert!(asked.is_empty(), "{case}: {path:?} asked {asked:?}");
+                if !seen.insert(focus_of(&window)) {
+                    continue;
+                }
+                for confirm in [egui::Key::Space, egui::Key::Enter] {
+                    let (mut window, _) = replay(&path);
+                    windows += 1;
+                    let asked = window.key(confirm);
+                    assert!(
+                        !asked.iter().any(accepts),
+                        "{case}: {path:?} then {confirm:?}: {asked:?}"
+                    );
+                }
+                for key in FOCUS_KEYS {
+                    let mut next = path.clone();
+                    next.push(key);
+                    paths.push_back(next);
+                }
+            }
+            assert!(seen.len() >= 2, "{case}: {seen:?}");
+        }
+        assert!(windows > 100, "{windows}");
     }
 }
