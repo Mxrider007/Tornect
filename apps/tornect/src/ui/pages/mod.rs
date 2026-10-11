@@ -2492,8 +2492,8 @@ mod tests {
     }
 
     /// The code field of a sheet whose alarm fired never takes the focus by
-    /// itself: a sheet that appears while the connect field has it leaves it
-    /// there, and typing goes on into that field.
+    /// itself: a sheet that appears while the connect field has it takes the
+    /// keyboard from that field and gives it to nothing.
     #[test]
     fn a_code_field_never_takes_the_focus() {
         use super::super::preview::Sheet;
@@ -2520,7 +2520,7 @@ mod tests {
         }
         assert!(has_text(&window, "Looks like your saved device"));
         window.pass(vec![egui::Event::Text("5".to_owned())]);
-        assert_eq!(window.form.connect_to, "ab5");
+        assert_eq!(window.form.connect_to, "ab");
         assert!(window.form.codes.values().all(String::is_empty));
     }
 
@@ -6598,5 +6598,45 @@ mod tests {
             assert!(seen.len() >= 2, "{case}: {seen:?}");
         }
         assert!(windows > 100, "{windows}");
+    }
+
+    /// When a question opens, a field of the page that had the keyboard gives
+    /// it up and nothing takes it: what is typed then, in the pass the
+    /// question opens and after, reaches neither that field nor the
+    /// question's code field.
+    #[test]
+    fn typing_under_an_open_sheet_reaches_no_page_field() {
+        use super::super::preview::Sheet;
+        let mut window = Window::new(at_rest(), Page::Home, egui::Theme::Dark, WIDE);
+        let field = window
+            .nodes
+            .iter()
+            .find(|n| n.role() == Role::TextInput)
+            .and_then(Node::bounds)
+            .expect("the connect field");
+        let at = egui::pos2(
+            ((field.x0 + field.x1) / 2.0) as f32,
+            ((field.y0 + field.y1) / 2.0) as f32,
+        );
+        assert!(window.click(at).is_empty());
+        window.pass(vec![egui::Event::Text("ab".to_owned())]);
+        assert_eq!(window.form.connect_to, "ab");
+        let alarmed = with_sheet(Sheet::Alarm);
+        window.model.popups = alarmed.popups;
+        window.model.recognition = alarmed.recognition;
+        assert!(
+            window
+                .pass(vec![egui::Event::Text("5".to_owned())])
+                .is_empty()
+        );
+        assert!(
+            window
+                .pass(vec![egui::Event::Text("6".to_owned())])
+                .is_empty()
+        );
+        assert!(has_text(&window, "Looks like your saved device"));
+        assert_eq!(window.form.connect_to, "ab");
+        assert!(window.form.codes.values().all(String::is_empty));
+        assert_eq!(focus_of(&window), None);
     }
 }

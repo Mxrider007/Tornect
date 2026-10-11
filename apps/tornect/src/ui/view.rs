@@ -867,8 +867,10 @@ fn focus_key(ui: &egui::Ui) -> Option<egui::FocusDirection> {
 /// and back; an arrow to the nearest one that way, chosen as egui chooses
 /// for its own arrows (none from a field, whose cursor takes the arrows);
 /// from outside them, to the first (Tab, Down, Right) or the last
-/// (Shift+Tab, Up, Left). Without a key nothing moves, and nothing is ever
-/// focused on its own.
+/// (Shift+Tab, Up, Left). Without a key, a widget outside them that has the
+/// keyboard (a field of the page that had it when the question opened)
+/// gives it up, before the page is drawn, and nothing takes it: typing
+/// reaches nothing, and nothing is ever focused on its own.
 fn keep_the_keyboard_on_the_question(
     ctx: &egui::Context,
     layer: egui::LayerId,
@@ -876,9 +878,6 @@ fn keep_the_keyboard_on_the_question(
     key: Option<egui::FocusDirection>,
 ) {
     use egui::FocusDirection as Move;
-    let Some(key) = key else {
-        return;
-    };
     let stops: Vec<(egui::Id, egui::Rect)> = ctx.viewport(|v| {
         v.this_pass
             .widgets
@@ -888,11 +887,17 @@ fn keep_the_keyboard_on_the_question(
             .map(|w| (w.id, w.rect))
             .collect()
     });
+    let focused = ctx.memory(|m| m.focused());
+    let at = focused.and_then(|id| stops.iter().position(|(stop, _)| *stop == id));
+    let Some(key) = key else {
+        if let (Some(id), None) = (focused, at) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        return;
+    };
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
         return;
     };
-    let focused = ctx.memory(|m| m.focused());
-    let at = focused.and_then(|id| stops.iter().position(|(stop, _)| *stop == id));
     let target = match (at, key) {
         (Some(i), Move::Next) => Some(stops[(i + 1) % stops.len()].0),
         (Some(i), Move::Previous) => Some(stops[(i + stops.len() - 1) % stops.len()].0),
@@ -4163,11 +4168,14 @@ mod tests {
     }
 
     /// The review of step B11: with the notice latched, a field of the page
-    /// being typed into keeps the focus while a question comes, which the
-    /// card waits under, and goes again: the page's widgets have the same
-    /// ids whether the card is drawn or not.
+    /// being typed into keeps the focus while the card waits (this screen
+    /// shared by another Tornect here) and comes back: the page's widgets
+    /// have the same ids whether the card is drawn or not. Under a question,
+    /// which the card also waits under, the field gives up the keyboard
+    /// (decision M1-91 (3)); once the question is gone, a click puts it back
+    /// into the same field.
     #[test]
-    fn a_page_field_keeps_the_focus_while_the_notice_waits_under_a_question() {
+    fn a_page_field_keeps_its_id_while_the_notice_waits() {
         let t0 = Instant::now();
         let notice = DIRECT_NOTICE.to_owned();
         let mut model = with_popups(Vec::new());
@@ -4194,13 +4202,13 @@ mod tests {
         pass(&mut window, vec![egui::Event::Text("ab".to_owned())]);
         assert_eq!(window.form.connect_to, "ab");
 
-        window.model.popups = vec![session_popup(7, t0)];
+        window.model.hosted_elsewhere = true;
         for _ in 0..2 {
             pass(&mut window, Vec::new());
         }
         assert!(!window.texts().contains(&notice), "the card waits");
-        assert_eq!(window.ctx.memory(|m| m.focused()), field, "a question");
-        window.model.popups.clear();
+        assert_eq!(window.ctx.memory(|m| m.focused()), field, "shared");
+        window.model.hosted_elsewhere = false;
         for _ in 0..2 {
             pass(&mut window, Vec::new());
         }
@@ -4208,6 +4216,32 @@ mod tests {
         assert_eq!(window.ctx.memory(|m| m.focused()), field, "it went");
         pass(&mut window, vec![egui::Event::Text("c".to_owned())]);
         assert_eq!(window.form.connect_to, "abc", "typed into the same field");
+
+        window.model.popups = vec![session_popup(7, t0)];
+        for _ in 0..2 {
+            pass(&mut window, Vec::new());
+        }
+        assert!(!window.texts().contains(&notice), "the card waits");
+        assert_eq!(window.ctx.memory(|m| m.focused()), None, "a question");
+        window.model.popups.clear();
+        for _ in 0..2 {
+            pass(&mut window, Vec::new());
+        }
+        assert!(window.texts().contains(&notice), "the card is back");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pass(
+            &mut window,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        pass(&mut window, vec![press(false)]);
+        assert_eq!(window.ctx.memory(|m| m.focused()), field, "the same field");
+        pass(&mut window, vec![egui::Event::Text("d".to_owned())]);
+        assert_eq!(window.form.connect_to, "abcd", "typed into the same field");
     }
 
     /// Decision M1-75 (3), the final review: once capture says it lists two
