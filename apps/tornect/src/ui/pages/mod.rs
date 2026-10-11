@@ -5934,4 +5934,347 @@ mod tests {
         let window = privacy(shared, (1200.0, 2400.0));
         assert!(!anywhere(&window, PAST_SESSIONS));
     }
+
+    /// The system's display scales the window is proven at (100, 125, 150
+    /// and 200 %): egui's points per pixel. Sizes are in points.
+    const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+    /// The client area of a 1920 × 1080 screen at 150 %, under the desktop's
+    /// panel and the window's title bar.
+    const SCREEN_150: (f32, f32) = (1280.0, 640.0);
+    /// The answers of the request sheets that refuse.
+    const REFUSALS: [&str; 3] = ["Deny", "Refuse", "No"];
+    /// The answers of the request sheets that accept (pointer only).
+    const ACCEPTS: [&str; 7] = [
+        "View only",
+        "Allow control",
+        "Allow as administrator",
+        "Allow as administrator…",
+        "The codes match: pair",
+        "Yes, the codes match",
+        "Allow",
+    ];
+
+    impl Window {
+        /// The window as a monitor at display scale `scale` draws it (its
+        /// points per pixel), laid out from its first pass at that scale.
+        fn at_scale(
+            model: Model,
+            page: Page,
+            theme: egui::Theme,
+            size: (f32, f32),
+            scale: f32,
+        ) -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.set_theme(theme);
+            ctx.set_zoom_factor(scale);
+            let mut form = Form::default();
+            form.page = page;
+            let mut window = Self {
+                ctx,
+                model,
+                form,
+                size: egui::vec2(size.0, size.1),
+                start: Instant::now(),
+                later: Duration::ZERO,
+                nodes: Vec::new(),
+            };
+            // The scale takes effect in the first pass and the fonts at it in
+            // the second; a third lays out with them throughout.
+            for _ in 0..3 {
+                assert!(window.pass(Vec::new()).is_empty(), "nothing asked");
+            }
+            assert_eq!(window.ctx.pixels_per_point(), scale);
+            window
+        }
+    }
+
+    /// Every sheet and stage of `every_sheet_draws_and_keys_only_refuse`.
+    fn every_sheet() -> [super::super::preview::Sheet; 23] {
+        use super::super::preview::Sheet;
+        [
+            Sheet::New,
+            Sheet::Pinned,
+            Sheet::Alarm,
+            Sheet::Session,
+            Sheet::SessionLinux,
+            Sheet::SessionAdmin,
+            Sheet::AdminConfirm,
+            Sheet::SessionWindows,
+            Sheet::SessionFour,
+            Sheet::AdminNotGiven,
+            Sheet::SessionNoPrompt,
+            Sheet::TwoOpen,
+            Sheet::StageReaching,
+            Sheet::StagePairing,
+            Sheet::StageAsking,
+            Sheet::StageLive,
+            Sheet::StageUnreachable,
+            Sheet::StageDenied,
+            Sheet::StageCodesDiffer,
+            Sheet::UaCard,
+            Sheet::UaPrompt,
+            Sheet::UaRefused,
+            Sheet::UaLive,
+        ]
+    }
+
+    /// `model` with this screen shared: the banner above everything.
+    fn with_banner(mut model: Model) -> Model {
+        model.sharing = vec![super::super::model::Sharing {
+            session_id: "00".to_owned(),
+            label: "Laptop".to_owned(),
+            control: true,
+            unattended: false,
+            since: Instant::now(),
+            capture: None,
+            services: None,
+        }];
+        model
+    }
+
+    /// The banner's Stop and the open question's answers drawn in the last
+    /// pass, each with its rectangle: Stop, the refusal, then the accepts.
+    fn trust_buttons(window: &Window) -> Vec<(&'static str, egui::accesskit::Rect)> {
+        let mut found = Vec::new();
+        for label in std::iter::once("Stop sharing")
+            .chain(REFUSALS)
+            .chain(ACCEPTS)
+        {
+            let mut nodes = window
+                .nodes
+                .iter()
+                .filter(|n| n.role() == Role::Button && n.label() == Some(label));
+            if let Some(node) = nodes.next() {
+                assert!(nodes.next().is_none(), "two \"{label}\" on screen");
+                found.push((label, node.bounds().expect("bounds")));
+            }
+        }
+        found
+    }
+
+    /// Whether `b` lies wholly inside a window of `size` points.
+    fn wholly_inside(b: egui::accesskit::Rect, size: (f32, f32)) -> bool {
+        b.x0 >= 0.0 && b.y0 >= 0.0 && b.x1 <= f64::from(size.0) && b.y1 <= f64::from(size.1)
+    }
+
+    /// Whether `a` and `b` share any area (touching edges do not).
+    fn overlap(a: egui::accesskit::Rect, b: egui::accesskit::Rect) -> bool {
+        a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+    }
+
+    /// Whether `a` comes before `b` on screen: wholly above it, or beside it
+    /// in its row and wholly left of it.
+    fn laid_out_before(a: egui::accesskit::Rect, b: egui::accesskit::Rect) -> bool {
+        a.y1 <= b.y0 || (a.y0 < b.y1 && b.y0 < a.y1 && a.x1 <= b.x0)
+    }
+
+    /// §B.2.1 at every display scale (100, 125, 150 and 200 %): with this
+    /// screen shared and each sheet and stage open, in both themes, at the
+    /// window's sizes and in the client area of a 1920 × 1080 screen at
+    /// 150 %, the banner's Stop, the question's refusal and every accept lie
+    /// wholly inside the window and on none of the others, Stop first and the
+    /// refusal before every accept; the line above the card says how many more
+    /// questions wait.
+    #[test]
+    fn the_banner_and_every_sheets_answers_stay_in_the_window_at_every_scale() {
+        let mut cases = 0;
+        for sheet in every_sheet() {
+            let model = with_banner(with_sheet(sheet));
+            let open = model.popups.len() + usize::from(model.confirm.is_some());
+            for theme in THEMES {
+                for size in [WIDE, NARROW, SCREEN_150] {
+                    for scale in SCALES {
+                        let window =
+                            Window::at_scale(model.clone(), Page::Home, theme, size, scale);
+                        let case = format!("{sheet:?} {theme:?} {size:?} at {scale}");
+                        let drawn = trust_buttons(&window);
+                        assert_eq!(drawn.first().map(|d| d.0), Some("Stop sharing"), "{case}");
+                        let refusal = drawn.iter().find(|d| REFUSALS.contains(&d.0));
+                        assert_eq!(refusal.is_some(), open > 0, "{case}: {drawn:?}");
+                        if open > 1 {
+                            let waiting = format!("{} more waiting", open - 1);
+                            assert!(has_text(&window, &waiting), "{case}: no \"{waiting}\"");
+                        }
+                        for (label, b) in &drawn {
+                            assert!(wholly_inside(*b, size), "{case}: {label} at {b:?}");
+                        }
+                        for (i, (a, ra)) in drawn.iter().enumerate() {
+                            for (b, rb) in &drawn[i + 1..] {
+                                assert!(!overlap(*ra, *rb), "{case}: {a} {ra:?} on {b} {rb:?}");
+                            }
+                        }
+                        for (label, b) in &drawn[1..] {
+                            assert!(
+                                laid_out_before(drawn[0].1, *b),
+                                "{case}: {label} before Stop"
+                            );
+                        }
+                        for (label, b) in drawn.iter().filter(|d| ACCEPTS.contains(&d.0)) {
+                            let (refuse, r) = refusal.expect("a refusal beside every accept");
+                            assert!(laid_out_before(*r, *b), "{case}: {label} before {refuse}");
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 23 * 2 * 3 * 4);
+    }
+
+    /// A 1366 × 768 screen at 125 % and a 1920 × 1080 screen at 200 % leave
+    /// about 540 and 460 points under the desktop's panel and the window's
+    /// title bar, less than the window's 640-point minimum height: the screen
+    /// cuts the window there. With this screen shared and each sheet and stage
+    /// open, the banner's Stop, the question's refusal and every accept end
+    /// above that edge, each line at the scale of the screen that draws it, in
+    /// both themes.
+    #[test]
+    fn the_answers_stay_above_the_screens_edge_in_a_cut_window() {
+        for (size, edge, scale) in [((1093.0, 640.0), 540.0, 1.25), ((960.0, 640.0), 460.0, 2.0)] {
+            for sheet in every_sheet() {
+                let model = with_banner(with_sheet(sheet));
+                for theme in THEMES {
+                    let window = Window::at_scale(model.clone(), Page::Home, theme, size, scale);
+                    let drawn = trust_buttons(&window);
+                    assert!(!drawn.is_empty());
+                    for (label, b) in drawn {
+                        assert!(
+                            b.y1 <= edge,
+                            "{sheet:?} {theme:?} {size:?} at {scale}: {label} ends at {} \
+                             below the screen's edge at {edge}",
+                            b.y1
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The answers' targets at every display scale (UI_PLAN §9: 32 points or
+    /// more): with this screen shared and each sheet and stage open, the
+    /// banner's Stop, the question's refusal and every accept keep the size
+    /// they have at 100 %, within one physical pixel, and are at least 32
+    /// points tall.
+    #[test]
+    fn the_answers_keep_32_point_targets_at_every_scale() {
+        for sheet in every_sheet() {
+            let model = with_banner(with_sheet(sheet));
+            let at_one = Window::at_scale(model.clone(), Page::Home, egui::Theme::Dark, WIDE, 1.0);
+            let built: Vec<(&str, f64, f64)> = trust_buttons(&at_one)
+                .into_iter()
+                .map(|(label, b)| (label, b.x1 - b.x0, b.y1 - b.y0))
+                .collect();
+            for (label, _, height) in &built {
+                assert!(
+                    *height >= 32.0,
+                    "{sheet:?}: {label} is {height} points tall"
+                );
+            }
+            for scale in SCALES {
+                let window =
+                    Window::at_scale(model.clone(), Page::Home, egui::Theme::Dark, WIDE, scale);
+                let pixel = 1.0 / f64::from(scale);
+                let drawn = trust_buttons(&window);
+                assert_eq!(drawn.len(), built.len(), "{sheet:?} at {scale}");
+                for ((label, b), (built_label, width, height)) in drawn.iter().zip(&built) {
+                    assert_eq!(label, built_label, "{sheet:?} at {scale}");
+                    let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
+                    assert!(
+                        (w - width).abs() <= pixel && (h - height).abs() <= pixel && h >= 32.0,
+                        "{sheet:?} at {scale}: {label} is {w} × {h}, {width} × {height} at 100 %"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The arming's move tolerance is one point at every display scale: the
+    /// line of a second question moves the card down, and the card waits its
+    /// second again; the window widened by one point moves the centred card
+    /// by half a point (one physical pixel at most), which is no move, and
+    /// widened by four points, by two, which is.
+    #[test]
+    fn move_tolerance_is_one_point_at_every_scale() {
+        for scale in SCALES {
+            let mut model = at_rest();
+            model.popups = vec![session_question(1, "Laptop")];
+            let mut window = Window::at_scale(model, Page::Home, egui::Theme::Dark, WIDE, scale);
+            // Armed after its second.
+            window.later = Duration::from_secs(2);
+            window.pass(Vec::new());
+            let alone = window.center("Allow control");
+            // A second question arrives: its line above the card moves it.
+            window.model.popups.push(pairing_question(2));
+            window.later = Duration::from_secs(3);
+            window.pass(Vec::new());
+            window.pass(Vec::new());
+            let lower = window.center("Allow control");
+            assert!(lower.y > alone.y + 1.0, "at {scale}: the card did not move");
+            window.later = Duration::from_millis(3300);
+            assert!(
+                window.click(lower).is_empty(),
+                "at {scale}: answered right after moving"
+            );
+            window.later = Duration::from_millis(4500);
+            window.pass(Vec::new());
+            assert_eq!(
+                window.click(lower),
+                vec![Action::Session {
+                    id: 1,
+                    decision: SessionDecision::AllowOnce,
+                    pointer: true,
+                }],
+                "at {scale}: still waiting after its second"
+            );
+            // A card armed, then the window widened by one point.
+            let mut model = at_rest();
+            model.popups = vec![session_question(1, "Laptop")];
+            let mut window = Window::at_scale(model, Page::Home, egui::Theme::Dark, WIDE, scale);
+            window.later = Duration::from_secs(2);
+            window.pass(Vec::new());
+            let deny = last_bounds(&window, "Deny");
+            window.size.x += 1.0;
+            window.pass(Vec::new());
+            window.pass(Vec::new());
+            let moved = last_bounds(&window, "Deny").x0 - deny.x0;
+            assert!(
+                moved > 0.0 && moved <= 1.0,
+                "at {scale}: one point wider moved the card by {moved}"
+            );
+            assert_eq!(
+                window.click(window.center("Allow control")),
+                vec![Action::Session {
+                    id: 1,
+                    decision: SessionDecision::AllowOnce,
+                    pointer: true,
+                }],
+                "at {scale}: a move of {moved} points armed the card again"
+            );
+            let mut model = at_rest();
+            model.popups = vec![session_question(1, "Laptop")];
+            let mut window = Window::at_scale(model, Page::Home, egui::Theme::Dark, WIDE, scale);
+            window.later = Duration::from_secs(2);
+            window.pass(Vec::new());
+            let deny = last_bounds(&window, "Deny");
+            window.size.x += 4.0;
+            window.pass(Vec::new());
+            let moved = last_bounds(&window, "Deny").x0 - deny.x0;
+            assert!(
+                moved >= 2.0,
+                "at {scale}: four points wider moved the card by {moved}"
+            );
+            assert!(
+                window.click(window.center("Allow control")).is_empty(),
+                "at {scale}: a move of {moved} points did not arm the card again"
+            );
+            window.later = Duration::from_millis(3500);
+            window.pass(Vec::new());
+            assert_eq!(
+                window.click(window.center("Allow control")).len(),
+                1,
+                "at {scale}: still waiting a second after the move"
+            );
+        }
+    }
 }

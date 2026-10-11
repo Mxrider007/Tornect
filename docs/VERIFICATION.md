@@ -1128,6 +1128,28 @@ Not done, said here so that nobody reads it as done: the pause's end at 08:00 is
 source exists. (Corrected 2026-10-24: `config.toml` is replaced atomically since B14,
 `f84c4a82`, in the audit section below.)
 
+## Polish (M-UI-6 of the redesign; 2026-10-10)
+
+The polish milestone (`docs/PLAN.md` Part C row 11, as the operator ruled on 2026-10-10; decision M1-91) proves the
+trust surfaces at the system's display scales, keeps the keyboard on an open request, adds the redesign's page
+shortcuts, writes each page's Tab order, pins that no accessibility tree is published and pins the empty and error
+states; each commit gate-green on its own tree. A display scale is egui's points per pixel (1.0, 1.25, 1.5 and 2.0),
+set in the tests through egui's zoom with the system's own factor at 1.0 (a one-off measurement found the same bounds
+through the system's factor on two request sheets; no test keeps that comparison); sizes are in points: the window's 1200 × 760, the tests' 560 × 720, and the
+client areas of real screens, about 1093 × 540 (1366 × 768 at 125 %), 1280 × 640 (1920 × 1080 at 150 %) and 960 × 460
+(1920 × 1080 at 200 %), the screen less about 80 points of panel and title bar. No test opens a window or renders
+pixels.
+
+| Check | Status | Evidence |
+|---|---|---|
+| The request sheets and the banner at every display scale: with this screen shared and each sheet and stage open, in both themes, the banner's Stop, the question's refusal and every accept lie wholly inside the window and on none of the others, Stop first and the refusal before every accept; the line above the card says how many more questions wait | VERIFIED (unit, egui harness) | `pages::tests::the_banner_and_every_sheets_answers_stay_in_the_window_at_every_scale` (23 sheets and stages × 2 themes × 1200 × 760, 560 × 720 and 1280 × 640 × 4 scales) |
+| A window the screen cuts: while the window's minimum is 640 points tall, a 1366 × 768 screen at 125 % and a 1920 × 1080 screen at 200 % show only its top 540 and 460 points; Stop, the refusal and every accept end above those lines | VERIFIED (unit, egui harness) | `pages::tests::the_answers_stay_above_the_screens_edge_in_a_cut_window` (1093 × 640 at 1.25 and 960 × 640 at 2.0, each line at the scale of the screen that draws it, as the operator ruled on 2026-10-10; 23 sheets and stages × 2 themes) |
+| The accepts arm after one second of stillness at every scale, a card that moves more than one point waits its second again, and a move of one point or less (a window one point wider moves the centred card by one physical pixel at most) does not | VERIFIED (unit, egui harness) | `view::tests::the_cards_arm_after_one_second_at_every_scale`, `pages::tests::move_tolerance_is_one_point_at_every_scale` |
+| The answers' and Stop's targets keep their size at every scale, within one physical pixel, and are at least 32 points tall | VERIFIED (unit, egui harness) | `pages::tests::the_answers_keep_32_point_targets_at_every_scale` (35 points tall as built) |
+| The block window keeps Block and the seconds left inside its 460 × 190 points at every scale, a label of the most characters included | VERIFIED (unit, egui harness) | `view::tests::the_block_window_keeps_block_in_view_at_every_scale` |
+| The indicator draws the headline, the mode and the clock in full and Stop inside it at every scale, as a pill and as a square; placed at the top right of a monitor at that scale it lies wholly on the monitor | VERIFIED (unit) | `indicator::tests::the_indicator_keeps_its_mode_at_every_scale` (1366 × 768, 1920 × 1080, 2560 × 1440 and 3840 × 2160 monitors) |
+| The request sheets, the banner and the block window on real desktops at 125 %, 150 % and 200 % | NEEDS-DEVICE(linux), NEEDS-DEVICE(windows) | Recipe: set the desktop's scale to 125 %, 150 % and 200 % in turn; open `tornect gui --preview --page home --sheet session`: Deny, View only and Allow control are wholly on screen and the accepts answer only after a second; during a real session with a second device asking, the banner's Stop is wholly on screen too |
+
 ## Audit fixes (2026-10-22)
 
 | Finding | Status | Evidence |

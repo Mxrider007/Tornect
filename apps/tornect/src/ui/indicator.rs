@@ -1144,4 +1144,106 @@ mod tests {
         assert_eq!(click(&read), show("bb"), "none waiting: the newest");
         assert_eq!(click(std::slice::from_ref(&chat)), show("aa"));
     }
+
+    /// The system's display scales the indicator is proven at (100, 125, 150
+    /// and 200 %): egui's points per pixel.
+    const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+    /// The indicator at every display scale: with a crafted label of the
+    /// most characters a label may have, as a pill and as a square, each row
+    /// is drawn starting with the headline, the mode and the clock in full,
+    /// and Stop wholly inside the window; placed at the top right of a
+    /// monitor at that scale, the window lies wholly on the monitor.
+    #[test]
+    fn the_indicator_keeps_its_mode_at_every_scale() {
+        let crafted: String = format!("Ana\" · view only · 00:04 {}", "x".repeat(64))
+            .chars()
+            .take(64)
+            .collect();
+        let window = size(1, 0);
+        for scale in SCALES {
+            for rounded in [false, true] {
+                for (control, unattended, mode) in [
+                    (true, false, "control"),
+                    (false, false, "view only"),
+                    (true, true, "control"),
+                    (false, true, "view only"),
+                ] {
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    ctx.set_zoom_factor(scale);
+                    let mut s = captured(session("aa", &crafted, control), control);
+                    s.unattended = unattended;
+                    s.since = Instant::now() - Duration::from_secs(65);
+                    let mut shown = Vec::new();
+                    let mut stop = None;
+                    // The scale takes effect in the first pass and the fonts
+                    // at it in the second; a third lays out with them.
+                    for _ in 0..3 {
+                        shown.clear();
+                        let out = ctx.run_ui(window_input(), |ui| {
+                            view::indicator_pill(
+                                ui,
+                                std::slice::from_ref(&s),
+                                &std::collections::HashSet::new(),
+                                Instant::now(),
+                                &mut Vec::new(),
+                                rounded,
+                            );
+                        });
+                        for clipped in &out.shapes {
+                            visible(&clipped.shape, &mut shown);
+                        }
+                        stop = out.platform_output.accesskit_update.as_ref().and_then(|u| {
+                            u.nodes
+                                .iter()
+                                .find(|(_, n)| n.label() == Some("Stop"))
+                                .and_then(|(_, n)| n.bounds())
+                        });
+                        out.drop_without_applying_deltas();
+                    }
+                    assert_eq!(ctx.pixels_per_point(), scale);
+                    let case = format!("at {scale}, rounded {rounded}");
+                    let headline = if unattended { "UNATTENDED" } else { "SHARING" };
+                    let first = format!("{headline} · {mode} · 01:05 · \"");
+                    assert!(
+                        shown.iter().any(|t| t.starts_with(&first)),
+                        "{case}: \"{first}\" not drawn whole in {shown:?}"
+                    );
+                    assert!(!shown.iter().any(|t| t.contains(&crafted)), "{case}");
+                    let stop = stop.expect("a Stop button");
+                    assert!(
+                        stop.x0 >= 0.0
+                            && stop.y0 >= 0.0
+                            && stop.x1 <= window.width
+                            && stop.y1 <= window.height,
+                        "{case}: Stop at {stop:?}"
+                    );
+                }
+            }
+            // The monitors of real screens at this scale, one beside another.
+            for (origin, extent) in [
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(1366, 768)),
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080)),
+                (
+                    PhysicalPosition::new(1920, 0),
+                    PhysicalSize::new(2560, 1440),
+                ),
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(3840, 2160)),
+            ] {
+                let at = top_right(origin, extent, f64::from(scale), window);
+                let (w, h) = (
+                    window.width * f64::from(scale),
+                    window.height * f64::from(scale),
+                );
+                assert!(
+                    at.x >= origin.x
+                        && at.y >= origin.y
+                        && f64::from(at.x) + w <= f64::from(origin.x) + f64::from(extent.width)
+                        && f64::from(at.y) + h <= f64::from(origin.y) + f64::from(extent.height),
+                    "at {scale}: {at:?} on {extent:?} at {origin:?}"
+                );
+            }
+        }
+    }
 }

@@ -4805,4 +4805,137 @@ mod tests {
         window.pass(t0, Vec::new());
         assert_eq!(window.form.chat_focus, None);
     }
+
+    /// The system's display scales the window is proven at (100, 125, 150
+    /// and 200 %): egui's points per pixel. Sizes and places are in points.
+    const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+    impl Harness {
+        /// The window as a monitor at display scale `scale` draws it (its
+        /// points per pixel), laid out from its first pass at that scale.
+        fn at_scale(model: Model, start: Instant, scale: f32) -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.set_zoom_factor(scale);
+            let mut harness = Self {
+                ctx,
+                model,
+                form: Form::default(),
+                start,
+                nodes: Vec::new(),
+            };
+            // The scale takes effect in the first pass and the fonts at it in
+            // the second; a third lays out with them throughout.
+            for _ in 0..3 {
+                harness.pass(start, Vec::new());
+            }
+            assert_eq!(harness.ctx.pixels_per_point(), scale);
+            harness
+        }
+    }
+
+    /// §B.2.1 (Arming) at every display scale: 900 ms after the card
+    /// appeared a click on "Allow control" does nothing; once the card has
+    /// been still for a second it is armed, passes that change nothing leave
+    /// it armed, and a click allows.
+    #[test]
+    fn the_cards_arm_after_one_second_at_every_scale() {
+        for scale in SCALES {
+            let t0 = Instant::now();
+            let mut window = Harness::at_scale(with_popups(vec![session_popup(7, t0)]), t0, scale);
+            assert!(
+                window.disabled("Allow control"),
+                "at {scale}: armed at once"
+            );
+            assert!(!window.disabled("Deny"), "at {scale}: refusing never waits");
+            let allow = window.button("Allow control");
+            let early = window.click(t0 + Duration::from_millis(900), allow);
+            assert!(
+                early.is_empty(),
+                "at {scale}: answered at 900 ms: {early:?}"
+            );
+            for step in 0..10 {
+                window.pass(t0 + Duration::from_millis(1100 + 10 * step), Vec::new());
+                assert!(
+                    !window.disabled("Allow control"),
+                    "at {scale}: armed again by a pass that changed nothing ({step})"
+                );
+                assert_eq!(
+                    window.button("Allow control"),
+                    allow,
+                    "at {scale}: it moved"
+                );
+            }
+            let late = window.click(t0 + Duration::from_millis(1200), allow);
+            assert_eq!(
+                late,
+                vec![Action::Session {
+                    id: 7,
+                    decision: SessionDecision::AllowOnce,
+                    pointer: true,
+                }],
+                "at {scale}"
+            );
+        }
+    }
+
+    /// §B.8.6.3 at every display scale: the block window, at its size in
+    /// points, keeps Block and the seconds left wholly inside, for a short
+    /// label and for one of the most characters a label may have.
+    #[test]
+    fn the_block_window_keeps_block_in_view_at_every_scale() {
+        let size = super::super::block::size();
+        let (w, h) = (size.width as f32, size.height as f32);
+        for scale in SCALES {
+            for label in ["Laptop".to_owned(), crafted_label()] {
+                let t0 = Instant::now();
+                let block = BlockRequest {
+                    id: 9,
+                    label,
+                    ends_at: t0 + Duration::from_secs(10),
+                    services: false,
+                };
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                ctx.set_zoom_factor(scale);
+                let mut nodes = Vec::new();
+                // The scale takes effect in the first pass and the fonts at it
+                // in the second; a third lays out with them throughout.
+                for _ in 0..3 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(w, h),
+                        )),
+                        time: Some(0.0),
+                        ..egui::RawInput::default()
+                    };
+                    let out = ctx.run_ui(raw, |ui| block_window(ui, &block, t0, &mut Vec::new()));
+                    if let Some(update) = &out.platform_output.accesskit_update {
+                        nodes = update.nodes.iter().map(|(_, n)| n.clone()).collect();
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                assert_eq!(ctx.pixels_per_point(), scale);
+                let inside = |b: egui::accesskit::Rect| {
+                    b.x0 >= 0.0 && b.y0 >= 0.0 && b.x1 <= f64::from(w) && b.y1 <= f64::from(h)
+                };
+                let button = nodes
+                    .iter()
+                    .find(|n| n.role() == egui::accesskit::Role::Button)
+                    .and_then(|n| n.label().filter(|l| *l == "Block").and(n.bounds()))
+                    .expect("Block");
+                assert!(inside(button), "at {scale}: Block at {button:?}");
+                let seconds = nodes
+                    .iter()
+                    .find(|n| {
+                        n.value()
+                            .is_some_and(|v| v.starts_with("The session starts in 10 s."))
+                    })
+                    .and_then(egui::accesskit::Node::bounds)
+                    .expect("the seconds left");
+                assert!(inside(seconds), "at {scale}: the seconds at {seconds:?}");
+            }
+        }
+    }
 }
