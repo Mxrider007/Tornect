@@ -85,6 +85,8 @@ pub(super) fn section(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: Change (the name), the theme (Dark, Light, Match the system),
+    // Start Tornect when I sign in.
     let t = theme::tokens(ui.ctx());
     let saved = &model.settings.device_name;
     widgets::section_header(ui, "Name others see");

@@ -6997,4 +6997,337 @@ mod tests {
             }
         }
     }
+
+    /// Every `.rs` file under `dir`, recursively.
+    fn rust_files(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("a source directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                rust_files(&path, into);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                into.push(path);
+            }
+        }
+    }
+
+    /// No accessibility tree is published (the passphrase, the stop code and
+    /// every revealed password would need hiding from it first): no
+    /// workspace manifest gives egui-winit its `accesskit` feature, the lock
+    /// file holds no AccessKit adapter, and every call that turns AccessKit
+    /// on lies inside a test module, a module whose `mod` line follows a
+    /// `#[cfg(test)]` line directly, before that module's closing brace.
+    #[test]
+    fn no_accessibility_tree_is_published() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = app.join("../..");
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
+        for adapter in ["accesskit_winit", "accesskit_unix", "accesskit_windows"] {
+            assert!(
+                !lock.contains(&format!("name = \"{adapter}\"")),
+                "Cargo.lock holds {adapter}"
+            );
+        }
+        for manifest in [root.join("Cargo.toml"), app.join("Cargo.toml")] {
+            let text = std::fs::read_to_string(&manifest).expect("a manifest");
+            for line in text.lines().filter(|l| l.contains("egui-winit")) {
+                assert!(
+                    !line.contains("accesskit") && !line.trim_start().starts_with('['),
+                    "{}: {line}",
+                    manifest.display()
+                );
+            }
+        }
+        let mut files = Vec::new();
+        rust_files(&app.join("src"), &mut files);
+        let mut calls = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).expect("a source file");
+            let lines: Vec<&str> = text.lines().collect();
+            // The test modules: from a `mod` line right after `#[cfg(test)]`
+            // to the first line holding only its closing brace at its indent.
+            let mut tests = Vec::new();
+            for (i, pair) in lines.windows(2).enumerate() {
+                let (attribute, module) = (pair[0].trim(), pair[1]);
+                let opens = module.trim_start();
+                if attribute == "#[cfg(test)]"
+                    && (opens.starts_with("mod ") || opens.starts_with("pub(crate) mod "))
+                    && opens.ends_with('{')
+                {
+                    let indent = &module[..module.len() - opens.len()];
+                    let end = lines[i + 2..]
+                        .iter()
+                        .position(|l| *l == format!("{indent}}}"))
+                        .map(|p| p + i + 2)
+                        .expect("the module's closing brace");
+                    tests.push(i + 1..end);
+                }
+            }
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains("enable_accesskit") {
+                    calls += 1;
+                    assert!(
+                        tests.iter().any(|module| module.contains(&i)),
+                        "{}:{}: AccessKit turned on outside a test module",
+                        file.display(),
+                        i + 1
+                    );
+                }
+            }
+        }
+        assert!(calls >= 8, "only {calls} calls found");
+    }
+
+    /// What the keyboard's walk names a stop by: its label, or for a field
+    /// without one, its kind.
+    fn stop_name(node: Option<&Node>) -> String {
+        node.map_or_else(
+            || "(nothing)".to_owned(),
+            |n| match n.label().filter(|l| !l.is_empty()) {
+                Some(label) => label.to_owned(),
+                None => format!("({:?})", n.role()),
+            },
+        )
+    }
+
+    /// Each page's and each settings section's Tab order as the comment at
+    /// the top of its drawing writes it: from no focus, Tab reaches the
+    /// page's controls in that order and then the sidebar's pages, in both
+    /// themes (this computer's ID known, saved computers, unattended access
+    /// on with two devices). On the address book's Computers tab, Tab stays
+    /// on the first computer's row (its comment says so).
+    #[test]
+    fn every_page_keeps_its_written_tab_order() {
+        let sections = [
+            "General",
+            "Connection",
+            "Security",
+            "Sharing",
+            "Display and quality",
+            "Privacy",
+            "About",
+        ];
+        let tabs = ["Computers 4", "Recent", "Devices that can connect here 2"];
+        let device = [
+            "Suspend",
+            "Disable",
+            "Revoke unattended",
+            "Remove device",
+            "Change password…",
+            "Change mode…",
+        ];
+        let mut security: Vec<&str> = sections.to_vec();
+        security.extend([
+            "Turn off",
+            "For 12 hours",
+            "Until I turn it back on",
+            "Revoke all…",
+        ]);
+        security.extend(device);
+        security.push("Unlock");
+        security.extend(device);
+        security.extend([
+            "Keep this computer awake",
+            "Prevent idle lock while unattended access is on",
+            "Notify me of each unattended session",
+            "Rotate ID…",
+        ]);
+        let with = |head: &[&'static str], rest: &[&'static str]| -> Vec<&'static str> {
+            head.iter().chain(rest).copied().collect()
+        };
+        // A page or section, how it is opened, and its written Tab order.
+        type Walk = (
+            &'static str,
+            Page,
+            Option<settings::Section>,
+            Option<Tab>,
+            Vec<&'static str>,
+        );
+        let cases: Vec<Walk> = vec![
+            (
+                "Home",
+                Page::Home,
+                None,
+                None,
+                vec![
+                    "Copy ID",
+                    "Copy invitation",
+                    "Show QR code",
+                    "(TextInput)",
+                    "Open address book",
+                    "Knock",
+                    "Connect with password",
+                    "Knock",
+                    "Connect with password",
+                    "Knock",
+                    "Connect with password",
+                ],
+            ),
+            (
+                "Sessions",
+                Page::Sessions,
+                None,
+                None,
+                vec!["Open log folder"],
+            ),
+            (
+                "the address book's Recent tab",
+                Page::AddressBook,
+                None,
+                Some(Tab::Recent),
+                with(
+                    &tabs,
+                    &["Keep a list of recent connections", "Clear history"],
+                ),
+            ),
+            (
+                "the address book's Devices tab",
+                Page::AddressBook,
+                None,
+                Some(Tab::Devices),
+                with(
+                    &tabs,
+                    &[
+                        "Set up or manage unattended access…",
+                        "Remove device…",
+                        "Set up or manage unattended access…",
+                        "Remove device…",
+                    ],
+                ),
+            ),
+            (
+                "General",
+                Page::Settings,
+                Some(settings::Section::General),
+                None,
+                with(
+                    &sections,
+                    &[
+                        "Change",
+                        "Dark",
+                        "Light",
+                        "Match the system",
+                        "Start Tornect when I sign in",
+                    ],
+                ),
+            ),
+            (
+                "Connection",
+                Page::Settings,
+                Some(settings::Section::Connection),
+                None,
+                with(
+                    &sections,
+                    &[
+                        "Automatic",
+                        "Tor without bridges",
+                        "obfs4 bridges",
+                        "Snowflake",
+                        "(MultilineTextInput)",
+                        "Proof-of-work defence",
+                        "Allow direct connections (faster; the other computer learns your IP \
+                         address)",
+                        "Use public STUN servers",
+                        "Ask this network's router to open a port (UPnP, NAT-PMP, PCP)",
+                    ],
+                ),
+            ),
+            (
+                "Security",
+                Page::Settings,
+                Some(settings::Section::Security),
+                None,
+                security,
+            ),
+            (
+                "Display and quality",
+                Page::Settings,
+                Some(settings::Section::Display),
+                None,
+                with(
+                    &sections,
+                    &[
+                        "Best quality",
+                        "Balanced",
+                        "Best performance",
+                        "Fit",
+                        "1:1",
+                        "Open sessions in fullscreen",
+                        "After 2.5 s",
+                        "After 5 s",
+                        "Never",
+                        "Show frame rate and route in the toolbar",
+                    ],
+                ),
+            ),
+            (
+                "Privacy",
+                Page::Settings,
+                Some(settings::Section::Privacy),
+                None,
+                with(
+                    &sections,
+                    &[
+                        "Keep a list of recent connections",
+                        "Clear history",
+                        "Show past sessions",
+                    ],
+                ),
+            ),
+            (
+                "About",
+                Page::Settings,
+                Some(settings::Section::About),
+                None,
+                with(&sections, &["Copy report"]),
+            ),
+        ];
+        let mut model = with_book(false);
+        // An ID that parses, as this computer's own always does: Copy
+        // invitation takes its place in the order.
+        model.id = Some(key_id(6).display_groups());
+        model.manager = Some(manager_on());
+        model.diagnostics = "tornect, made-up report".to_owned();
+        let walk = |page, section: Option<settings::Section>, tab: Option<Tab>, theme, n| {
+            let mut window = Window::new(model.clone(), page, theme, (1200.0, 2600.0));
+            if let Some(section) = section {
+                window.form.settings.section = section;
+            }
+            if let Some(tab) = tab {
+                window.form.book.tab = tab;
+            }
+            window.pass(Vec::new());
+            let mut names = Vec::new();
+            for _ in 0..n {
+                assert!(window.key(egui::Key::Tab).is_empty());
+                names.push(stop_name(window.focused.as_ref()));
+            }
+            names
+        };
+        let mut differ = Vec::new();
+        for theme in THEMES {
+            for (what, page, section, tab, written) in &cases {
+                let expected: Vec<String> = written
+                    .iter()
+                    .chain(&["Home", "Address book", "Sessions", "Settings"])
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                let found = walk(*page, *section, *tab, theme, expected.len());
+                if found != expected {
+                    differ.push(format!("{what} {theme:?}: {found:?}, written {expected:?}"));
+                }
+            }
+            let computers = walk(Page::AddressBook, None, Some(Tab::Computers), theme, 9);
+            let mut stuck: Vec<String> = with(&tabs, &["Add computer", "Search"])
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            stuck.extend(std::iter::repeat_n("Office PC".to_owned(), 4));
+            if computers != stuck {
+                differ.push(format!(
+                    "the address book's Computers tab {theme:?}: {computers:?}, written {stuck:?}"
+                ));
+            }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+    }
 }

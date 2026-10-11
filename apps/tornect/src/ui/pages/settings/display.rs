@@ -66,6 +66,10 @@ pub(in super::super) const NEXT_SESSION: &str = "Applies to the next session you
 
 /// The Display and quality section.
 pub(super) fn section(ui: &mut Ui, model: &Model, shared: bool, actions: &mut Vec<Action>) {
+    // Tab order: the picture quality (Best quality, Balanced, Best
+    // performance), the picture (Fit, 1:1), Open sessions in fullscreen, the
+    // toolbar's hiding (After 2.5 s, After 5 s, Never), Show frame rate and
+    // route in the toolbar.
     let t = theme::tokens(ui.ctx());
     let stored = model.settings.viewer;
     widgets::section_header(ui, "When you view another computer");

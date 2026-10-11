@@ -205,6 +205,11 @@ pub(super) fn section(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: the way to Tor (Automatic, Tor without bridges, obfs4
+    // bridges, Snowflake), the bridge lines' field, Save once they changed,
+    // Proof-of-work defence, then the direct connections' switch and, while
+    // it is on in a build that reaches the internet, the STUN and router
+    // switches.
     let t = theme::tokens(ui.ctx());
     let stored = &model.settings.tor;
     let retry = super::super::home::retry_in(model, std::time::Instant::now());

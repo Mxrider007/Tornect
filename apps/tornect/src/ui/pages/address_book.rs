@@ -90,6 +90,13 @@ pub(super) fn page(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: the tabs (Computers, Recent, Devices that can connect here),
+    // then on Computers: Add computer, Search and the first computer's row,
+    // where Tab goes no further (the rest of the list, the selected computer's
+    // details and the sidebar are not reached by Tab); on Recent: Keep a list
+    // of recent connections, Clear history; on Devices: each device's Set up
+    // or manage unattended access… and Remove device… (where devices can be
+    // removed here); then the sidebar's pages.
     let t = theme::tokens(ui.ctx());
     let book = &model.book;
     widgets::page_header(

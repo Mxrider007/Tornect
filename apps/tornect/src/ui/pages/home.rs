@@ -64,6 +64,10 @@ pub(super) fn home(
     now: Instant,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: Copy ID, Copy invitation, Show QR code, the connect field,
+    // Open address book, then each saved computer's actions as its card
+    // offers them (Knock, Connect with password; Connect, Knock where
+    // connecting with the password worked before), then the sidebar's pages.
     let t = theme::tokens(ui.ctx());
     // SLICE-E E1-5's caveat, as the hosting line keeps it (review F-10).
     widgets::page_header(

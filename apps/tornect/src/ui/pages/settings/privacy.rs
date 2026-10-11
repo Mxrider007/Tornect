@@ -119,6 +119,8 @@ pub(super) fn section(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: Keep a list of recent connections, Clear history, Show past
+    // sessions.
     let t = theme::tokens(ui.ctx());
     widgets::section_header(ui, "What others learn");
     // The name in use, as Home names it (the saved one until the start

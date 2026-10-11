@@ -172,6 +172,9 @@ pub(super) fn page(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order: the sections (General, Connection, Security, Sharing,
+    // Display and quality, Privacy, About), the open section's controls, then
+    // the sidebar's pages.
     let t = theme::tokens(ui.ctx());
     ui.label(
         RichText::new("Settings")

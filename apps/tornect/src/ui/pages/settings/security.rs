@@ -231,6 +231,12 @@ pub(super) fn section(
     shared: bool,
     actions: &mut Vec<Action>,
 ) {
+    // Tab order, with unattended access on: Turn off, the pause's ends (For
+    // 12 hours, Until I turn it back on), Revoke all…, then each device's
+    // actions (Unlock when it is locked, Suspend, Disable, Revoke unattended,
+    // Remove device, Change password…, Change mode…), Keep this computer
+    // awake, Prevent idle lock while unattended access is on, Notify me of
+    // each unattended session, and last Rotate ID…
     let t = theme::tokens(ui.ctx());
     widgets::section_header(ui, "Unattended access");
     let Some(manager) = &model.manager else {

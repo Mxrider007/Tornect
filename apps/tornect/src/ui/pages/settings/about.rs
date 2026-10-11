@@ -23,6 +23,7 @@ pub(in super::super) const REVIEW: &str = "Review it before you share it.";
 
 /// The About section.
 pub(super) fn section(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
+    // Tab order: Copy report, once the report is there.
     let t = theme::tokens(ui.ctx());
     widgets::section_header(ui, "Tornect");
     for fact in [

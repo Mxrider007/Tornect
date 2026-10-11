@@ -130,6 +130,7 @@ pub(in super::super) fn rows(records: &[SessionRecord]) -> Vec<SessionRow> {
 
 /// The Sessions page.
 pub(super) fn page(ui: &mut Ui, model: &Model, form: &mut Form, shared: bool) {
+    // Tab order: Open log folder, then the sidebar's pages.
     let t = theme::tokens(ui.ctx());
     widgets::page_header(ui, "Sessions", SUBTITLE);
     ui.add_space(14.0);
