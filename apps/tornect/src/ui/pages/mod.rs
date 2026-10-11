@@ -119,6 +119,57 @@ pub fn day_in_sentence(day: Day, today: Option<Day>) -> String {
     }
 }
 
+/// Whether a page holds the keyboard, so that none of the window's own
+/// keys acts (Ctrl+1…4, Ctrl+L, Escape as a dialog's Cancel): the grant
+/// wizard at any step (another page would close it and drop what it holds),
+/// the emergency stop code's card, Rotate ID while it runs or after it did
+/// not finish, and an administrator command's confirmation on a saved
+/// computer.
+pub(super) fn holds_the_keyboard(model: &Model, form: &Form) -> bool {
+    form.settings.wizard.is_some()
+        || model.stop_card.is_some()
+        || model.rotating
+        || model.rotate_failed.is_some()
+        || form.ua.confirming.is_some()
+}
+
+/// The key under which the window hands this pass's Escape to the page's
+/// open dialog.
+const ESCAPE: &str = "escape-cancels-a-dialog";
+/// The key under which the window asks Home for the keyboard in its connect
+/// field (Ctrl+L).
+const CONNECT_FIELD: &str = "the-connect-field-takes-the-keyboard";
+
+/// Before the page is drawn, the window hands it this pass's Escape (the
+/// Cancel of its open dialog) and Ctrl+L (the keyboard in Home's connect
+/// field); after it, both are taken back, whether a page took them or not.
+pub(super) fn offer_keys(ctx: &egui::Context, escape: bool, connect: bool) {
+    ctx.data_mut(|d| {
+        for (key, offered) in [(ESCAPE, escape), (CONNECT_FIELD, connect)] {
+            if offered {
+                d.insert_temp(egui::Id::new(key), true);
+            } else {
+                d.remove::<bool>(egui::Id::new(key));
+            }
+        }
+    });
+}
+
+/// Whether this pass's Escape cancels the dialog being drawn, as a click on
+/// its Cancel: the first dialog drawn with a Cancel takes it.
+pub(super) fn escape_cancels(ui: &Ui) -> bool {
+    ui.ctx()
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new(ESCAPE)))
+        .unwrap_or(false)
+}
+
+/// Whether Home's connect field takes the keyboard in this pass (Ctrl+L).
+fn connect_field_takes_the_keyboard(ui: &Ui) -> bool {
+    ui.ctx()
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new(CONNECT_FIELD)))
+        .unwrap_or(false)
+}
+
 /// What a page shows in place of the address book's names, IDs, days and
 /// devices while this computer's screen may be in a picture that leaves it.
 pub const HIDDEN_WHILE_SHARED: &str = "Hidden while this screen is shared";
@@ -6638,5 +6689,312 @@ mod tests {
         assert_eq!(window.form.connect_to, "ab");
         assert!(window.form.codes.values().all(String::is_empty));
         assert_eq!(focus_of(&window), None);
+    }
+
+    /// Ctrl as the main window gets it on Linux and Windows (egui's command
+    /// key with it).
+    const CTRL: egui::Modifiers = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    /// The window's own keys: Ctrl+1…4, Ctrl+L and Escape.
+    const WINDOW_KEYS: [(egui::Key, egui::Modifiers); 6] = [
+        (egui::Key::Num1, CTRL),
+        (egui::Key::Num2, CTRL),
+        (egui::Key::Num3, CTRL),
+        (egui::Key::Num4, CTRL),
+        (egui::Key::L, CTRL),
+        (egui::Key::Escape, egui::Modifiers::NONE),
+    ];
+
+    /// The redesign §4: from every page, Ctrl+1…4 open Home, the address
+    /// book, Sessions and Settings, as a click in the sidebar does, and ask
+    /// the backend nothing.
+    #[test]
+    fn ctrl_and_a_number_opens_its_page() {
+        for size in [WIDE, NARROW] {
+            for from in Page::LISTED {
+                for (key, page) in [
+                    (egui::Key::Num1, Page::Home),
+                    (egui::Key::Num2, Page::AddressBook),
+                    (egui::Key::Num3, Page::Sessions),
+                    (egui::Key::Num4, Page::Settings),
+                ] {
+                    let mut window = Window::new(with_book(false), from, egui::Theme::Dark, size);
+                    let asked = window.key_with(key, CTRL);
+                    assert!(
+                        asked.is_empty(),
+                        "{size:?} {from:?} Ctrl+{key:?}: {asked:?}"
+                    );
+                    assert_eq!(
+                        window.form.page, page,
+                        "{size:?} from {from:?}: Ctrl+{key:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The redesign §4: from every page, Ctrl+L opens Home with the keyboard
+    /// in its connect field, and what is typed next goes there.
+    #[test]
+    fn ctrl_l_focuses_the_connect_field() {
+        for from in Page::LISTED {
+            let mut window = Window::new(at_rest(), from, egui::Theme::Dark, WIDE);
+            assert!(window.key_with(egui::Key::L, CTRL).is_empty(), "{from:?}");
+            assert_eq!(window.form.page, Page::Home, "{from:?}");
+            assert!(window.pass(Vec::new()).is_empty());
+            assert_eq!(
+                window.focused.as_ref().map(Node::role),
+                Some(Role::TextInput),
+                "{from:?}: {:?}",
+                focus_of(&window)
+            );
+            assert!(
+                window
+                    .pass(vec![egui::Event::Text("ab".to_owned())])
+                    .is_empty()
+            );
+            assert_eq!(window.form.connect_to, "ab", "{from:?}");
+        }
+    }
+
+    /// The questions, and this computer's password prompt (a saved computer
+    /// where connecting without asking worked).
+    fn questions_and_the_prompt() -> Vec<(String, Model)> {
+        let mut found = open_questions();
+        let mut prompt = with_book(false);
+        super::super::preview::sheet(&mut prompt, super::super::preview::Sheet::UaPrompt);
+        assert!(prompt.prompt.is_some());
+        found.push(("the password prompt".to_owned(), prompt));
+        found
+    }
+
+    /// While a question or this computer's password prompt is open, Ctrl+1…4,
+    /// Ctrl+L and Escape change neither the page nor the keyboard's focus
+    /// (nothing has it) and ask nothing, on every sheet.
+    #[test]
+    fn no_shortcut_acts_under_an_open_sheet() {
+        for (case, model) in questions_and_the_prompt() {
+            for page in [Page::Home, Page::AddressBook, Page::Settings] {
+                let mut window = Window::new(model.clone(), page, egui::Theme::Dark, WIDE);
+                for (key, modifiers) in WINDOW_KEYS {
+                    let asked = window.key_with(key, modifiers);
+                    let case = format!("{case} on {page:?}, {modifiers:?} {key:?}");
+                    assert!(asked.is_empty(), "{case}: {asked:?}");
+                    assert_eq!(window.form.page, page, "{case}");
+                    assert_eq!(focus_of(&window), None, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The grant wizard's steps this harness reaches with a fresh wizard on
+    /// Settings, Security: ① to ⑦ (Change mode, the raise, the restore and the
+    /// offer close at once without a device's change in hand).
+    fn wizard_steps() -> [settings::wizard::Step; 8] {
+        use settings::wizard::Step;
+        [
+            Step::Before,
+            Step::Device,
+            Step::Preset,
+            Step::Password,
+            Step::Options,
+            Step::Administrator,
+            Step::Check,
+            Step::Summary,
+        ]
+    }
+
+    /// Settings, Security with the grant wizard open at `step`.
+    fn wizard_at(step: settings::wizard::Step) -> Window {
+        let mut model = at_rest();
+        model.manager = Some(manager_on());
+        let mut window = security_section(model, TALL);
+        let mut wizard = settings::wizard::Wizard::new();
+        wizard.step = step;
+        window.form.settings.wizard = Some(wizard);
+        window.pass(Vec::new());
+        window
+    }
+
+    /// While the grant wizard is open at any step, the stop code's card is
+    /// up, or Rotate ID runs or did not finish, Ctrl+1…4 and Ctrl+L change
+    /// neither the page nor the wizard's step.
+    #[test]
+    fn no_shortcut_leaves_an_open_wizard() {
+        use super::super::backend::Secret;
+        use super::super::model::RotateFailed;
+        let shortcuts = &WINDOW_KEYS[..5];
+        for step in wizard_steps() {
+            let mut window = wizard_at(step);
+            for (key, modifiers) in shortcuts {
+                window.key_with(*key, *modifiers);
+                assert_eq!(window.form.page, Page::Settings, "{step:?} {key:?}");
+                assert_eq!(
+                    window.form.settings.wizard.as_ref().map(|w| w.step),
+                    Some(step),
+                    "{step:?} {key:?}"
+                );
+            }
+        }
+        let mut card = at_rest();
+        card.manager = Some(one_device());
+        card.stop_card = Some(Secret(zeroize::Zeroizing::new(
+            "0a1b-2c3d-4e5f-6a7b-8c9d-0e1f-2a3b-4c5d".to_owned(),
+        )));
+        let mut running = at_rest();
+        running.manager = Some(one_device());
+        running.rotating = true;
+        let mut failed = running.clone();
+        failed.rotate_failed = Some(RotateFailed::AccessRemoved);
+        for (what, model) in [
+            ("the stop code's card", card),
+            ("Rotate ID running", running),
+            ("Rotate ID not finished", failed),
+        ] {
+            // Rotate ID not finished: the window draws its card alone.
+            let mut window = Window::new(model, Page::Settings, egui::Theme::Dark, TALL);
+            window.form.settings.section = settings::Section::Security;
+            window.pass(Vec::new());
+            for (key, modifiers) in shortcuts {
+                window.key_with(*key, *modifiers);
+                assert_eq!(window.form.page, Page::Settings, "{what}: {key:?}");
+            }
+        }
+    }
+
+    /// Tall enough for the lowest dialogs of the address book and Security.
+    const LONG: (f32, f32) = (1200.0, 2400.0);
+
+    /// The page dialogs that Escape cancels, each open on its page: its name,
+    /// the window and its Cancel's label.
+    fn page_dialogs() -> Vec<(&'static str, Window, &'static str)> {
+        let mut dialogs = Vec::new();
+        let book = with_book(false);
+        let id = office(&book);
+        let mut rename = Window::new(book.clone(), Page::AddressBook, egui::Theme::Dark, WIDE);
+        rename.form.book.renaming = Some((id, "Office PC".to_owned()));
+        dialogs.push(("Rename", rename, "Cancel"));
+        let mut forget = Window::new(book.clone(), Page::AddressBook, egui::Theme::Dark, LONG);
+        forget.form.book.forgetting = Some(id);
+        dialogs.push(("Forget", forget, "Keep it"));
+        let mut add = Window::new(book, Page::AddressBook, egui::Theme::Dark, WIDE);
+        add.form.book.adding = Some((String::new(), String::new()));
+        dialogs.push(("Add", add, "Cancel"));
+        let mut settings = at_rest();
+        settings.manager = Some(one_device());
+        let mut name = Window::new(settings.clone(), Page::Settings, egui::Theme::Dark, TALL);
+        name.form.settings.name = Some("Desk".to_owned());
+        dialogs.push(("the name edit", name, "Cancel"));
+        let mut sign_in = Window::new(settings.clone(), Page::Settings, egui::Theme::Dark, TALL);
+        sign_in.form.settings.sign_in_asking = true;
+        dialogs.push(("the sign-in confirmation", sign_in, "Cancel"));
+        let mut rotate = security_section(settings.clone(), LONG);
+        rotate.form.settings.rotate = Some(String::new());
+        dialogs.push(("Rotate ID", rotate, "Cancel"));
+        let mut revoke = security_section(settings, LONG);
+        revoke.form.settings.revoke_all = true;
+        dialogs.push(("Revoke all", revoke, "Cancel"));
+        dialogs
+    }
+
+    /// The redesign §4 and UI_PLAN §9: Escape is the Cancel of a page's open
+    /// dialog (Rename, Add, Forget's question, the name edit, the sign-in
+    /// confirmation, Rotate ID's and Revoke all's dialogs): it leaves what a
+    /// click on that Cancel leaves, and asks the backend nothing.
+    #[test]
+    fn escape_cancels_a_page_dialog_and_sends_nothing() {
+        let clicked: Vec<(String, Vec<Action>)> = page_dialogs()
+            .into_iter()
+            .map(|(what, mut window, cancel)| {
+                window.pass(Vec::new());
+                let opened = page_state(&window.form);
+                let at = window.center(cancel);
+                let asked = window.click(at);
+                assert_ne!(
+                    page_state(&window.form),
+                    opened,
+                    "{what}: Cancel closed nothing"
+                );
+                (page_state(&window.form), asked)
+            })
+            .collect();
+        for ((what, mut window, _), (closed, by_click)) in page_dialogs().into_iter().zip(clicked) {
+            window.pass(Vec::new());
+            let asked = window.key(egui::Key::Escape);
+            window.pass(Vec::new());
+            assert!(
+                asked.is_empty() && by_click.is_empty(),
+                "{what}: {asked:?} {by_click:?}"
+            );
+            assert_eq!(page_state(&window.form), closed, "{what}");
+        }
+    }
+
+    /// Escape answers no question, no password prompt, no code card and no
+    /// wizard step: from no focus and from the question's refusal, on every
+    /// sheet, the prompt, the stop code's card and each wizard step this
+    /// harness draws, it asks nothing at all, not even a refusal.
+    #[test]
+    fn escape_answers_no_sheet_prompt_or_wizard_step() {
+        for (case, model) in questions_and_the_prompt() {
+            let mut window = Window::new(model.clone(), Page::Home, egui::Theme::Dark, WIDE);
+            assert!(window.key(egui::Key::Escape).is_empty(), "{case}");
+            if !model.popups.is_empty() || model.confirm.is_some() {
+                let mut window = Window::new(model, Page::Home, egui::Theme::Dark, WIDE);
+                tab_to_the_refusal(&mut window, &case);
+                let asked = window.key(egui::Key::Escape);
+                assert!(asked.is_empty(), "{case}: from the refusal {asked:?}");
+                assert!(window.pass(Vec::new()).is_empty(), "{case}");
+            }
+        }
+        // A wizard step asks what it asks in any pass; Escape adds nothing.
+        for step in wizard_steps() {
+            let idle = wizard_at(step).pass(Vec::new());
+            let asked = wizard_at(step).key(egui::Key::Escape);
+            assert_eq!(asked, idle, "{step:?}");
+        }
+        let mut card = at_rest();
+        card.manager = Some(one_device());
+        card.stop_card = Some(super::super::backend::Secret(zeroize::Zeroizing::new(
+            "0a1b-2c3d-4e5f-6a7b-8c9d-0e1f-2a3b-4c5d".to_owned(),
+        )));
+        let idle = security_section(card.clone(), TALL).pass(Vec::new());
+        let asked = security_section(card, TALL).key(egui::Key::Escape);
+        assert_eq!(asked, idle, "the stop code's card");
+    }
+
+    /// The arrows never press a button: on every page, at both sizes, runs
+    /// of each arrow from no focus and after one and three Tabs ask nothing.
+    #[test]
+    fn the_arrows_never_press_a_button() {
+        let arrows = [
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+        ];
+        for page in PAGES {
+            for size in [WIDE, NARROW] {
+                for tabs in [0, 1, 3] {
+                    for arrow in arrows {
+                        let mut window =
+                            Window::new(with_book(false), page, egui::Theme::Dark, size);
+                        for _ in 0..tabs {
+                            assert!(window.key(egui::Key::Tab).is_empty());
+                        }
+                        for i in 0..6 {
+                            let asked = window.key(arrow);
+                            assert!(
+                                asked.is_empty(),
+                                "{page:?} {size:?}, {tabs} Tab(s), {arrow:?} {i}: {asked:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -409,6 +409,7 @@ fn rotate(
             .small()
             .show(ui)
             .clicked()
+            || super::super::escape_cancels(ui)
         {
             done = true;
         }
@@ -479,6 +480,7 @@ fn header_controls(
                 .small()
                 .show(ui)
                 .clicked()
+                || super::super::escape_cancels(ui)
             {
                 form.revoke_all = false;
             }

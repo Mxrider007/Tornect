@@ -110,7 +110,9 @@ pub(super) fn section(
                 {
                     done = Some(Some(typed.to_owned()));
                 }
-                if Button::new(Kind::Ghost, "Cancel").show(ui).clicked() {
+                if Button::new(Kind::Ghost, "Cancel").show(ui).clicked()
+                    || super::super::escape_cancels(ui)
+                {
                     done = Some(None);
                 }
             });
@@ -210,6 +212,7 @@ fn sign_in(ui: &mut Ui, model: &Model, form: &mut SettingsForm, actions: &mut Ve
                             .small()
                             .show(ui)
                             .clicked()
+                            || super::super::escape_cancels(ui)
                         {
                             form.sign_in_asking = false;
                         }

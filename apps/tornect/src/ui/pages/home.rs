@@ -556,6 +556,9 @@ fn connect_card(
             true,
             ui.available_width(),
         );
+        if super::connect_field_takes_the_keyboard(ui) {
+            field.request_focus();
+        }
         // The ID in any written form, a link or a whole invitation (design
         // `invite` §2.2); this computer's own ID connects nowhere (B26): it
         // would ask this computer for a session with itself.

@@ -5071,4 +5071,33 @@ mod tests {
             "a view-only session sends no key"
         );
     }
+
+    /// The stream window keeps its own keys: in a control session Escape,
+    /// Ctrl+1 and Ctrl+L go to the host like any other key, the window's
+    /// controls taking none of them, and in a view-only session nothing goes
+    /// there.
+    #[test]
+    fn the_viewer_forwards_escape_and_the_page_shortcuts_in_a_control_session() {
+        const ESCAPE: u32 = 0x07_0029;
+        const KEY_1: u32 = 0x07_001e;
+        const KEY_L: u32 = 0x07_000f;
+        for run in [
+            vec![press(ESCAPE), release(ESCAPE)],
+            vec![press(CTRL), press(KEY_1), release(KEY_1), release(CTRL)],
+            vec![press(CTRL), press(KEY_L), release(KEY_L), release(CTRL)],
+        ] {
+            let mut window = viewer(true);
+            let to_window = type_keys(&mut window, &run);
+            assert!(to_window.iter().all(|own| !own), "{to_window:?}");
+            let sent: Vec<tornect_input::InputEvent> = run
+                .iter()
+                .map(|k| key(k.usb.expect("a key"), k.pressed))
+                .collect();
+            assert_eq!(window.1.drain(), sent);
+            let mut window = viewer(false);
+            type_keys(&mut window, &run);
+            window.1.flush();
+            assert!(window.1.drain().is_empty());
+        }
+    }
 }

@@ -629,6 +629,18 @@ pub fn main_window(
     let drawn_before = ui
         .ctx()
         .viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+    // The window's own keys (the redesign §4) act only while nothing holds
+    // the keyboard: no question, no password prompt of this computer, and
+    // nothing of a page's (`pages::holds_the_keyboard`); otherwise they
+    // neither act nor take their key, and egui's own Escape and Tab behave
+    // as ever.
+    let (escape, connect) =
+        if asking || model.prompt.is_some() || pages::holds_the_keyboard(model, form) {
+            (false, false)
+        } else {
+            window_keys(ui, form)
+        };
+    pages::offer_keys(ui.ctx(), escape, connect);
     if !model.sharing.is_empty() {
         let banner = egui::Panel::top("sharing")
             .frame(
@@ -755,6 +767,7 @@ pub fn main_window(
                     let page = form.page;
                     pages::draw(ui, page, model, form, now, actions);
                 });
+            pages::offer_keys(ui.ctx(), false, false);
         });
     let mut side_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -824,6 +837,32 @@ fn direct_notice(ui: &mut egui::Ui, model: &Model, actions: &mut Vec<Action>) {
             }
         });
     });
+}
+
+/// The main window's own keys (the redesign §4): Ctrl+1…4 open Home, the
+/// address book, Sessions and Settings, and Ctrl+L Home with the keyboard in
+/// its connect field, as a click in the sidebar opens a page (nothing goes
+/// to the backend); Escape, while no menu is open, is the Cancel of the
+/// page's open dialog. Returns whether Escape and Ctrl+L were pressed, for
+/// the page to act on.
+fn window_keys(ui: &mut egui::Ui, form: &mut Form) -> (bool, bool) {
+    for (key, page) in [
+        (egui::Key::Num1, Page::Home),
+        (egui::Key::Num2, Page::AddressBook),
+        (egui::Key::Num3, Page::Sessions),
+        (egui::Key::Num4, Page::Settings),
+    ] {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+            form.page = page;
+        }
+    }
+    let connect = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L));
+    if connect {
+        form.page = Page::Home;
+    }
+    let escape =
+        ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+    (escape, connect)
 }
 
 /// The focus move this pass's keys ask for, by egui's own rule: Tab,

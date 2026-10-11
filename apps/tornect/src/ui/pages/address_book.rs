@@ -780,6 +780,7 @@ fn rename_row(
                     .small()
                     .show(ui)
                     .clicked()
+                    || super::escape_cancels(ui)
                 {
                     done = Some(false);
                 }
@@ -845,6 +846,7 @@ fn forget_row(
                         .small()
                         .show(ui)
                         .clicked()
+                        || super::escape_cancels(ui)
                     {
                         form.book.forgetting = None;
                     }
@@ -918,7 +920,7 @@ fn add_card(ui: &mut Ui, t: &Tokens, model: &Model, form: &mut Form, actions: &m
             {
                 done = Some(Some((id, name.trim().to_owned())));
             }
-            if Button::new(Kind::Ghost, "Cancel").show(ui).clicked() {
+            if Button::new(Kind::Ghost, "Cancel").show(ui).clicked() || super::escape_cancels(ui) {
                 done = Some(None);
             }
         });
