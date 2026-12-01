@@ -19,6 +19,20 @@ the design's acceptance items) fixed one more gap, the second unique-local addre
 usable (`446af445`), and corrected eleven stale ledger statuses (the last entry). What is left
 before `m2` is the owner's: the three blockers below, then the tag.
 
+**2026-10-31 (the pre-release session on the dev VM).** Every commit's author and committer were
+rewritten to `Mxrider007 <34582896+Mxrider007@users.noreply.github.com>` (trees, messages and dates
+unchanged, each of the 972 checked), so every commit hash changed; `c58b9c49` re-cites the hashes in
+the docs (2390 citations in 16 files, checked by mapping them back). The RustSec database of
+2026-10-30 failed the gate on seven advisories; `ef4ea16a` fixes six by `Cargo.lock` updates and
+ignores RUSTSEC-2026-0387 with a reviewed reason and a `[bans]` guard (`docs/VERIFICATION.md`, "The
+pre-release's advisory check"). Seen in the live runs, not yet explained and not blockers: (a) the
+onion service went from `Running` back to `Bootstrapping` after it was reachable (52 s after
+`REACHABLE` in A22's first run; for 23 minutes in a window started from a fresh home); (b) the
+look-alike alarm fires for two fresh homes that keep the default name "Linux PC" (the host shows
+"LOOKS LIKE YOUR SAVED DEVICE" for its own name), and fired again for "C2 viewer" against "C2 host";
+(c) on GNOME the panic key is not bound (the global-shortcuts portal answers "An app id is
+required"), as the window's "Panic key: unavailable" and the host's warning say.
+
 ## Blockers: no release zip to users, no `m2` tag
 
 Since `a4af339f` every default-configured session sends this computer's IP address and the
@@ -34,14 +48,19 @@ check is the owner's call. Until both are settled:
    is replaced.
 2. **The `live_stun` run is pasted** from the dev VM (`cargo test -p tornect-net --test live_stun
    -- --ignored --nocapture`; ledger row "Step B12: the live STUN check"): four lines, each
-   `srflx` or `no-nat`.
+   `srflx` or `no-nat`. **Done 2026-10-31** at `3bad7b18`: the four entries each `srflx`
+   (`requests 1, errors 0`), `test result: ok. 1 passed`; pasted in the row and in
+   `nat-traversal.md` §2.7.
 3. **The Accept demo is pasted** from the dev VM and two machines on one LAN (design §15 step C2
    [VM]; ledger row "C2: the Accept demo on the dev VM", which runs the live demos of both phases
    with one build of the close's head). Two instances on one VM give `ROUTE tor no-path` (or
    `ROUTE direct internet` through routers that hairpin), never `ROUTE direct lan`: each refuses
    the other's addresses as its own (design §7.7, decision M1-82 item 11), so the same-site lines
    come from two machines (case (1) of the ledger row "Step A15: the direct bind between two real
-   machines").
+   machines"). **2026-10-31:** part (1), checkpoint A22's parts (1) to (4) on the dev VM, done
+   (`ROUTE tor no-path`, `tor here-off`, `tor policy`, `none`; ledger row "Checkpoint A22");
+   part (3), `live_stun`, done (blocker 2). Part (2), step B12's checks, and part (4), the two
+   machines of one LAN, are run next.
 
 No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three. If the owner
 rejects "no published terms", or an entry is silent in the run (asked, nothing global back), the

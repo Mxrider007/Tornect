@@ -382,10 +382,10 @@ Operator key = registrable domain (design §5.3 `STUN_OPERATORS`). Terms read 20
 
 | Entry | Operator | What the operator publishes | Live check |
 |---|---|---|---|
-| `stun.cloudflare.com:3478` | Cloudflare, Inc. (`cloudflare.com`) | "Cloudflare's STUN service at `stun.cloudflare.com` is free and unlimited." (developers.cloudflare.com/realtime/turn/faq/, Pricing). Service table: "STUN over UDP", `stun.cloudflare.com`, `3478/udp` (developers.cloudflare.com/realtime/turn/). No credentials; no restriction on third-party use stated. | answered in revision 1's probe (`nat.md` §3); not repeated here |
-| `stun.l.google.com:19302` | Google LLC (`google.com`) | **No published terms** for the standalone server (searched 2026-10-27). It is the default in the WebRTC project's samples (`nat.md` §3) and has been used as a public server for over a decade. | answered in revision 1's probe; not repeated here |
-| `global.stun.twilio.com:3478` | Twilio Inc. (`twilio.com`) | "Twilio provides unlimited highly reliable STUN lookups for free, so your peer‑to‑peer calls are always free"; "Free usage of STUN, and pay‑as‑you‑go pricing for TURN metered by bandwidth usage" (twilio.com/en-us/stun-turn). The Network Traversal docs list `"urls": "stun:global.stun.twilio.com:3478"` with no username or credential, while the TURN entries have both (twilio.com/docs/stun-turn). Whether STUN use needs a Twilio account is not stated; Twilio's general Terms of Service (twilio.com/en-us/legal/tos) were not read in full. | **not verified** (no UDP egress here) |
-| `stun.nextcloud.com:443` | Nextcloud GmbH (`nextcloud.com`) | Only: "there is one preconfigured for Nextcloud Talk that is operated by Nextcloud GmbH" (nextcloud-talk.readthedocs.io/en/latest/TURN/). **No usage policy** for third parties is published; the Nextcloud forum describes it only as Talk's default fallback. | **not verified** (no UDP egress here) |
+| `stun.cloudflare.com:3478` | Cloudflare, Inc. (`cloudflare.com`) | "Cloudflare's STUN service at `stun.cloudflare.com` is free and unlimited." (developers.cloudflare.com/realtime/turn/faq/, Pricing). Service table: "STUN over UDP", `stun.cloudflare.com`, `3478/udp` (developers.cloudflare.com/realtime/turn/). No credentials; no restriction on third-party use stated. | `srflx` in `live_stun` on the dev VM, 2026-10-31 (name resolved; requests 1, errors 0) |
+| `stun.l.google.com:19302` | Google LLC (`google.com`) | **No published terms** for the standalone server (searched 2026-10-27). It is the default in the WebRTC project's samples (`nat.md` §3) and has been used as a public server for over a decade. | `srflx` in `live_stun` on the dev VM, 2026-10-31 (name resolved; requests 1, errors 0) |
+| `global.stun.twilio.com:3478` | Twilio Inc. (`twilio.com`) | "Twilio provides unlimited highly reliable STUN lookups for free, so your peer‑to‑peer calls are always free"; "Free usage of STUN, and pay‑as‑you‑go pricing for TURN metered by bandwidth usage" (twilio.com/en-us/stun-turn). The Network Traversal docs list `"urls": "stun:global.stun.twilio.com:3478"` with no username or credential, while the TURN entries have both (twilio.com/docs/stun-turn). Whether STUN use needs a Twilio account is not stated; Twilio's general Terms of Service (twilio.com/en-us/legal/tos) were not read in full. | `srflx` in `live_stun` on the dev VM, 2026-10-31 (name resolved; requests 1, errors 0) |
+| `stun.nextcloud.com:443` | Nextcloud GmbH (`nextcloud.com`) | Only: "there is one preconfigured for Nextcloud Talk that is operated by Nextcloud GmbH" (nextcloud-talk.readthedocs.io/en/latest/TURN/). **No usage policy** for third parties is published; the Nextcloud forum describes it only as Talk's default fallback. | `srflx` in `live_stun` on the dev VM, 2026-10-31 (name resolved; requests 1, errors 0) |
 
 - **Reading.** Cloudflare and Twilio state in writing that their STUN service is free (and
   Cloudflare "unlimited"); neither restricts it to customers. Google and Nextcloud publish
@@ -409,6 +409,18 @@ Operator key = registrable domain (design §5.3 `STUN_OPERATORS`). Terms read 20
   ```
 
   Expected: `type 0101 txid ok` for each. Record the four lines in the Phase B ledger row.
+
+  **The run on the dev VM (2026-10-31, at `3bad7b18`):** `cargo test -p tornect-net --test
+  live_stun -- --ignored --nocapture` (ledger row "Step B12: the live STUN check"):
+
+  ```text
+  live_stun: the refresh round resolved 4 of 4 names in 670 ms
+  live_stun: stun.cloudflare.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: stun.l.google.com:19302 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: global.stun.twilio.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: stun.nextcloud.com:443 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+  ```
 
 ---
 
