@@ -2,7 +2,7 @@
 //! services design §7.2), both in the sharing banner under the session's
 //! line: the strip (what the viewer may do with chat, the clipboard and
 //! files, the transfers, the clipboard's last events, the one-way turn-off)
-//! and the chat card.
+//! and the chat card. Both wait under an open question (`main_window`).
 //!
 //! Everything they show of the other computer (chat lines, file names) is
 //! sanitised text from the services stream, shown as plain text; a file's

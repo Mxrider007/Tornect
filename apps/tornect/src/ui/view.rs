@@ -592,11 +592,12 @@ pub(super) fn clock(since: Instant, now: Instant) -> String {
 }
 
 /// The main window: the sharing banner (with each session's services strip
-/// and chat card), the open questions, the page and the sidebar. The
-/// keyboard reaches them in that order: the banner's Stop, the strip and the
-/// chat, the questions (a refusal first in each), the page, and last the
-/// navigation, whose room is reserved first and filled after the page; while
-/// a question is open, only the banner's Stop and the question.
+/// and chat card, which wait under an open question), the open questions,
+/// the page and the sidebar. The keyboard reaches them in that order: the
+/// banner's Stop, the strip and the chat, the questions (a refusal first in
+/// each), the page, and last the navigation, whose room is reserved first
+/// and filled after the page; while a question is open, only the banner's
+/// Stop and the question.
 pub fn main_window(
     ui: &mut egui::Ui,
     model: &Model,
@@ -652,10 +653,28 @@ pub fn main_window(
                 for sharing in &model.sharing {
                     let admin = model.admin_sessions.contains(&sharing.session_id);
                     sharing_banner(ui, sharing, admin, now, actions);
-                    strip::services_strip(ui, sharing, actions);
-                    // In the banner, not above the page: the page's widgets
-                    // keep their ids whether a chat card shows or not.
-                    strip::chat_card(ui, sharing, &mut form.chats, &mut form.chat_focus, actions);
+                    // Under an open question the strip and the chat card
+                    // wait, as the other cards do: the question keeps the
+                    // room it has without them (§B.2.1: on a 1920 × 1080
+                    // screen at 200 %, the tallest sheet's answers end a few
+                    // points above the screen's edge with the banner's lines
+                    // alone), and the keyboard reaches only each Stop and
+                    // the question. What is typed in a chat stays in
+                    // `form.chats`, a line shown nowhere stays unread, and
+                    // the indicator's Chat waits.
+                    if !asking {
+                        strip::services_strip(ui, sharing, actions);
+                        // In the banner, not above the page: the page's
+                        // widgets keep their ids whether a chat card shows
+                        // or not.
+                        strip::chat_card(
+                            ui,
+                            sharing,
+                            &mut form.chats,
+                            &mut form.chat_focus,
+                            actions,
+                        );
+                    }
                 }
                 if let Some(warning) = &model.polkit_warning {
                     ui.add(

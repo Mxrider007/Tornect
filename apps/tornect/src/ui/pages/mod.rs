@@ -6365,8 +6365,9 @@ mod tests {
         (egui::Key::Escape, egui::Modifiers::NONE),
     ];
 
-    /// Every sheet with a question open, alone and with this screen shared
-    /// (the banner's Stop above it).
+    /// Every sheet with a question open, alone, with this screen shared (the
+    /// banner's Stop above it), and shared to a session whose services
+    /// opened (the strip and the chat card, which wait under the question).
     fn open_questions() -> Vec<(String, Model)> {
         let mut found = Vec::new();
         for sheet in every_sheet() {
@@ -6375,7 +6376,11 @@ mod tests {
                 continue;
             }
             found.push((format!("{sheet:?}"), model.clone()));
-            found.push((format!("{sheet:?} shared"), with_banner(model)));
+            found.push((format!("{sheet:?} shared"), with_banner(model.clone())));
+            found.push((
+                format!("{sheet:?} shared, services"),
+                with_services_banner(model, 3),
+            ));
         }
         found
     }
@@ -6470,11 +6475,12 @@ mod tests {
         )
     }
 
-    /// What the page and the sidebar keep in the window's state (not the
-    /// question's own fields), to compare before and after keys.
+    /// What the page, the sidebar and the banner's chat card keep in the
+    /// window's state (not the question's own fields), to compare before and
+    /// after keys.
     fn page_state(form: &Form) -> String {
         format!(
-            "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+            "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
             form.page,
             form.connect_to,
             form.copied,
@@ -6483,7 +6489,8 @@ mod tests {
             form.settings,
             form.first_name,
             form.ua,
-            form.log_folder_shown
+            form.log_folder_shown,
+            form.chats
         )
     }
 
@@ -7691,5 +7698,109 @@ mod tests {
                 assert!(has_text(&window, HIDDEN_WHILE_SHARED), "{what}");
             }
         }
+    }
+
+    /// The chat card's field's hint: what names it among the fields.
+    const CHAT_HINT: &str = "Write a message";
+
+    /// `model` with this screen shared to a session whose services opened
+    /// with everything granted: under the banner's line, the strip with its
+    /// turn-off and a running transfer's Cancel, and the chat card with
+    /// `lines` lines of history, its field and Send.
+    fn with_services_banner(model: Model, lines: usize) -> Model {
+        use tornect_proto::services::caps;
+        use tornect_session::services::{
+            Direction, HostEvent, TransferRow, TransferState, Untrusted, sanitize_peer_text,
+        };
+        let mut services = super::super::services::HostServices::opened(caps::ALL, true, false);
+        for n in 0..lines {
+            let text = sanitize_peer_text(&format!("line {n} of the chat")).expect("a line");
+            services.apply(&HostEvent::Chat(text));
+        }
+        // Read: a line not yet read asks for its receipt in every pass.
+        services.unread = 0;
+        services.transfers.push(TransferRow {
+            xfer: 1,
+            dir: Direction::ToHost,
+            name: Untrusted::file_name("report.pdf"),
+            size: 12_000_000,
+            done: 5_400_000,
+            state: TransferState::Running,
+        });
+        let mut model = with_banner(model);
+        model.sharing[0].services = Some(services);
+        model
+    }
+
+    /// While a question is open the services strip and the chat card wait,
+    /// as the other cards do: the banner holds the session's line and Stop
+    /// sharing alone, so the question keeps its room. The chat field that
+    /// had the keyboard gives it up and nothing takes it: what is typed in
+    /// the pass the question opens and after reaches neither the chat nor
+    /// the question. The draft stays; the indicator's Chat waits while the
+    /// question is open and readies the field once it is gone, the strip
+    /// and the card back as they were.
+    #[test]
+    fn the_strip_and_the_chat_card_wait_under_an_open_question() {
+        use super::super::preview::Sheet;
+        let chat_field = |w: &Window| {
+            w.nodes
+                .iter()
+                .find(|n| n.placeholder() == Some(CHAT_HINT))
+                .and_then(Node::bounds)
+        };
+        let strip = |w: &Window| {
+            w.nodes
+                .iter()
+                .any(|n| n.label() == Some("Turn off clipboard and files"))
+        };
+        let draft = |w: &Window| w.form.chats.get("00").cloned().unwrap_or_default();
+        let mut model = with_services_banner(with_sheet(Sheet::Session), 3);
+        let popups = std::mem::take(&mut model.popups);
+        let mut window = Window::new(model, Page::Home, egui::Theme::Dark, WIDE);
+        let field = chat_field(&window).expect("the chat field");
+        let at = egui::pos2(
+            ((field.x0 + field.x1) / 2.0) as f32,
+            ((field.y0 + field.y1) / 2.0) as f32,
+        );
+        assert!(window.click(at).is_empty());
+        window.pass(vec![egui::Event::Text("ab".to_owned())]);
+        assert_eq!(draft(&window), "ab");
+
+        window.model.popups.clone_from(&popups);
+        for typed in ["5", "6"] {
+            let asked = window.pass(vec![egui::Event::Text(typed.to_owned())]);
+            assert!(asked.is_empty(), "{asked:?}");
+        }
+        assert_eq!(draft(&window), "ab");
+        assert_eq!(focus_of(&window), None);
+        assert!(chat_field(&window).is_none(), "the chat card waits");
+        assert!(!has_text(&window, "line 2 of the chat"), "its history too");
+        assert!(!strip(&window), "the strip waits");
+        assert!(window.node("Stop sharing").bounds().is_some());
+
+        // The indicator's Chat while the question is open: it waits.
+        window.form.chat_focus = Some("00".to_owned());
+        window.pass(Vec::new());
+        window.pass(Vec::new());
+        assert_eq!(window.form.chat_focus.as_deref(), Some("00"));
+        assert_eq!(focus_of(&window), None);
+
+        window.model.popups.clear();
+        window.pass(Vec::new());
+        window.pass(Vec::new());
+        assert!(strip(&window) && has_text(&window, "line 2 of the chat"));
+        assert_eq!(
+            window.form.chat_focus, None,
+            "taken once the question is gone"
+        );
+        assert_eq!(
+            window.focused.as_ref().and_then(Node::placeholder),
+            Some(CHAT_HINT),
+            "{:?}",
+            focus_of(&window)
+        );
+        window.pass(vec![egui::Event::Text("7".to_owned())]);
+        assert_eq!(draft(&window), "ab7", "the draft kept, typed on");
     }
 }
