@@ -487,14 +487,28 @@ mod tests {
         )
     }
 
+    /// Reads the fixture's dep-info files by path, as the checker names them:
+    /// on Windows `with_file_name` joins with `\`, and `Path` equality takes
+    /// `/` and `\` alike there.
+    fn reader(
+        files: &std::collections::HashMap<String, String>,
+    ) -> impl Fn(&Path) -> Option<String> + '_ {
+        move |p: &Path| {
+            files
+                .iter()
+                .find(|(name, _)| Path::new(name.as_str()) == p)
+                .map(|(_, text)| text.clone())
+        }
+    }
+
     #[test]
     fn the_cargo_messages_of_this_build_are_checked() {
         let ok_cfgs = r#""curve25519_dalek_bits=\"64\"","curve25519_dalek_backend=\"simd\"""#;
         let (m, files) = messages(ok_cfgs, false);
-        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        let read = reader(&files);
         assert_eq!(check_cargo_messages(&m, read).unwrap(), (1, 2));
         let (m, files) = messages(&format!("{ok_cfgs},\"nightly\""), false);
-        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        let read = reader(&files);
         assert!(
             check_cargo_messages(&m, read)
                 .unwrap_err()
@@ -503,7 +517,7 @@ mod tests {
         );
         // Nightly forced through flags and RUSTC_BOOTSTRAP: no cfg from the script, but the IFMA sources.
         let (m, files) = messages(ok_cfgs, true);
-        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        let read = reader(&files);
         assert!(
             check_cargo_messages(&m, read)
                 .unwrap_err()
