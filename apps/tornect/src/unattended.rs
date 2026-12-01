@@ -2654,7 +2654,7 @@ mod tests {
 
     use super::*;
 
-    use crate::test_support::FakeAutostart;
+    use crate::test_support::{FakeAutostart, RefuseEveryDialog};
 
     const HOST_PK: [u8; 32] = [0x42; 32];
 
@@ -3871,15 +3871,15 @@ mod tests {
     /// which every account can change) is refused at the backend's preflight
     /// as unavailable, before the guard: no dialog and no log line. A system
     /// without a backend refuses every install there.
+    ///
+    /// The real backend registers for real (this user's autostart entry, the
+    /// `\Tornect` task), so the test fails closed: its read-only preflight is
+    /// asked first, and a backend that takes the executable fails the test
+    /// there; through the route every dialog is refused, so a change that got
+    /// past the preflight would stop at the dialog with nothing registered
+    /// (the review of CI's fixes, CIFIX-M1).
     #[test]
     fn the_real_backend_refuses_an_executable_outside_its_folders_before_any_dialog() {
-        let reauth = Arc::new(AllowAllReAuth::default());
-        let mut env = env_with_autostart(
-            tempfile::tempdir().unwrap(),
-            Arc::clone(&reauth) as Arc<dyn tornect_core::unattended::guard::ReAuth>,
-            Arc::new(NoSessionActivity),
-            FakeAutostart::default(),
-        );
         #[cfg(target_os = "linux")]
         let shared = tempfile::Builder::new()
             .prefix("tornect-location-")
@@ -3901,7 +3901,27 @@ mod tests {
             std::path::PathBuf::from("/Applications/Tornect/tornect"),
             "no start-at-login backend",
         );
-        env.ctx.autostart = autostart::for_this_os(LaunchSpec { exe, home: None });
+        let backend = autostart::for_this_os(LaunchSpec {
+            exe: exe.clone(),
+            home: None,
+        });
+        match backend.preflight(false) {
+            Err(autostart::AutostartError::Unavailable(why)) => {
+                assert!(why.contains(rule), "{why}");
+            }
+            other => panic!(
+                "the real backend's preflight took {}: {other:?}",
+                exe.display()
+            ),
+        }
+        let reauth = Arc::new(RefuseEveryDialog::default());
+        let mut env = env_with_autostart(
+            tempfile::tempdir().unwrap(),
+            Arc::clone(&reauth) as Arc<dyn tornect_core::unattended::guard::ReAuth>,
+            Arc::new(NoSessionActivity),
+            FakeAutostart::default(),
+        );
+        env.ctx.autostart = backend;
         let resp = go(&env.ctx, IpcOp::ServiceInstall { elevated: false });
         assert!(!resp.ok, "{resp:?}");
         assert_eq!(resp.code, codes::G_PRECONDITION, "{:?}", resp.detail);

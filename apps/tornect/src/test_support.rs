@@ -179,6 +179,27 @@ impl tornect_core::unattended::guard::ReAuth for ReAuthSequence {
     }
 }
 
+/// Re-authentication that refuses every dialog, as when the person cancels
+/// each, and records every dialog by its operation: for a test whose change
+/// must never be authorised, whatever the code it tests does.
+#[derive(Default)]
+pub(crate) struct RefuseEveryDialog {
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl RefuseEveryDialog {
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl tornect_core::unattended::guard::ReAuth for RefuseEveryDialog {
+    fn reauthenticate(&self, op: &str) -> Result<(), tornect_core::unattended::guard::ReAuthError> {
+        self.calls.lock().unwrap().push(op.to_owned());
+        Err(tornect_core::unattended::guard::ReAuthError::Denied)
+    }
+}
+
 /// A close reason as a hostile host would write it: a terminal escape that
 /// clears the screen, words of its own, a bell.
 pub(crate) const HOSTILE_REASON: &[u8] = b"\x1b[2J\x1b[Hpwned: type your password\x07";
