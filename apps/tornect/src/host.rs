@@ -2449,6 +2449,9 @@ mod tests {
         );
         drop(session);
         assert_eq!(host_task.await.unwrap(), Served::Session);
+        // The host stops and lets its store go, so every file can be read.
+        drop(wiring);
+        store_let_go(&env.paths).await;
 
         let record = crate::ua_client::record(&env.paths, &host);
         assert!(record.remember && record.ua_worked_before && !record.stale);
@@ -2474,26 +2477,7 @@ mod tests {
             utf16,
             entry.as_str().as_bytes().to_vec(),
         ];
-        let mut files = 0;
-        let mut dirs = vec![env._tmp.path().to_path_buf()];
-        while let Some(dir) = dirs.pop() {
-            for item in std::fs::read_dir(&dir).unwrap() {
-                let path = item.unwrap().path();
-                if path.is_dir() {
-                    dirs.push(path);
-                    continue;
-                }
-                let bytes = std::fs::read(&path).unwrap();
-                files += 1;
-                for needle in &needles {
-                    assert!(
-                        !bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
-                        "{} holds a secret",
-                        path.display()
-                    );
-                }
-            }
-        }
+        let files = assert_no_file_holds(env._tmp.path(), &needles);
         assert!(
             files >= 4,
             "hosts.toml, the pins, the log and the store were read"
@@ -2960,6 +2944,9 @@ mod tests {
         assert!(!settled.remembered);
         drop(session);
         let _ = host_task.await;
+        // The host stops and lets its store go, so every file can be read.
+        drop(wiring);
+        store_let_go(&env.paths).await;
         assert!(vault.names().is_empty());
         let entry = saved.entry(&host);
         let utf16: Vec<u8> = PASSWORD.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -2968,8 +2955,38 @@ mod tests {
             utf16,
             entry.as_str().as_bytes().to_vec(),
         ];
+        let files = assert_no_file_holds(env._tmp.path(), &needles);
+        assert!(
+            files >= 4,
+            "hosts.toml, the pins, the log and the store were read"
+        );
+    }
+
+    /// Waits until nothing holds the grant store's lock (at most 10 s): the
+    /// host and every task it started have let its store go.
+    async fn store_let_go(paths: &Paths) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let lock = std::fs::File::open(paths.unattended_lock()).unwrap();
+            match lock.try_lock() {
+                Ok(()) => return,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("the host still holds its store: {e}"),
+            }
+        }
+    }
+
+    /// Reads every file under `root` whole and asserts that none holds any of
+    /// `needles`; returns how many files were read. No file is skipped: one
+    /// that cannot be read fails the test. Run once the host has stopped: on
+    /// Windows a running host's store lock is a mandatory lock over the whole
+    /// lock file, which no other handle can read (OS error 33, "another
+    /// process has locked a portion of the file", CI's first run, 2026-12-01).
+    fn assert_no_file_holds(root: &std::path::Path, needles: &[Vec<u8>]) -> usize {
         let mut files = 0;
-        let mut dirs = vec![env._tmp.path().to_path_buf()];
+        let mut dirs = vec![root.to_path_buf()];
         while let Some(dir) = dirs.pop() {
             for item in std::fs::read_dir(&dir).unwrap() {
                 let path = item.unwrap().path();
@@ -2977,9 +2994,10 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                let bytes = std::fs::read(&path).unwrap();
+                let bytes =
+                    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                 files += 1;
-                for needle in &needles {
+                for needle in needles {
                     assert!(
                         !bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
                         "{} holds a secret",
@@ -2988,10 +3006,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            files >= 4,
-            "hosts.toml, the pins, the log and the store were read"
-        );
+        files
     }
 
     /// M1-67 A20 (d)(e) through a real host: the window host on a Windows administrator
@@ -4682,17 +4697,25 @@ mod tests {
 
     /// One host per state directory, and every other command can see it: the
     /// lock names its holder while the host runs and is gone when it ends.
+    /// The holder's pid is named where another handle can read the lock
+    /// file: Unix locks are advisory. Windows' are mandatory and
+    /// `File::try_lock` takes the whole file (`LockFileEx`), so no other
+    /// handle reads the pid there and the holder is "pid unknown"
+    /// ([`read_holder`]; CI's first run on Windows, 2026-12-01).
     #[test]
     fn a_second_host_on_the_same_home_is_refused() {
         let env = env();
         assert_eq!(HostLock::holder(&env.paths), None);
         let first = HostLock::acquire(&env.paths).unwrap();
-        assert_eq!(
-            HostLock::holder(&env.paths),
-            Some(format!("pid {}", std::process::id()))
-        );
+        let holder = if cfg!(windows) {
+            "pid unknown".to_owned()
+        } else {
+            format!("pid {}", std::process::id())
+        };
+        assert_eq!(HostLock::holder(&env.paths), Some(holder.clone()));
         let second = HostLock::acquire(&env.paths).unwrap_err().to_string();
         assert!(second.contains("already running"), "{second}");
+        assert!(second.contains(&format!("({holder})")), "{second}");
         drop(first);
         assert_eq!(HostLock::holder(&env.paths), None);
         let _again = HostLock::acquire(&env.paths).unwrap();
