@@ -520,4 +520,54 @@ mod tests {
         assert_eq!(LiveFacts.helper_task(), HelperPresence::Absent);
         assert!(!LiveFacts.account().control_is_administrator());
     }
+
+    /// The real probe on Windows, over the real token and registry: its row
+    /// is the table's row of the facts read ([`account_facts`]), and a read
+    /// that failed gives one of the rows that never widen the offer. On
+    /// GitHub's Windows runner, which GitHub documents as running "as
+    /// administrators with User Account Control (UAC) disabled" (its image
+    /// sets `ConsentPromptBehaviorAdmin` 0, actions/runner-images'
+    /// `Configure-BaseImage.ps1`), this test executable, a copy outside
+    /// Program Files, is on an account whose control is administrator access
+    /// in effect: the host serves and offers View only alone (the release
+    /// notes' E2-8 and F-13). CI's first run (2026-12-01) showed it in the
+    /// app's tests: every session whose consent answered Allow was refused.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_probe_reads_this_account() {
+        use tornect_core::levels::Answers;
+        let facts = account_facts();
+        let row = probe();
+        match facts {
+            AccountFacts::Windows(f) => assert_eq!(row, Availability::of(Some(&f)), "{f:?}"),
+            AccountFacts::Unreadable => assert!(
+                matches!(
+                    row.row,
+                    HostRow::WindowsElevationUnreadable
+                        | HostRow::WindowsStartedElevated
+                        | HostRow::WindowsAccountUnreadable
+                ),
+                "{row:?}"
+            ),
+            AccountFacts::Linux => panic!("a Windows account read as Linux's"),
+        }
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let AccountFacts::Windows(f) = facts else {
+                panic!("the runner's account could not be read: {row:?}");
+            };
+            assert!(f.administrator && !f.installed, "{f:?}");
+            assert!(f.control_is_administrator(), "{f:?}");
+            assert_eq!(row.row, HostRow::WindowsStandalone, "{f:?}");
+            assert!(row.serves());
+            assert_eq!(
+                row.offered(),
+                Answers {
+                    view_only: true,
+                    allow: false,
+                    admin: None,
+                },
+                "{f:?}"
+            );
+        }
+    }
 }
