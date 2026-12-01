@@ -746,14 +746,24 @@ fn u4_generation_and_anchor_follow_the_write_classes() {
     }
 }
 
+/// A second writer is refused while the store is open, and the refusal names
+/// the holder where another handle can read the lock file: Unix locks are
+/// advisory. Windows' are mandatory and `File::try_lock` takes the whole file
+/// (`LockFileEx`), so no other handle reads the pid there and the holder is
+/// "unknown holder" (`take_lock`; CI's second run on Windows, 2026-12-01).
 #[test]
 fn u4_store_lock_refuses_a_second_writer() {
     let env = Env::new();
     let store = env.open();
     let err = env.try_open().unwrap_err();
+    let holder = if cfg!(windows) {
+        "unknown holder".to_owned()
+    } else {
+        format!("pid {}", std::process::id())
+    };
     assert!(
-        matches!(err, StoreError::Locked(ref who) if who.contains("pid")),
-        "{err}"
+        matches!(err, StoreError::Locked(ref who) if *who == holder),
+        "{err} (expected the holder `{holder}`)"
     );
     assert_eq!(GuardError::from(err).code(), codes::G_STORE_LOCKED);
     drop(store);
