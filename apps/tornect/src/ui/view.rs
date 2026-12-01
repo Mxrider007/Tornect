@@ -293,6 +293,9 @@ pub struct UaForm {
     pub unlocking: Option<(TornectId, String)>,
     /// The device key whose words the Unlock confirmation asked for last.
     pub words_asked: Option<[u8; 32]>,
+    /// The confirmation or Unlock's card was drawn in this pass: the
+    /// address book says so as it draws one (`pages::draw`).
+    pub drawn: bool,
 }
 
 impl std::fmt::Debug for UaForm {

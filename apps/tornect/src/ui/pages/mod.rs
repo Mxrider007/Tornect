@@ -39,12 +39,26 @@ pub fn draw(
         unattended_banner(ui, banner, actions);
     }
     form.drawn_page(page);
+    let open = (form.ua.confirming, form.ua.unlocking.clone());
+    form.ua.drawn = false;
     match page {
         Page::Home => home::home(ui, model, form, now, actions),
         Page::AddressBook => address_book::page(ui, model, form, model.screen_shared(now), actions),
         Page::Sessions => sessions::page(ui, model, form, model.screen_shared(now)),
         Page::Settings => settings::page(ui, model, form, model.screen_shared(now), actions),
         Page::Widgets => gallery::gallery(ui),
+    }
+    // An administrator command's confirmation, or Unlock's card, open as
+    // this pass began and not drawn in it (another computer selected,
+    // another page, the address book hidden while this screen is shared)
+    // closes, as its "Keep things as they are" closes it: it holds the
+    // window's keys only while it is on screen (`holds_the_keyboard`).
+    if !form.ua.drawn
+        && (open.0.is_some() || open.1.is_some())
+        && (form.ua.confirming, form.ua.unlocking.clone()) == open
+    {
+        form.ua.confirming = None;
+        form.ua.unlocking = None;
     }
 }
 
@@ -122,7 +136,8 @@ pub fn day_in_sentence(day: Day, today: Option<Day>) -> String {
 /// wizard at any step (another page would close it and drop what it holds),
 /// the emergency stop code's card, Rotate ID while it runs or after it did
 /// not finish, and an administrator command's confirmation on a saved
-/// computer, Unlock's with its typed device ID included.
+/// computer, Unlock's with its typed device ID included (open only while
+/// drawn: [`draw`] closes one the pass did not draw).
 pub(super) fn holds_the_keyboard(model: &Model, form: &Form) -> bool {
     form.settings.wizard.is_some()
         || model.stop_card.is_some()
@@ -8080,6 +8095,65 @@ mod tests {
                 assert_eq!(held(&window), open, "{case}");
             }
         }
+    }
+
+    /// An administrator command's confirmation, and Unlock's card, hold the
+    /// window's keys only while they are drawn: with another computer
+    /// selected in the list, another page picked in the sidebar, or this
+    /// screen shared (the address book hidden), the card is gone, and it
+    /// closes as its "Keep things as they are" closes it: Ctrl+1 opens Home
+    /// again.
+    #[test]
+    fn an_administrator_commands_card_holds_the_keys_only_while_drawn() {
+        use crate::ua_client::AdminAction;
+        let mut model = with_book(false);
+        let id = office(&model);
+        model.book.computers[0].unattended.worked_before = true;
+        model.book.computers[0].unattended.control = true;
+        let next = model.book.computers[1].id;
+        let device = tornect_core::DeviceIdentity::from_seed(&[7; 32]).id();
+        let mut failed = Vec::new();
+        for unlock in [false, true] {
+            for away in ["another computer", "another page", "this screen shared"] {
+                let case = format!("Unlock {unlock}, {away}");
+                let mut window =
+                    Window::new(model.clone(), Page::AddressBook, egui::Theme::Dark, TALL);
+                if unlock {
+                    window.form.ua.unlocking = Some((id, device.to_string()));
+                } else {
+                    window.form.ua.confirming = Some((id, AdminAction::RevokeThisDevice));
+                }
+                let first = window.pass(Vec::new());
+                assert!(
+                    first.iter().all(|a| matches!(a, Action::DeviceWords(_))),
+                    "{case}: {first:?}"
+                );
+                assert!(
+                    window
+                        .controls()
+                        .iter()
+                        .any(|c| c == "Continue: the password"),
+                    "{case}"
+                );
+                match away {
+                    "another computer" => window.form.book.selected = Some(next),
+                    "another page" => {
+                        let at = window.center(Page::Sessions.title());
+                        assert!(window.click(at).is_empty(), "{case}");
+                    }
+                    _ => window.model = with_banner(window.model.clone()),
+                }
+                assert!(window.pass(Vec::new()).is_empty(), "{case}");
+                assert!(window.key_with(egui::Key::Num1, CTRL).is_empty(), "{case}");
+                if window.form.page != Page::Home {
+                    failed.push(format!("{case}: Ctrl+1 left {:?}", window.form.page));
+                    continue;
+                }
+                assert_eq!(window.form.ua.confirming, None, "{case}");
+                assert_eq!(window.form.ua.unlocking, None, "{case}");
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     /// L-4 with the window's own keys: Ctrl+L opens Home, but a link's fill

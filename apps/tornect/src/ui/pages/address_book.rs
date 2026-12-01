@@ -626,6 +626,7 @@ fn admin_row(
         return;
     }
     if let Some((_, action)) = form.ua.confirming.filter(|(c, _)| *c == id) {
+        form.ua.drawn = true;
         widgets::card_frame(t, 12, Margin::same(12))
             .stroke(Stroke::new(1.0, theme::tint(t.danger_text, 0.5)))
             .show(ui, |ui| {
@@ -659,6 +660,7 @@ fn admin_row(
     }
     let ua = &mut form.ua;
     if let Some((_, typed)) = ua.unlocking.as_mut().filter(|(c, _)| *c == id) {
+        ua.drawn = true;
         let words_asked = &mut ua.words_asked;
         // Unlock names the other device: its ID, as `tornect id` there shows
         // it (this computer cannot know another computer's grants).
