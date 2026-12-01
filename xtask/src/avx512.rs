@@ -4,7 +4,8 @@
 //! release. Its AVX-512 IFMA backend, the flawed code, is compiled there only under a nightly
 //! rustc. So the gate and release builds must use a stable compiler, and must not ask for
 //! AVX-512 codegen or a backend override either (5.0.x: `-C target-cpu=native` on an AVX-512
-//! machine, `--cfg curve25519_dalek_backend`). `verify` and `dist` call [`check`] first.
+//! machine, `--cfg curve25519_dalek_backend`, `--cfg nightly` with RUSTC_BOOTSTRAP). `verify` and
+//! `dist` call [`check`] first; `dist` also reads what this build compiled ([`check_cargo_messages`]).
 
 use std::path::Path;
 use std::process::Command;
@@ -18,11 +19,55 @@ const FLAG_HAZARDS: [&str; 3] = ["target-cpu=", "avx512", "curve25519-dalek-back
 /// Cargo settings and variables that pick the compiler or wrap it. The guard reads the
 /// compiler through `$RUSTC_WRAPPER $RUSTC` only; these would send the build elsewhere.
 const COMPILER_KEYS: [&str; 3] = ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"];
-const COMPILER_VARS: [&str; 3] = [
+const COMPILER_VARS: [&str; 4] = [
     "CARGO_BUILD_RUSTC",
     "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
 ];
+
+/// A `--cfg nightly` in rustflags turns the 4.1.3 backend's `cfg(nightly)` on for a stable
+/// compiler too (with RUSTC_BOOTSTRAP for its `feature(...)` lines).
+fn sets_nightly_cfg(text: &str) -> bool {
+    let flat: String = text
+        .chars()
+        .map(|c| {
+            if matches!(c, '"' | '\'' | ',' | '[' | ']' | '\x1f') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let tokens: Vec<&str> = flat.split_whitespace().collect();
+    tokens.contains(&"--cfg=nightly") || tokens.windows(2).any(|w| w == ["--cfg", "nightly"])
+}
+
+/// `key` (or a dotted `a.b.key`) is assigned on this line, or an inline table on it assigns it.
+fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
+    let (lhs, rhs) = line.split_once('=')?;
+    let unq = |k: &str| k.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
+    let last = unq(lhs.rsplit('.').next().unwrap_or(lhs));
+    if wanted.contains(&last.as_str()) {
+        return Some(last);
+    }
+    // `build = { rustc = "..." }`: an inline table; look for `key =` inside its text.
+    for key in wanted {
+        let mut from = 0;
+        while let Some(at) = rhs[from..].find(key) {
+            let (start, end) = (from + at, from + at + key.len());
+            let before_ok = rhs[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'));
+            if before_ok && rhs[end..].trim_start().starts_with('=') {
+                return Some((*key).to_owned());
+            }
+            from = end;
+        }
+    }
+    None
+}
 
 /// Flag text as it is compared: `_` and `-` are the same to rustc's option parser.
 fn normal(text: &str) -> String {
@@ -58,6 +103,9 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
             for hazard in FLAG_HAZARDS.iter().filter(|h| value.contains(**h)) {
                 found.push(format!("{name} contains `{hazard}`"));
             }
+            if sets_nightly_cfg(&value) {
+                found.push(format!("{name} sets `--cfg nightly`"));
+            }
         }
         if COMPILER_VARS.contains(&name.as_str()) && !value.is_empty() {
             found.push(format!(
@@ -74,21 +122,32 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
         }
     }
     for (name, text) in files {
-        for line in text
+        let lines: Vec<&str> = text
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        {
+            .collect();
+        // A multi-line array puts `"--cfg",` and `"nightly"` on different lines.
+        if sets_nightly_cfg(&lines.join(" ")) {
+            found.push(format!("{name} sets `--cfg nightly`"));
+        }
+        for line in lines {
             let flat = normal(line);
             for hazard in FLAG_HAZARDS.iter().filter(|h| flat.contains(**h)) {
                 found.push(format!("{name} contains `{hazard}`: {line}"));
             }
-            let key = line
-                .split('=')
-                .next()
-                .map_or("", |k| k.trim().trim_matches(|c| c == '"' || c == '\''));
-            if line.contains('=') && COMPILER_KEYS.contains(&key) {
+            if let Some(key) = assigns_key(line, &COMPILER_KEYS) {
                 found.push(format!("{name} selects the compiler (`{key}`): {line}"));
+            }
+            // Cargo's `[env]` table sets variables for every rustc run; `include` pulls in a
+            // file this guard does not read.
+            if line.contains("RUSTC_BOOTSTRAP") {
+                found.push(format!("{name} mentions RUSTC_BOOTSTRAP: {line}"));
+            }
+            if assigns_key(line, &["include"]).is_some() && !line.starts_with('[') {
+                found.push(format!(
+                    "{name} includes another file the guard cannot read: {line}"
+                ));
             }
             if line.contains("channel") && line.contains("nightly") {
                 found.push(format!("{name} pins a nightly channel: {line}"));
@@ -173,63 +232,134 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Lines of a curve25519-dalek build script's `output` file that turn its AVX-512 backend on:
-/// `cargo:rustc-cfg=nightly` (4.x, set for a nightly rustc) or a backend cfg naming avx512.
-/// Independent of how the compiler was chosen, so it catches what [`check`] cannot see.
-fn avx512_build_output_lines(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .map(str::trim)
-        .filter(|l| {
-            let cfg = l
-                .strip_prefix("cargo::")
-                .or_else(|| l.strip_prefix("cargo:"));
-            cfg.and_then(|c| c.strip_prefix("rustc-cfg="))
-                .is_some_and(|c| c == "nightly" || (c.contains("backend") && c.contains("avx512")))
-        })
-        .map(str::to_owned)
-        .collect()
+/// The value of the JSON string `"key":"..."` in one cargo message line (`\\` and `\"` undone).
+fn json_str(line: &str, key: &str) -> Option<String> {
+    let rest = &line[line.find(&format!("\"{key}\":\""))? + key.len() + 4..];
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    None
 }
 
-/// After a build into `target_dir` (the per-target directory, `<target-dir>/<triple>`): refuse when any curve25519-dalek build script ran with
-/// the AVX-512 cfgs, whatever compiler or configuration the build used.
-pub fn check_build_scripts(target_dir: &Path) -> anyhow::Result<()> {
-    let build = target_dir.join("release").join("build");
-    let mut seen = 0;
-    for entry in
-        std::fs::read_dir(&build).with_context(|| format!("reading {}", build.display()))?
-    {
-        let entry = entry?;
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("curve25519-dalek-")
-        {
+/// The strings of the JSON array `"key":["a","b"]` (no `]` outside a string, which holds for
+/// cargo's `filenames` and `cfgs`; a `]` inside an element is handled).
+fn json_str_array(line: &str, key: &str) -> Option<Vec<String>> {
+    let rest = &line[line.find(&format!("\"{key}\":["))? + key.len() + 4..];
+    let mut items = Vec::new();
+    let mut chars = rest.chars();
+    loop {
+        match chars.next()? {
+            ']' => return Some(items),
+            '"' => {
+                let mut item = String::new();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => item.push(chars.next()?),
+                        c => item.push(c),
+                    }
+                }
+                items.push(item);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What this build compiled of curve25519-dalek, read from cargo's
+/// `--message-format=json-render-diagnostics` stdout of the dist build (one JSON object per line;
+/// fresh units are reported too, so this describes the build, not stale directories). Refuses when
+/// a curve25519-dalek build script ran with an AVX-512 cfg, or a library unit's dep-info
+/// (`read` maps its path to the text, `None` when unreadable) lists the IFMA backend's sources,
+/// and when no build script or no library unit was reported. Returns `(scripts, libraries)`.
+pub fn check_cargo_messages(
+    messages: &str,
+    read: impl Fn(&Path) -> Option<String>,
+) -> anyhow::Result<(usize, usize)> {
+    let (mut scripts, mut libs) = (0, 0);
+    for line in messages.lines().filter(|l| {
+        l.contains("curve25519-dalek") && l.starts_with('{') && l.contains("\"package_id\"")
+    }) {
+        let id = json_str(line, "package_id").unwrap_or_default();
+        if !id.contains("curve25519-dalek") || id.contains("curve25519-dalek-derive") {
             continue;
         }
-        let Ok(output) = std::fs::read_to_string(entry.path().join("output")) else {
-            continue; // the directory of the compiled build script has no `output`
-        };
-        seen += 1;
-        let bad = avx512_build_output_lines(&output);
-        if !bad.is_empty() {
-            bail!(
-                "curve25519-dalek's build script in {} turned its AVX-512 backend on (`{}`), \
-                 which deny.toml's RUSTSEC-2026-0620 ignore rules out: the build used a nightly \
-                 compiler or AVX-512 flags the pre-build guard did not see",
-                entry.path().display(),
-                bad.join("`, `")
-            );
+        match json_str(line, "reason").as_deref() {
+            Some("build-script-executed") => {
+                scripts += 1;
+                let cfgs = json_str_array(line, "cfgs").unwrap_or_default();
+                let bad: Vec<String> = cfgs
+                    .iter()
+                    .filter(|c| {
+                        c.as_str() == "nightly" || (c.contains("backend") && c.contains("avx512"))
+                    })
+                    .cloned()
+                    .collect();
+                if !bad.is_empty() {
+                    bail!(
+                        "the build ran {id}'s build script with the cfg(s) `{}`, which turn its \
+                         AVX-512 backend on; deny.toml's RUSTSEC-2026-0620 ignore rules that out",
+                        bad.join("`, `")
+                    );
+                }
+            }
+            Some("compiler-artifact") => {
+                for file in json_str_array(line, "filenames").unwrap_or_default() {
+                    let path = Path::new(&file);
+                    // The uplifted `target/release/lib<name>.rlib` has no hash, no dep-info beside it.
+                    let hashed = path
+                        .file_stem()
+                        .is_some_and(|s| s.to_string_lossy().contains('-'));
+                    if !hashed || path.extension().is_none_or(|e| e != "rlib" && e != "rmeta") {
+                        continue;
+                    }
+                    libs += 1;
+                    // deps/libcurve25519_dalek-<hash>.rlib -> deps/curve25519_dalek-<hash>.d
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let dep_info = path
+                        .with_file_name(format!("{}.d", stem.strip_prefix("lib").unwrap_or(stem)));
+                    let Some(text) = read(&dep_info) else {
+                        bail!("cannot read {}, {id}'s dep-info", dep_info.display());
+                    };
+                    if text.replace('\\', "/").contains("backend/vector/ifma") {
+                        bail!(
+                            "{id} was compiled with its AVX-512 IFMA backend ({} lists \
+                             backend/vector/ifma); deny.toml's RUSTSEC-2026-0620 ignore rules that out",
+                            dep_info.display()
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    if seen == 0 {
+    if scripts == 0 || libs == 0 {
         bail!(
-            "no curve25519-dalek build script output under {}",
-            build.display()
+            "cargo's build messages reported {scripts} curve25519-dalek build script run(s) and \
+             {libs} library unit(s); the AVX-512 check needs at least one of each"
         );
     }
-    println!("avx512 guard: {seen} curve25519-dalek build script output(s) without AVX-512 cfgs");
-    Ok(())
+    println!(
+        "avx512 guard: this build's {scripts} curve25519-dalek build script run(s) and {libs} \
+         library unit(s) have no AVX-512 cfg and no IFMA source"
+    );
+    Ok((scripts, libs))
+}
+
+/// `dist` builds with the compiler `rust-toolchain.toml` selects through rustup, and records that
+/// one in BUILD-INFO.txt (which probes `rustc` from PATH): `RUSTC` and `RUSTC_WRAPPER` would build
+/// with another one.
+pub fn release_env_hazards(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .filter(|(n, v)| (n == "RUSTC" || n == "RUSTC_WRAPPER") && !v.is_empty())
+        .map(|(n, v)| format!("{n}={v} would build with a compiler BUILD-INFO.txt does not record"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -339,34 +469,111 @@ mod tests {
         assert!(hazards(STABLE, &[], &[("config.toml", ok)]).is_empty());
     }
 
-    #[test]
-    fn a_build_script_output_with_the_avx512_cfgs_is_found() {
-        let stable = "cargo:rustc-cfg=curve25519_dalek_bits=\"64\"\ncargo:rustc-cfg=curve25519_dalek_backend=\"simd\"\n";
-        assert!(avx512_build_output_lines(stable).is_empty());
-        let nightly = format!("{stable}cargo:rustc-cfg=nightly\n");
-        assert_eq!(
-            avx512_build_output_lines(&nightly),
-            ["cargo:rustc-cfg=nightly"]
+    fn messages(cfgs: &str, ifma: bool) -> (String, std::collections::HashMap<String, String>) {
+        let id = "registry+https://github.com/rust-lang/crates.io-index#curve25519-dalek@4.1.3";
+        let msgs = format!(
+            "{{\"reason\":\"compiler-artifact\",\"package_id\":\"{id}\",\"filenames\":[\"/t/libcurve25519_dalek.rlib\",\"/t/deps/libcurve25519_dalek-ab.rlib\",\"/t/deps/libcurve25519_dalek-ab.rmeta\"]}}\n\
+             {{\"reason\":\"build-script-executed\",\"package_id\":\"{id}\",\"cfgs\":[{cfgs}],\"out_dir\":\"/t/build/x/out\"}}\n\
+             {{\"reason\":\"build-script-executed\",\"package_id\":\"other#foo@1.0.0\",\"cfgs\":[\"nightly\"]}}\n"
         );
-        let forced = "cargo::rustc-cfg=curve25519_dalek_backend=\"avx512\"\n";
-        assert_eq!(avx512_build_output_lines(forced).len(), 1);
+        let dep = if ifma {
+            "deps: src/backend/vector/ifma/mod.rs src/lib.rs"
+        } else {
+            "deps: src/backend/vector/avx2/mod.rs src/lib.rs"
+        };
+        (
+            msgs,
+            [("/t/deps/curve25519_dalek-ab.d".to_owned(), dep.to_owned())].into(),
+        )
     }
 
     #[test]
-    fn the_build_script_check_reads_the_output_files() {
-        let dir = std::env::temp_dir().join(format!("tornect-avx512-{}", std::process::id()));
-        let script = dir.join("release/build/curve25519-dalek-abc");
-        std::fs::create_dir_all(&script).unwrap();
-        assert!(check_build_scripts(&dir).is_err(), "no output at all");
-        std::fs::write(
-            script.join("output"),
-            "cargo:rustc-cfg=curve25519_dalek_backend=\"simd\"\n",
-        )
-        .unwrap();
-        check_build_scripts(&dir).unwrap();
-        std::fs::write(script.join("output"), "cargo:rustc-cfg=nightly\n").unwrap();
-        assert!(check_build_scripts(&dir).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn the_cargo_messages_of_this_build_are_checked() {
+        let ok_cfgs = r#""curve25519_dalek_bits=\"64\"","curve25519_dalek_backend=\"simd\"""#;
+        let (m, files) = messages(ok_cfgs, false);
+        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        assert_eq!(check_cargo_messages(&m, read).unwrap(), (1, 2));
+        let (m, files) = messages(&format!("{ok_cfgs},\"nightly\""), false);
+        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        assert!(
+            check_cargo_messages(&m, read)
+                .unwrap_err()
+                .to_string()
+                .contains("nightly")
+        );
+        // Nightly forced through flags and RUSTC_BOOTSTRAP: no cfg from the script, but the IFMA sources.
+        let (m, files) = messages(ok_cfgs, true);
+        let read = |p: &Path| files.get(p.to_str().unwrap()).cloned();
+        assert!(
+            check_cargo_messages(&m, read)
+                .unwrap_err()
+                .to_string()
+                .contains("IFMA")
+        );
+        // Unreadable dep-info, and a build that reported nothing, are refused.
+        let (m, _) = messages(ok_cfgs, false);
+        assert!(check_cargo_messages(&m, |_| None).is_err());
+        assert!(check_cargo_messages("", |_| None).is_err());
+        let (only_other, _) = messages(ok_cfgs, false);
+        let only_other: String = only_other.lines().skip(2).collect::<Vec<_>>().join("\n");
+        assert!(check_cargo_messages(&only_other, |_| None).is_err());
+    }
+
+    #[test]
+    fn the_json_helpers_read_escaped_strings() {
+        let line = r#"{"reason":"x","cfgs":["a=\"b\"","nightly"],"out_dir":"C:\\o"}"#;
+        assert_eq!(json_str(line, "out_dir").unwrap(), "C:\\o");
+        assert_eq!(
+            json_str_array(line, "cfgs").unwrap(),
+            ["a=\"b\"", "nightly"]
+        );
+        assert_eq!(json_str_array(r#"{"cfgs":[]}"#, "cfgs").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_nightly_cfg_and_hidden_compiler_settings_are_refused() {
+        for (name, value) in [
+            ("RUSTFLAGS", "--cfg nightly"),
+            ("RUSTFLAGS", "--cfg=nightly"),
+            ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1fnightly"),
+            ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "w"),
+        ] {
+            assert!(
+                !hazards(STABLE, &env(&[(name, value)]), &[]).is_empty(),
+                "{name}"
+            );
+        }
+        assert!(hazards(STABLE, &env(&[("RUSTFLAGS", "--cfg nightly_x")]), &[]).is_empty());
+        for config in [
+            "[target.'cfg(all())']\nrustflags = [\"--cfg\", \"nightly\"]\n",
+            "[build]\nrustflags = [\n  \"--cfg\",\n  \"nightly\",\n]\n",
+            "[env]\nRUSTC_BOOTSTRAP = \"1\"\n",
+            "build.rustc = \"/x/nightly/bin/rustc\"\n",
+            "build = { rustc = \"/x/nightly/bin/rustc\" }\n",
+            "[build]\nrustc-workspace-wrapper = \"w\"\n",
+            "include = [\"x.toml\"]\n",
+        ] {
+            assert!(
+                !hazards(STABLE, &[], &[("$CARGO_HOME/config.toml", config)]).is_empty(),
+                "{config}"
+            );
+        }
+        // Harmless neighbours.
+        let ok = "build.rustdoc = \"rustdoc\"\n[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\nexclude = 1\n";
+        assert_eq!(
+            hazards(STABLE, &[], &[("config.toml", ok)]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_release_refuses_rustc_and_a_wrapper() {
+        assert!(release_env_hazards(&env(&[("PATH", "/bin"), ("RUSTC", "")])).is_empty());
+        assert_eq!(release_env_hazards(&env(&[("RUSTC", "/o/rustc")])).len(), 1);
+        assert_eq!(
+            release_env_hazards(&env(&[("RUSTC_WRAPPER", "sccache")])).len(),
+            1
+        );
     }
 
     #[test]

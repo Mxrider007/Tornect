@@ -150,6 +150,13 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
     }
     // The precondition of deny.toml's RUSTSEC-2026-0620 ignore.
     crate::avx512::check(root)?;
+    let release_env: Vec<(String, String)> = std::env::vars().collect();
+    let hazards = crate::avx512::release_env_hazards(&release_env);
+    ensure!(
+        hazards.is_empty(),
+        "a release builds with the rust-toolchain.toml toolchain, not another compiler:\n  {}",
+        hazards.join("\n  ")
+    );
     // The direct design §8.8 (decision M1-82): no release graph carries a
     // test-only feature; checked before anything is fetched or built.
     for platform in &platforms {
@@ -901,16 +908,25 @@ fn build(root: &Path, out: &Path, platform: Platform, tools: &Tools) -> anyhow::
         let dirs = std::iter::once(mingw.root.join("bin")).chain(std::env::split_paths(&path));
         cmd.env("PATH", std::env::join_paths(dirs)?);
     }
-    crate::run(
-        root,
-        &format!(
-            "cargo build --locked --release --target {} -p tornect (in target/dist/cargo)",
-            platform.triple
-        ),
-        cmd,
-    )?;
-    // Whatever compiler and configuration the build used: no AVX-512 cfg in dalek's build script.
-    crate::avx512::check_build_scripts(&target_dir.join(platform.triple))?;
+    // JSON messages on stdout (diagnostics stay rendered on stderr): the AVX-512 check below reads
+    // what this very build compiled, fresh units included.
+    cmd.arg("--message-format=json-render-diagnostics");
+    let label = format!(
+        "cargo build --locked --release --target {} -p tornect (in target/dist/cargo)",
+        platform.triple
+    );
+    println!("==> {label}");
+    let started = std::time::Instant::now();
+    let out = cmd
+        .current_dir(root)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .with_context(|| format!("spawning `{label}`"))?;
+    ensure!(out.status.success(), "`{label}` failed with {}", out.status);
+    println!("    ok ({:.1}s)", started.elapsed().as_secs_f64());
+    crate::avx512::check_cargo_messages(&String::from_utf8_lossy(&out.stdout), |p| {
+        fs::read_to_string(p).ok()
+    })?;
     Ok(target_dir
         .join(platform.triple)
         .join("release")

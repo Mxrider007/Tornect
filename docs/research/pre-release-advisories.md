@@ -71,7 +71,7 @@ Who depends on 4.1.3 (`cargo tree --offline -i curve25519-dalek@4.1.3`): ed25519
   `curve25519-dalek ^5` (optional) and `elliptic-curve ^0.14.3`, so it would clear this ignore and RUSTSEC-2026-0387,
   but it is a pre-release of the PAKE and changes its wire and key formats; not taken. `4.1.0-pre.2` still needs
   `curve25519-dalek ^4`. voprf: 0.5.0 stable; `0.6.0-pre.2` (2026-11-05) requires `curve25519-dalek ^5`.
-- Arti: tor-llcrypto 0.48 moves to 5.x (main loop's reading, not re-verified here), but opaque-ke would keep 4.1.3.
+- Arti: tor-llcrypto 0.48.0 and 0.49.0 need `curve25519-dalek ^5.0` (crates.io dependencies, local index cache), so an Arti update takes Arti's share off 4.1.3, but opaque-ke and voprf would keep it.
 
 Why the ignore is safe for Tornect: its builds use stable rustc 1.96.0 (`rust-toolchain.toml`), so `cfg(nightly)` is
 never set and no AVX-512 code is compiled into 4.1.3. Nightly is used only by `cargo +nightly fuzz` (fuzz/ is
@@ -86,8 +86,23 @@ outside the workspace, ships nothing). Guards:
    `avx512` or `curve25519_dalek_backend` in `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`,
    `CARGO_TARGET_*_RUSTFLAGS`, `rust-toolchain.toml`, `.cargo/config.toml` and `$CARGO_HOME/config.toml`.
    Any `target-cpu=` is refused, not only `native`: named AVX-512 CPUs (icelake, x86-64-v4) enable the same features.
-   Limits: it cannot see a `RUSTC_WRAPPER`, a `[build] rustflags` in a config file outside those named (cargo also
-   reads parent directories' `.cargo/config.toml` above the workspace), or what a developer builds outside the gate.
+   Also refused (round 2): `--cfg nightly` in any rustflags source (with RUSTC_BOOTSTRAP, a stable compiler then compiles
+   4.1.3's `feature(...)` lines and its IFMA backend), a `RUSTC_BOOTSTRAP` key in any configuration file (cargo's `[env]`
+   table), the compiler keys as dotted keys or inline tables, an `include` key (the guard cannot follow it), and
+   CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER. `dist` alone also refuses `RUSTC` and `RUSTC_WRAPPER`, because BUILD-INFO.txt
+   records the compiler of `rustc` on PATH.
+3. After the build, `dist` runs `cargo build` with `--message-format=json-render-diagnostics` and reads that build's own
+   messages (`check_cargo_messages`): for every curve25519-dalek `build-script-executed` message it refuses a `nightly`
+   or avx512-backend cfg, and for every `compiler-artifact` library unit it reads the dep-info file beside the hashed
+   rlib/rmeta and refuses one that lists `backend/vector/ifma`. It refuses a build that reports no build script or
+   no library unit of the crate. Fresh units are reported by cargo too, so stale target directories cannot satisfy it.
+   Checked against cargo's real output for 4.1.3 (`"cfgs":[...]`, `"filenames":[...]`, dep-info `deps/curve25519_dalek-<hash>.d`
+   next to the hashed `.rmeta`; the uplifted `libcurve25519_dalek.rlib` has none). Reference: a stable dist build lists only
+   `vector/avx2/` and `vector/scalar_mul/`.
+   Limits: `verify` has no post-build check (it relies on the pre-checks above); a `RUSTC_WRAPPER` (allowed in `verify`)
+   that injects `--cfg nightly` and RUSTC_BOOTSTRAP for this crate alone is caught in `dist` only by the dep-info check,
+   which a wrapper that also rewrites the compiler's file output could defeat; parent-directory cargo configs and
+   `$CARGO_HOME` are read as text, so TOML escapes are not decoded.
    The release's CI workflows set no rustflags (`grep` of `.github` at `d10b35f`: nothing).
 
 ## 3. RUSTSEC-2026-0459, libsqlite3-sys 0.37.0 (bundled SQLite below 3.54.0)
@@ -127,23 +142,32 @@ effect: an uninitialized-memory read in the process that opened it, local only. 
 - SR1-L1: `xtask/src/avx512.rs` `check` now also probes `$RUSTC_WRAPPER $RUSTC -vV` (as `rustc_version` does), refuses
   CARGO_BUILD_RUSTC, CARGO_BUILD_RUSTC_WRAPPER, RUSTC_WORKSPACE_WRAPPER and the config keys `rustc`, `rustc-wrapper`,
   `rustc-workspace-wrapper`, reads the root `.cargo/config` and the configuration of every parent directory, and matches
-  flags with `_` read as `-`. `check_build_scripts` runs at the end of dist's `build`: it reads each
-  `<target-dir>/<triple>/release/build/curve25519-dalek-*/output` and refuses `rustc-cfg=nightly` or an avx512 backend
-  cfg, so a nightly compiler chosen in any way is caught structurally. Not done: disassembling the executables for
-  `vpmadd52luq`; `verify` has no post-build check; TOML escapes; a wrapper that falsifies the version.
+  flags with `_` read as `-`. `check_build_scripts` (reading `<target-dir>/<triple>/release/build/curve25519-dalek-*/output`) ran at the end of dist's `build`; round 2 found it checked directories rather than this build (stale outputs satisfied it) and replaced it with the message check of guard 3 (section 3b).
 - SR1-L3: `fuzz/Cargo.lock` took curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3) and rustix 1.1.6
   (`cargo update --precise`; `cargo metadata --locked` passes). Its 4.1.3 copy still builds the IFMA backend under
   `cargo +nightly fuzz`: run it with `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'` (docs/DEPENDENCIES.md). cargo-deny
-  on `fuzz/` (`--manifest-path fuzz/Cargo.toml`, deny.toml of the root) still reports older pins there (ctutils,
-  rustls-webpki, tokio, zstd, zstd-safe: RUSTSEC-2026-0385, -0382, -0386, -0391, -0398): the fuzz lock is stale beyond the
+  on `fuzz/` (`--manifest-path fuzz/Cargo.toml`, deny.toml of the root) still reports seven advisories there (ctutils,
+  rustls-webpki, tokio, zstd, zstd-safe, zstd-sys: RUSTSEC-2026-0385, -0382, -0386, -0391, -0398, -0403, and -0410, the wasm32 shim of zstd-sys 2.0.16): the fuzz lock is stale beyond the
   three advisories of this round; nothing of it ships.
+
+## 3b. Review round 2 (2026-12-01)
+
+- SR2-L1 (a `--cfg nightly` in rustflags plus RUSTC_BOOTSTRAP from cargo's `[env]` table compiles 4.1.3's IFMA backend on
+  stable, invisible to the pre-checks): confirmed in `curve25519-dalek-4.1.3/src/lib.rs` 13 to 24 and
+  `src/backend/vector/mod.rs` 19. Fixed by the guard-2 additions and the dep-info check of guard 3.
+- SR2-L2 (`check_build_scripts` read directories, so stale outputs satisfied it, and dotted compiler keys, inline tables
+  and `include` passed the line scan): fixed by binding the check to this build's cargo messages, and by refusing dotted
+  and inline compiler keys and `include`. Relocated build-dirs no longer matter: the check follows the paths cargo reports.
+- SR2-L3 (BUILD-INFO.txt probes `rustc` from PATH while cargo may build with `$RUSTC` and `$RUSTC_WRAPPER`): `dist`
+  refuses both variables (`release_env_hazards`); `verify` keeps them allowed.
+- SR2-L4: the ledger, this note, deny.toml's comments and decision M1-93 (Arti >= 0.49 deferred) corrected.
 
 ## 4. RUSTSEC-2026-0542, humantime 2.4.0 (unmaintained, informational)
 
 `crates/humantime/RUSTSEC-2026-0542.md`: unmaintained, no vulnerability. Dependents (`cargo tree --offline -i
 humantime`): arti-client, humantime-serde, retry-error, tor-checkable, tor-dircommon, tor-dirmgr, tor-guardmgr and
-more. crates.io: arti-client 0.46.0, 0.47.0 and 0.48.0 each require `humantime ^2` and `humantime-serde ^1.1.1`, so
-no Arti release drops it. Ignored with that reason; drop it when Arti does.
+more. crates.io: arti-client 0.46.0, 0.47.0, 0.48.0 and 0.49.0 each require `humantime ^2` and `humantime-serde ^1.1.1`, so
+no Arti release drops it, the Arti >= 0.49 update included. Ignored with that reason; drop it when Arti does.
 
 ## 5. The check after the changes
 
@@ -155,5 +179,7 @@ bans ok, licenses ok, sources ok` against database commit `8cfccd2c2091` (2026-1
 - Behaviour on an AVX-512 CPU: no test machine; the guards rest on the advisory and on reading 4.1.3's `build.rs`.
 - Windows: that the profile's ACL keeps other users out of `%LOCALAPPDATA%\Tornect\cache` (the Windows default;
   not tested here) and that nothing else writes there.
-- That tor-llcrypto 0.48 moves to curve25519-dalek 5.x, and that no Arti release permits rusqlite 0.41 (read from
-  crates.io requirements for 0.46 to 0.48 only; later releases were not looked at).
+- Arti 0.49's behaviour: only its crates.io requirements were read (tor-dirmgr 0.49.0 allows rusqlite `<0.43.0`;
+  tor-llcrypto 0.48.0 and 0.49.0 need curve25519-dalek `^5.0`), nothing was built with it.
+- The round-2 guards on a nightly toolchain, with `--cfg nightly` and RUSTC_BOOTSTRAP, and on an AVX-512 CPU: unit tests
+  and a run against cargo's real messages for 4.1.3 only; a dist build with the new message check was not run end to end.
