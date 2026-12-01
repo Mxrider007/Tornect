@@ -1,6 +1,47 @@
 //! Test doubles that more than one module's tests use.
 
+use tornect_core::levels::{AccountFacts, Availability, FixedFacts, HelperPresence, WindowsFacts};
 use tornect_platform::autostart::{self, Autostart, AutostartState};
+
+/// The account of the hosts and the commands of this crate's tests, whatever
+/// account runs them: on Windows a standard account (not an administrator)
+/// running a copy that is not installed, with UAC at Windows' defaults;
+/// Linux's facts on every other system. The levels (§B.2.1) and the facts
+/// (decision M1-67) are about the machine, and a test that is not about them
+/// must not depend on it: GitHub's Windows runners run the tests as an
+/// administrator whose programs become administrator without a prompt, where
+/// a real host (a copy outside Program Files) offers View only and no plain
+/// Allow (the release notes' E2-8 and F-13) and an unattended accept says its
+/// grant reaches administrator access, so the password is never remembered
+/// (M1-67 C2): every test whose consent answered "Allow" was refused, and the
+/// remembered password was not (CI's first run, 2026-12-01). The real probe
+/// and the real facts have their own test (`tornect-platform`,
+/// `levels::tests::the_real_probe_reads_this_account`).
+pub(crate) fn standard_account() -> AccountFacts {
+    if cfg!(windows) {
+        AccountFacts::Windows(WindowsFacts {
+            installed: false,
+            administrator: false,
+            ..WindowsFacts::default()
+        })
+    } else {
+        AccountFacts::Linux
+    }
+}
+
+/// [`standard_account`]'s row of the §B.2.1 table: Deny · View only · Allow.
+pub(crate) fn standard_account_levels() -> Availability {
+    match standard_account() {
+        AccountFacts::Windows(facts) => Availability::of(Some(&facts)),
+        AccountFacts::Linux | AccountFacts::Unreadable => Availability::of(None),
+    }
+}
+
+/// [`standard_account`]'s facts as a host's and a command's guard read them,
+/// without the administrator helper task.
+pub(crate) fn standard_account_facts() -> FixedFacts {
+    FixedFacts::new(standard_account(), HelperPresence::Absent)
+}
 
 /// A start-at-login backend that records what it was asked and answers
 /// as scripted.

@@ -1070,7 +1070,7 @@ fn context(
         LoadMode::Host => GrantStore::open(paths, secrets_dyn, clock, log.clone())?,
         LoadMode::Offline => GrantStore::open_offline(paths, secrets_dyn, clock, log.clone())?,
     };
-    let facts: Arc<dyn FactsSource> = Arc::new(tornect_platform::levels::LiveFacts);
+    let facts: Arc<dyn FactsSource> = crate::host::account_facts_source();
     let guard = MutationGuard::new(store, reauth_backend(), activity, Arc::clone(&facts))
         .with_paired_devices(Arc::new(FilePairedDevices::new(
             paths.trusted_devices_file(),

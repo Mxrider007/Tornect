@@ -721,7 +721,7 @@ pub fn wire_window(
     // elevated while UAC is on, or running as root on Linux (where Tornect
     // never runs as administrator), or that cannot rule root out (decision
     // M1-67), opens no onion service at all.
-    let levels = levels_for(root_check(), tornect_platform::levels::probe)?;
+    let levels = levels_for(root_check(), levels_probe)?;
     if !levels.serves() {
         anyhow::bail!(
             "{}",
@@ -827,7 +827,7 @@ pub fn wire_window(
                     lan_only: cfg.network.lan_only,
                 },
                 // Read at each answer (decision M1-67).
-                Arc::new(tornect_platform::levels::LiveFacts),
+                account_facts_source(),
             )
             // Readiness as probed at the start and every 10 min (§B.8.7.1 ⑥).
             .with_readiness_feed(ctx.readiness.clone())
@@ -1052,6 +1052,36 @@ fn levels_for(
         Root::No => Ok(probe()),
         Root::Yes => Ok(tornect_core::levels::Availability::LINUX_ROOT),
         Root::Unreadable => anyhow::bail!("{SENTENCE_ROOT_UNREADABLE}"),
+    }
+}
+
+/// This computer's row of the §B.2.1 table, as the platform's probe reads it
+/// (on Windows the token, the UAC values and where the executable lies). The
+/// hosts of this crate's tests give a standard account's row whatever account
+/// runs them (`test_support::standard_account` says why).
+fn levels_probe() -> tornect_core::levels::Availability {
+    #[cfg(not(test))]
+    {
+        tornect_platform::levels::probe()
+    }
+    #[cfg(test)]
+    {
+        crate::test_support::standard_account_levels()
+    }
+}
+
+/// Where a host's unattended gate and the guard of a host or a command read
+/// this account's facts, afresh at each answer (decision M1-67): the
+/// platform's live reading. The hosts and the commands of this crate's tests
+/// read a standard account's (`test_support::standard_account`).
+pub(crate) fn account_facts_source() -> Arc<dyn tornect_core::levels::FactsSource> {
+    #[cfg(not(test))]
+    {
+        Arc::new(tornect_platform::levels::LiveFacts)
+    }
+    #[cfg(test)]
+    {
+        Arc::new(crate::test_support::standard_account_facts())
     }
 }
 
