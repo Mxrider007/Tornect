@@ -1,0 +1,125 @@
+# Smoke test of a published release (docs/RELEASING.md, steps 4 and 7): download the two zips and
+# SHA256SUMS, check the sums, unpack, and run the executable. Nothing here writes: the token
+# only reads the release. Sources and dates: docs/research/ci.md, section "2026-11-30".
+name: Release smoke
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check, e.g. v0.1.0-slice.2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-smoke-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  # Never interpolated into a script: the steps read it as an environment variable.
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    name: Smoke (Linux zip on ubuntu-26.04, glibc 2.43)
+    # The Linux zip needs glibc 2.43 (it is built on Ubuntu 26.04; docs/RELEASING.md step 3);
+    # GitHub's ubuntu-26.04 image has it, so no container is needed.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Download the release and check SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS
+          ls -l dl
+          cd dl
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(ls tornect-*-linux-x86_64.zip | wc -l)" = 1
+          test "$(ls tornect-*-windows-x86_64.zip | wc -l)" = 1
+      - name: Unpack and run
+        run: |
+          set -euo pipefail
+          ldd --version | head -1
+          unzip -q dl/tornect-*-linux-x86_64.zip -d zip
+          cd zip/tornect-*-linux-x86_64
+          pwd
+          test -f polkit/org.tornect.policy
+          test -f pt/lyrebird
+          ./tornect --version
+          home="$RUNNER_TEMP/smoke-h1"
+          ./tornect --home "$home" id | tee "$RUNNER_TEMP/id.txt"
+          grep -q '^Tornect ID : [a-z2-7]\{56\}\.onion$' "$RUNNER_TEMP/id.txt"
+          ./tornect --home "$home" doctor | tee "$RUNNER_TEMP/doctor.txt"
+          # The tor: line names the zip's own pt/lyrebird.
+          grep -F "lyrebird=$PWD/pt/lyrebird " "$RUNNER_TEMP/doctor.txt"
+          # A fresh home's default config (docs/RELEASING.md step 4).
+          grep -Fx 'direct connections: on (local network and internet)' "$RUNNER_TEMP/doctor.txt"
+          grep -Fx 'public STUN servers: on, 4 in the list, one asked per session' "$RUNNER_TEMP/doctor.txt"
+          grep -Fx 'router port mapping: UPnP on, NAT-PMP on, PCP on' "$RUNNER_TEMP/doctor.txt"
+          grep -q '^network: ' "$RUNNER_TEMP/doctor.txt"
+          # The network line names kinds of address only.
+          if grep '^network: ' "$RUNNER_TEMP/doctor.txt" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{1,4}:[0-9a-f:]{2,}'; then
+            echo "the network line names an address" >&2
+            exit 1
+          fi
+
+  windows:
+    name: Smoke (Windows zip on windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Download the release and check SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS
+          ls -l dl
+          cd dl
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+      # Start-Process -Wait with redirected output: tornect.exe is a window-subsystem program, which
+      # PowerShell does not wait for in a pipeline. The home is inside %USERPROFILE%, as
+      # tornect.exe requires.
+      - name: Unpack and run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path (Get-ChildItem dl\tornect-*-windows-x86_64.zip).FullName -DestinationPath zip
+          $exe = (Get-ChildItem zip -Recurse -Filter tornect.exe).FullName
+          $dir = Split-Path $exe
+          Write-Host "tornect.exe in $dir"
+          if (-not (Test-Path (Join-Path $dir 'lyrebird.exe'))) { throw 'lyrebird.exe is not beside tornect.exe' }
+          function Run([string[]]$cmdArgs, [string]$name) {
+            $out = Join-Path $env:RUNNER_TEMP "$name.out"
+            $err = Join-Path $env:RUNNER_TEMP "$name.err"
+            $p = Start-Process -FilePath $exe -ArgumentList $cmdArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            Get-Content $out
+            Get-Content $err
+            if ($p.ExitCode -ne 0) { throw "tornect.exe $cmdArgs exited with $($p.ExitCode)" }
+            return (Get-Content $out -Raw)
+          }
+          $null = Run @('--version') 'version'
+          $h = Join-Path $env:USERPROFILE 'tornect-smoke-h1'
+          $id = Run @('--home', $h, 'id') 'id'
+          if ($id -notmatch '(?m)^Tornect ID : [a-z2-7]{56}\.onion\r?$') { throw 'id printed no Tornect ID' }
+          $doctor = Run @('--home', $h, 'doctor') 'doctor'
+          $lyrebird = Join-Path $dir 'lyrebird.exe'
+          if (-not $doctor.Contains("lyrebird=$lyrebird ")) { throw "doctor's tor: line does not name $lyrebird" }
+          foreach ($line in @(
+            'direct connections: on (local network and internet)',
+            'public STUN servers: on, 4 in the list, one asked per session',
+            'router port mapping: UPnP on, NAT-PMP on, PCP on')) {
+            if ($doctor -notmatch ('(?m)^' + [regex]::Escape($line) + '\r?$')) { throw "doctor lacks: $line" }
+          }
+          $net = ($doctor -split "`n" | Where-Object { $_ -like 'network: *' })
+          if (-not $net) { throw 'doctor has no network: line' }
+          if ($net -match '\d+\.\d+\.\d+\.\d+') { throw 'the network line names an address' }

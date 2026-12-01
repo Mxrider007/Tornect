@@ -1,0 +1,6 @@
+# actionlint 1.7.12 (2026-03-30) predates GitHub's Ubuntu 26.04 image and does not know its
+# label. `ubuntu-26.04` is a hosted label: actions/runner-images README, "Available Images"
+# (checked 2026-11-30). Delete this file when a newer actionlint knows it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

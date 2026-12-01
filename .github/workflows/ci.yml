@@ -1,0 +1,168 @@
+# Tornect CI (docs/PLAN.md §D.5; sources and dates: docs/research/ci.md, section "2026-11-30").
+# The release itself is built by hand with `cargo xtask dist` (docs/RELEASING.md); this
+# workflow checks the code. release-smoke.yml checks the published zips.
+# The repository is public, so GitHub-hosted runner minutes cost nothing: every job runs on
+# every push to main, every pull request and every m*/v* tag.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["m*", "v*"]
+  pull_request:
+  workflow_dispatch:
+
+# Nothing in this workflow writes to the repository, the releases or the packages.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+# One run per ref; a tag's run is never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  gate:
+    name: Gate (Linux, cargo xtask verify)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml pins 1.96.0 with its components and targets; rustup (on the
+      # runner image) reads it. No third-party toolchain action.
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install --profile minimal
+          rustc --version
+          cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # openh264's build script uses nasm when it finds it (docs/DEPENDENCIES.md); cc, g++ and
+      # make are on the image. PipeWire is dlopen'ed at run time, so no -dev package is needed.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm
+      # The gate runs exactly cargo-deny 0.20.2 (xtask: CARGO_DENY_VERSION), looked for in
+      # target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/ first. The SHA-256 is the
+      # one the release page publishes as the asset's digest, and equals the archive hashed on
+      # the dev VM.
+      - name: cargo-deny 0.20.2 and the RustSec database
+        run: |
+          set -euo pipefail
+          url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+          sha=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-deny.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          mkdir -p target/tools
+          tar xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C target/tools
+          deny=target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
+          "$deny" --version
+          # The gate reads the database offline: fetch it (one copy, under $CARGO_HOME/advisory-dbs).
+          "$deny" fetch
+      - name: cargo xtask verify
+        run: cargo xtask verify
+      # M0 acceptance (docs/PLAN.md): a fresh home creates the identity, the second run reads it.
+      # `tornect id --json` prints one object: tornect_id (56 characters + ".onion"), created, ...
+      - name: M0 acceptance, the Tornect ID is created and persisted
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/tornect-home"
+          first=$(cargo run -q -p tornect -- --home "$h" id --json)
+          second=$(cargo run -q -p tornect -- --home "$h" id --json)
+          echo "$first" | jq '{tornect_id, created}'
+          echo "$second" | jq '{tornect_id, created}'
+          echo "$first" | jq -e '.created == true and (.tornect_id | test("^[a-z2-7]{56}\\.onion$"))'
+          echo "$second" | jq -e '.created == false'
+          test "$(echo "$first" | jq -r .tornect_id)" = "$(echo "$second" | jq -r .tornect_id)"
+
+  # Windows code, linted on Linux the way the release is built: x86_64-pc-windows-gnullvm with
+  # llvm-mingw 20260908 (docs/DEPENDENCIES.md; the archive `cargo xtask dist` uses). Clippy
+  # compiles the C/C++ build scripts (openh264, ring, SQLite, zstd, liblzma) with its clang.
+  windows-lint:
+    name: Lint (Windows gnullvm, from Linux)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The SHA-256 is the release asset's published digest (gh api
+      # repos/mstorsjo/llvm-mingw/releases/tags/20260908) and docs/DEPENDENCIES.md's pin.
+      - name: llvm-mingw 20260908
+        run: |
+          set -euo pipefail
+          name=llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64
+          sha=2258c745e3155870c80793f3e8c80b28fbde11b9ff73c4c78783635b3440b092
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/20260908/$name.tar.xz"
+          echo "$sha  $RUNNER_TEMP/$name.tar.xz" | sha256sum -c -
+          tar xJf "$RUNNER_TEMP/$name.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: clippy (-D warnings) for x86_64-pc-windows-gnullvm
+        run: |
+          x86_64-w64-mingw32-clang --version | head -1
+          cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings
+
+  # Native Windows (msvc): the target the code was only ever cross-checked for. It has never
+  # been built natively and may fail; that is what the job is for, so nothing is allowed to fail.
+  windows:
+    name: Test (Windows, native msvc)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test --workspace
+        run: cargo test --workspace
+      # tornect.exe refuses a --home outside the profile folder (apps/tornect/src/main.rs,
+      # windows_home_allowed), so the home goes under %USERPROFILE%.
+      - name: M0 acceptance, the Tornect ID is created and persisted
+        shell: pwsh
+        run: |
+          $h = Join-Path $env:USERPROFILE 'tornect-ci-home'
+          $first = cargo run -q -p tornect -- --home $h id --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "tornect id failed" }
+          $second = cargo run -q -p tornect -- --home $h id --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "tornect id failed" }
+          "$($first.tornect_id) created=$($first.created) / $($second.tornect_id) created=$($second.created)"
+          if (-not $first.created -or $second.created -or $first.tornect_id -ne $second.tornect_id) { throw "the identity was not created once and then persisted" }
+
+  # Native macOS (arm64, macos-26): the whole workspace's tests, the widest set there is; the
+  # macOS capture and input backends are not written yet, so this builds the portable code and
+  # the platform crate's stubs. Never built natively before; it may fail, and that is allowed to
+  # show.
+  macos:
+    name: Test (macOS, native arm64)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test --workspace
+        run: cargo test --workspace
+      - name: M0 acceptance, the Tornect ID is created and persisted
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/tornect-home"
+          first=$(cargo run -q -p tornect -- --home "$h" id --json)
+          second=$(cargo run -q -p tornect -- --home "$h" id --json)
+          echo "$first" | jq -e '.created == true'
+          echo "$second" | jq -e '.created == false'
+          test "$(echo "$first" | jq -r .tornect_id)" = "$(echo "$second" | jq -r .tornect_id)"

@@ -593,3 +593,77 @@ majors get bumped by PR; or replace `@vN` with the full SHAs in §1 (`@<sha> # v
 5. Whether `ubuntu-slim` can run the Docker-based `cargo-deny-action` (Docker actions need
    the Docker daemon; slim image contents not verified) — if not, use
    `taiki-e/install-action@cargo-deny` + `cargo deny check` on slim, which needs no Docker.
+
+## 2026-11-30 update: the workflows as written for the public repository
+
+This section supersedes the 2026-08-28 pins above where they differ. The repository is public
+(`gh api repos/Mxrider007/Tornect`, `private=false`), so GitHub-hosted runner minutes are free
+(https://docs.github.com/en/billing/managing-billing-for-your-products/about-billing-for-github-actions)
+and the macOS and Windows jobs run on every push, pull request and tag; section 4's budget
+arithmetic no longer applies. Files: `.github/workflows/ci.yml`, `.github/workflows/release-smoke.yml`,
+`.github/actionlint.yaml`. The old draft (untracked, 2026-08-28) is replaced.
+
+### Actions used (all other steps are plain shell; checked with `gh api` on 2026-11-30)
+
+| Action | Release | Full commit SHA | How resolved |
+|---|---|---|---|
+| `actions/checkout` | v7.0.1 (2026-07-20, latest) | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `releases/latest`; `git/ref/tags/v7.0.1` is a lightweight tag (type `commit`) |
+| `Swatinem/rust-cache` | v2.9.3 (2026-10-20, latest) | `d1527c8f67ef9af357290475d4af4b0fab8f12e0` | `git/ref/tags/v2.9.3` is an annotated tag (`2201cc58...`); dereferenced with `git/tags/2201cc58...` to the commit |
+
+`dtolnay/rust-toolchain` is no longer used: it has no release tags (branches only), so it cannot be
+pinned by version-and-SHA; `rustup toolchain install --profile minimal` reads `rust-toolchain.toml`
+(1.96.0, rustfmt, clippy, three targets) on the runner's rustup (rustup 1.29.3 here; the
+no-argument install from the file exists since 1.28). `cargo-deny-action` is not used: the gate
+needs exactly cargo-deny 0.20.2 in `target/tools/`, so the binary is downloaded and hashed in the
+job. `gh` (release smoke) is on every hosted image. Not used, with the reason: `upload-artifact`
+(nothing is uploaded), `softprops/action-gh-release` (the release is made by hand, RELEASING.md).
+
+### Runner labels (https://github.com/actions/runner-images README, "Available Images", read 2026-11-30)
+
+- `ubuntu-26.04` exists (x64; `ubuntu-latest` is also 26.04 now), glibc 2.43 like the build VM. Used for the
+  gate, the Windows lint and the Linux zip smoke test, so no `ubuntu:26.04` container is needed.
+  actionlint 1.7.12 (2026-03-30) predates it and reports the label unknown; `.github/actionlint.yaml`
+  declares it.
+- `windows-2025` (also `windows-latest`; Windows Server 2025), `macos-26` (arm64; `macos-latest`), both listed there.
+  Pinned names rather than `-latest`, so a later image migration cannot change a result silently.
+
+### Pinned downloads
+
+| Tool | Version | SHA-256 | Source |
+|---|---|---|---|
+| cargo-deny (`x86_64-unknown-linux-musl`) | 0.20.2 (2026-07-09) | `9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f` | release asset `digest` (`gh api repos/EmbarkStudios/cargo-deny/releases/tags/0.20.2`); equals `sha256sum` of the archive already on the dev VM |
+| llvm-mingw `llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64.tar.xz` | 20260908 (2026-09-08) | `2258c745e3155870c80793f3e8c80b28fbde11b9ff73c4c78783635b3440b092` | release asset `digest` (`gh api repos/mstorsjo/llvm-mingw/releases/tags/20260908`); equals `docs/DEPENDENCIES.md` |
+| actionlint `linux_amd64` (local check only) | 1.7.12 (2026-03-30) | `8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8` | verified with `sha256sum -c` against the release's `actionlint_1.7.12_checksums.txt` |
+
+### Design decisions
+
+- Build needs of the Linux gate: only `nasm` (optional for openh264, `docs/DEPENDENCIES.md`); no
+  FFmpeg, PipeWire, ALSA or libclang headers, because the default feature set needs none (the repository's operating
+  manual, "Dev machine facts"). A test that needs something the dev VM has and the image lacks (a D-Bus
+  session, a display) would show up in the first run; that is not verified.
+- The M0 acceptance reads `tornect id --json` (`apps/tornect/src/main.rs`, `id_json`): `tornect_id`
+  (56 base32 characters + `.onion`) and `created`; run twice in one fresh `--home`.
+- Features job: not added. `tornect-codec/ffmpeg`, `tornect-audio/cpal`, `tornect-capture/wgc` and
+  `sckit` are empty placeholders (`default = []`, `name = []` in the three Cargo.toml files), so
+  enabling them compiles nothing new; `tornect-core/keyring` has real dependencies but the `tornect`
+  app enables it unconditionally (`apps/tornect/Cargo.toml`), so every workspace build and test
+  already covers it on Linux, Windows and macOS. A job is worth adding when a feature gets code.
+- macOS runs `cargo test --workspace`: the widest set; the cross-check history shows the platform
+  crates compile for `aarch64-apple-darwin`, but no native build has ever run. Windows and macOS jobs have no
+  `continue-on-error`.
+- Windows smoke test: `tornect.exe` is a window-subsystem program, so `Start-Process -Wait` with redirected
+  output runs it (`attach_parent_console` in `crates/tornect-platform/src/win.rs` keeps a redirected
+  handle); the `--home` is under `%USERPROFILE%` (E2-2). Lines checked come from `apps/tornect/src/main.rs`
+  (`tor:` line, `lyrebird=<path>`) and `apps/tornect/src/direct.rs` (`direct_line`, `stun_lines`, `router_line`, `network_line`).
+- Security: `permissions: contents: read`, no `pull_request_target`, `persist-credentials: false`,
+  `timeout-minutes` on every job, a concurrency group per ref (a tag's run is not cancelled), the
+  release tag is passed through `env`, never interpolated into a script.
+
+### Not verified
+
+- No workflow has run on GitHub; every shell and PowerShell body is untested on a runner. actionlint
+  checked the workflow syntax and expressions; shellcheck and pwsh are not installed on the dev VM,
+  so the scripts were not linted.
+- `rustup toolchain install --profile minimal` reading `rust-toolchain.toml` on the hosted images
+  (documented rustup 1.28+ behaviour; the images' rustup version was not read).
+- Whether `cargo xtask verify`'s tests pass on a GitHub-hosted runner.
