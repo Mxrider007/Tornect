@@ -3831,14 +3831,25 @@ mod tests {
     }
 
     /// As the CLI runs it: the offline route picked before a host took its
-    /// lock refuses the install and blames the host.
+    /// lock refuses the install and blames the host. The start-at-login
+    /// backend's preflight comes before the guard (`autostart_change`), and
+    /// the real backend's location rule reads where this test executable
+    /// lies: from a checkout outside the user's folder (CI's Windows runner
+    /// checks out on `D:\`) it refuses first, with its own reason (CI's first
+    /// run, 2026-12-01). So the route's backend here accepts the executable,
+    /// and the refusal is the guard's on any checkout; the location refusal
+    /// has its own test below.
     #[test]
     fn the_offline_route_refuses_service_install_beside_a_host_that_started() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = Paths::from_home(tmp.path());
         let rt = runtime().unwrap();
-        let picked = rt.block_on(route(&paths)).unwrap();
-        assert!(matches!(picked, Route::Offline(_)));
+        let Route::Offline(mut ctx) = rt.block_on(route(&paths)).unwrap() else {
+            panic!("no host runs here: the route is the offline one");
+        };
+        let backend = Arc::new(FakeAutostart::default());
+        ctx.autostart = Arc::clone(&backend) as Arc<dyn Autostart>;
+        let picked = Route::Offline(ctx);
         let host = crate::host::HostLock::acquire(&paths).unwrap();
         let said = rt
             .block_on(send(
@@ -3849,7 +3860,55 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(said.contains("while this command ran"), "{said}");
+        assert!(backend.installs().is_empty(), "registered beside a host");
         drop(host);
+    }
+
+    /// The location rule of the start at login (decision M1-53; slice F's
+    /// default 1 on Windows) through this system's real backend: a `tornect`
+    /// where it refuses to run one (on Windows outside the user's folder and
+    /// Program Files, as CI's checkout on `D:\` is; on Linux below `/tmp`,
+    /// which every account can change) is refused at the backend's preflight
+    /// as unavailable, before the guard: no dialog and no log line. A system
+    /// without a backend refuses every install there.
+    #[test]
+    fn the_real_backend_refuses_an_executable_outside_its_folders_before_any_dialog() {
+        let reauth = Arc::new(AllowAllReAuth::default());
+        let mut env = env_with_autostart(
+            tempfile::tempdir().unwrap(),
+            Arc::clone(&reauth) as Arc<dyn tornect_core::unattended::guard::ReAuth>,
+            Arc::new(NoSessionActivity),
+            FakeAutostart::default(),
+        );
+        #[cfg(target_os = "linux")]
+        let shared = tempfile::Builder::new()
+            .prefix("tornect-location-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        #[cfg(target_os = "linux")]
+        let (exe, rule) = {
+            let exe = shared.path().join("tornect");
+            std::fs::write(&exe, b"not run").unwrap();
+            (exe, "/tmp can be changed by every account on this computer")
+        };
+        #[cfg(windows)]
+        let (exe, rule) = (
+            std::path::PathBuf::from(r"C:\Tornect outside\tornect.exe"),
+            "the start-at-login task runs only a tornect.exe under your user folder",
+        );
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let (exe, rule) = (
+            std::path::PathBuf::from("/Applications/Tornect/tornect"),
+            "no start-at-login backend",
+        );
+        env.ctx.autostart = autostart::for_this_os(LaunchSpec { exe, home: None });
+        let resp = go(&env.ctx, IpcOp::ServiceInstall { elevated: false });
+        assert!(!resp.ok, "{resp:?}");
+        assert_eq!(resp.code, codes::G_PRECONDITION, "{:?}", resp.detail);
+        let said = resp.detail.unwrap_or_default();
+        assert!(said.contains(rule), "{said}");
+        assert!(reauth.calls().is_empty(), "a dialog for a refused location");
+        assert!(autostart_lines(&env.ctx).is_empty());
     }
 
     /// A change that can never be made is refused before the dialog: nobody
