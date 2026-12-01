@@ -1067,7 +1067,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_lyrebird_to_install_is_size_checked_before_it_is_read_and_never_waited_on() {
-        use rustix::fs::{CWD, FileType, Mode};
         use std::os::unix::fs::PermissionsExt as _;
         use std::sync::mpsc;
         fn in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -1087,7 +1086,15 @@ mod tests {
         assert!(err.contains("larger than 64 MiB"), "{err}");
 
         std::fs::remove_file(&huge).unwrap();
-        rustix::fs::mknodat(CWD, &huge, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        // POSIX's `mkfifo` utility, on every Unix: rustix has no `mknodat` or
+        // `mkfifoat` for Apple targets (macOS CI's first build, 2026-12-01),
+        // and this crate forbids unsafe code.
+        let made = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&huge)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo: {made}");
         let dir = exe.path().to_path_buf();
         let err =
             in_time(move || bundled_lyrebird_in(Some(&dir), Some(&"0".repeat(64)))).unwrap_err();
