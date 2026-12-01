@@ -677,6 +677,6 @@ job. `gh` (release smoke) is on every hosted image. Not used, with the reason: `
   this for every checkout; it is outside the CI files and not added here.
 - `GH_TOKEN` is set only on the two download steps; the tag is validated and passed after `--`; the
   zips' names must equal the lines of `SHA256SUMS` (`sha256sum --strict`); `--version` must equal the
-  zip's version.
-- `cargo fetch --locked` first in every job; `rust-cache` saves only on `main`; the M0 checks on macOS
+  zip's version; `BUILD-INFO.txt` must name the tagged commit (`gh api commits/<tag>`, so a dirty build or another slice's zips fail) and a good signature.
+- `cargo fetch --locked` first in every job (the gate also runs `cargo-deny --locked fetch`, because an unlocked deny fetch re-resolves the lock); `rust-cache` saves only on `main`; the M0 checks on macOS
   and Windows test the ID's form.

@@ -148,6 +148,17 @@ encrypted store and the IPC message set are `#[cbor(map)]` structs with integer 
 | `arbitrary` | =1.4.2 | — | The F3 target (`fuzz/fuzz_targets/store.rs`, §B.8.15) builds `UnattendedStore` / `FailState` values and `(wall, mono)` clock readings from the fuzzer's bytes with `Unstructured::{arbitrary, int_in_range, ratio}` (`src/unstructured.rs` 86–604 in the crate source); no derive — core types keep no `Arbitrary` impls, the target assembles them field by field. Pinned in the workspace table too (`arbitrary = "=1.4.2"`, unused there until a crate derives it); `minicbor` and `zeroize` in `fuzz/Cargo.toml` reuse the workspace pins. MIT OR Apache-2.0. | nightly (with the fuzz crate) | 2026-08-29 on the build VM | crate source `~/.cargo/registry/src/*/arbitrary-1.4.2/src/unstructured.rs`; `fuzz/Cargo.lock` checksum `c3d036a3…8bf1` |
 | `tornect-net` (path) | — | default features (`test-support` off) | The direct path's parsers (design `direct` §12.6, `docs/PLAN.md` §D.5): from 2026-10-26 the `probe` target (`ProbeKey::decode` and `seal`, a scripted `Checklist` checked against the §7.7 budgets; `745e1102`), from 2026-10-27 the `stun` target (`stun::parse_response`; `5d52585b`) and the `candidates` target's second half (`from_wire`, `select_host_candidates`, `RemoteFilter::admit` after `tornect-signal`'s `decode_body`; `2e60d8e9`), from 2026-10-28 the `ledger` target (`mapping::ledger::decode_list`; `cc985c3c`). `fuzz/Cargo.lock` gains `tornect-net`'s dependency graph at the workspace's own versions and no other (checked against `Cargo.lock` at the feature's close): `quinn` 0.11.12, `quinn-proto` 0.11.19, `quinn-udp` 0.5.16, `lru-slab`, `rand_pcg`, `rustc-hash` 2; `netdev` 0.46.3 with `mac-addr` and the netlink crates (Linux), `objc2-system-configuration`, `plist`, `quick-xml`, `block2`, `dispatch2`, `objc2`, `objc2-encode` (macOS) and `dlopen2` (Android); `igd-next` 0.18.0 with `hyper`, `hyper-util`, `h2`, `http-body`, `http-body-util`, `tower-service`, `try-lock`, `want`, `xmltree`, `xml-rs`, `atomic-waker`; `crab_nat` 0.8.1; `base64`, `cfg_aliases` (`3b4ce607` locked the router crates step B1 had added) | nightly toolchain, as above | 2026-10-28 here: `CARGO_TARGET_DIR=target cargo clippy --manifest-path fuzz/Cargo.toml --locked` of the targets (stable; the 10-minute ASan campaigns are the build VM's, `docs/VERIFICATION.md`) | path (`../crates/tornect-net`) |
 
+## GitHub Actions in `.github/workflows/` (not crates; verified 2026-12-01 with `gh api`)
+
+| Action | Version | Full commit SHA | What it can touch | Why | Verified |
+|---|---|---|---|---|---|
+| actions/checkout | v7.0.1 (lightweight tag) | `3d3c42e5aac5ba805825da76410c181273ba90b1` | the job token (`contents: read` only) and the checked-out tree | fetches the source in every job | `gh api repos/actions/checkout/git/ref/tags/v7.0.1` |
+| Swatinem/rust-cache | v2.9.3 (tag object `2201cc58`) | `d1527c8f67ef9af357290475d4af4b0fab8f12e0` | the build cache that later runs restore and build from; saved only on `main` | caches `target/` and the registry | `gh api repos/Swatinem/rust-cache/commits/v2.9.3` |
+
+The repository's Actions settings do not enforce SHA pinning (`sha_pinning_required` false, all actions
+allowed on 2026-12-01); the owner can require full-length SHA pins and allow only these two actions.
+`.github/dependabot.yml` proposes updates to the pins.
+
 ## Windows cross-build toolchain (not crates)
 
 | Tool | Version | Source | Why | Configuration | Verified |

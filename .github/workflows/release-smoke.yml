@@ -52,6 +52,9 @@ jobs:
           ver=$(ls tornect-*-linux-x86_64.zip | sed -E 's/^tornect-(.*)-linux-x86_64\.zip$/\1/')
           [[ "$TAG" == "v$ver"* ]] || { echo "tag $TAG does not match the zips' version $ver" >&2; exit 1; }
           echo "ZIP_VERSION=$ver" >> "$GITHUB_ENV"
+          c=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          [[ $c =~ ^[0-9a-f]{40}$ ]] || { echo "no commit for tag $TAG: $c" >&2; exit 1; }
+          echo "TAG_COMMIT=$c" >> "$GITHUB_ENV"
       - name: Unpack and run
         run: |
           set -euo pipefail
@@ -59,6 +62,10 @@ jobs:
           unzip -q dl/tornect-*-linux-x86_64.zip -d zip
           cd zip/tornect-*-linux-x86_64
           pwd
+          # The zips must be built from the tagged commit, clean and with a good signature (the
+          # version is 0.1.0 in every slice, so the name and --version cannot tell builds apart).
+          grep -Fx "  commit        $TAG_COMMIT" BUILD-INFO.txt
+          grep -E '^  signature     good: ' BUILD-INFO.txt
           test -f polkit/org.tornect.policy
           test -f pt/lyrebird
           test "$(./tornect --version)" = "tornect $ZIP_VERSION"
@@ -103,6 +110,9 @@ jobs:
           ver=$(ls tornect-*-windows-x86_64.zip | sed -E 's/^tornect-(.*)-windows-x86_64\.zip$/\1/')
           [[ "$TAG" == "v$ver"* ]] || { echo "tag $TAG does not match the zips' version $ver" >&2; exit 1; }
           echo "ZIP_VERSION=$ver" >> "$GITHUB_ENV"
+          c=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          [[ $c =~ ^[0-9a-f]{40}$ ]] || { echo "no commit for tag $TAG: $c" >&2; exit 1; }
+          echo "TAG_COMMIT=$c" >> "$GITHUB_ENV"
       # Start-Process -Wait with redirected output: tornect.exe is a window-subsystem program, which
       # PowerShell does not wait for in a pipeline. The home is inside %USERPROFILE%, as
       # tornect.exe requires.
@@ -115,6 +125,10 @@ jobs:
           $dir = Split-Path $exe
           Write-Host "tornect.exe in $dir"
           if (-not (Test-Path (Join-Path $dir 'lyrebird.exe'))) { throw 'lyrebird.exe is not beside tornect.exe' }
+          # The zips must be built from the tagged commit, clean and with a good signature.
+          $info = Get-Content (Join-Path $dir 'BUILD-INFO.txt')
+          if (-not ($info | Where-Object { $_ -ceq "  commit        $env:TAG_COMMIT" })) { throw "BUILD-INFO.txt does not name the tagged commit $env:TAG_COMMIT" }
+          if (-not ($info | Where-Object { $_ -cmatch '^  signature     good: ' })) { throw 'BUILD-INFO.txt signature is not good' }
           # Run returns ONE string: the stdout text. Everything shown in the log goes to the host,
           # because any other statement's output would become part of the return value.
           function Run([string[]]$cmdArgs, [string]$name) {

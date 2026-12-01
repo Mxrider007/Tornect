@@ -55,6 +55,9 @@ jobs:
       # target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/ first. The SHA-256 is the
       # one the release page publishes as the asset's digest, and equals the archive hashed on
       # the dev VM.
+      # A Cargo.lock that does not match the manifests fails here, before anything else resolves, instead of being re-resolved.
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
       - name: cargo-deny 0.20.2 and the RustSec database
         run: |
           set -euo pipefail
@@ -67,10 +70,8 @@ jobs:
           deny=target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
           "$deny" --version
           # The gate reads the database offline: fetch it (one copy, under $CARGO_HOME/advisory-dbs).
-          "$deny" fetch
-      # A Cargo.lock that does not match the manifests fails here instead of being re-resolved.
-      - name: Cargo.lock is current
-        run: cargo fetch --locked
+          # --locked: without it the index fetch runs an unlocked `cargo fetch`, which rewrites a stale lock.
+          "$deny" --locked fetch
       - name: cargo xtask verify
         run: cargo xtask verify
       # M0 acceptance (docs/PLAN.md): a fresh home creates the identity, the second run reads it.
