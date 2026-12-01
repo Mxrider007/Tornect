@@ -5114,19 +5114,26 @@ mod tests {
 
     /// §B.8.6.3 at every display scale: the block window, at its size in
     /// points, keeps Block and the seconds left wholly inside, for a short
-    /// label and for one of the most characters a label may have.
+    /// label and for one of the most characters a label may have, with and
+    /// without the line of what control also gives (the services design
+    /// §7.4).
     #[test]
     fn the_block_window_keeps_block_in_view_at_every_scale() {
         let size = super::super::block::size();
         let (w, h) = (size.width as f32, size.height as f32);
         for scale in SCALES {
-            for label in ["Laptop".to_owned(), crafted_label()] {
+            for (label, services) in [
+                ("Laptop".to_owned(), false),
+                (crafted_label(), false),
+                ("Laptop".to_owned(), true),
+                (crafted_label(), true),
+            ] {
                 let t0 = Instant::now();
                 let block = BlockRequest {
                     id: 9,
                     label,
                     ends_at: t0 + Duration::from_secs(10),
-                    services: false,
+                    services,
                 };
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();

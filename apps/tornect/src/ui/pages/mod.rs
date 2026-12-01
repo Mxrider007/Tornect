@@ -6132,81 +6132,88 @@ mod tests {
     }
 
     /// §B.2.1 at every display scale (100, 125, 150 and 200 %): with this
-    /// screen shared and each sheet and stage open, in both themes, at the
-    /// window's sizes and in the client area of a 1920 × 1080 screen at
-    /// 150 %, the banner's Stop, the question's refusal and every accept lie
-    /// wholly inside the window and on none of the others, Stop first and the
-    /// refusal before every accept; the line above the card says how many more
-    /// questions wait.
+    /// screen shared, to a session without services or to one whose
+    /// services strip and chat card wait under the question, and each sheet
+    /// and stage open, the "Ask before starting" question too, in both
+    /// themes, at the window's sizes and in the client area of a 1920 × 1080
+    /// screen at 150 %, the banner's Stop, the question's refusal and every
+    /// accept lie wholly inside the window and on none of the others, Stop
+    /// first and the refusal before every accept; the line above the card
+    /// says how many more questions wait.
     #[test]
     fn the_banner_and_every_sheets_answers_stay_in_the_window_at_every_scale() {
         let mut cases = 0;
-        for sheet in every_sheet() {
-            let model = with_banner(with_sheet(sheet));
-            let open = model.popups.len() + usize::from(model.confirm.is_some());
-            for theme in THEMES {
-                for size in [WIDE, NARROW, SCREEN_150] {
-                    for scale in SCALES {
-                        let window =
-                            Window::at_scale(model.clone(), Page::Home, theme, size, scale);
-                        let case = format!("{sheet:?} {theme:?} {size:?} at {scale}");
-                        let drawn = trust_buttons(&window);
-                        assert_eq!(drawn.first().map(|d| d.0), Some("Stop sharing"), "{case}");
-                        let refusal = drawn.iter().find(|d| REFUSALS.contains(&d.0));
-                        assert_eq!(refusal.is_some(), open > 0, "{case}: {drawn:?}");
-                        if open > 1 {
-                            let waiting = format!("{} more waiting", open - 1);
-                            assert!(has_text(&window, &waiting), "{case}: no \"{waiting}\"");
-                        }
-                        for (label, b) in &drawn {
-                            assert!(wholly_inside(*b, size), "{case}: {label} at {b:?}");
-                        }
-                        for (i, (a, ra)) in drawn.iter().enumerate() {
-                            for (b, rb) in &drawn[i + 1..] {
-                                assert!(!overlap(*ra, *rb), "{case}: {a} {ra:?} on {b} {rb:?}");
+        for (request, asked) in every_request() {
+            for (banner, model) in under_every_banner(&asked) {
+                let open = model.popups.len() + usize::from(model.confirm.is_some());
+                for theme in THEMES {
+                    for size in [WIDE, NARROW, SCREEN_150] {
+                        for scale in SCALES {
+                            let window =
+                                Window::at_scale(model.clone(), Page::Home, theme, size, scale);
+                            let case = format!("{request} {banner} {theme:?} {size:?} at {scale}");
+                            let drawn = trust_buttons(&window);
+                            assert_eq!(drawn.first().map(|d| d.0), Some("Stop sharing"), "{case}");
+                            let refusal = drawn.iter().find(|d| REFUSALS.contains(&d.0));
+                            assert_eq!(refusal.is_some(), open > 0, "{case}: {drawn:?}");
+                            if open > 1 {
+                                let waiting = format!("{} more waiting", open - 1);
+                                assert!(has_text(&window, &waiting), "{case}: no \"{waiting}\"");
                             }
+                            for (label, b) in &drawn {
+                                assert!(wholly_inside(*b, size), "{case}: {label} at {b:?}");
+                            }
+                            for (i, (a, ra)) in drawn.iter().enumerate() {
+                                for (b, rb) in &drawn[i + 1..] {
+                                    assert!(!overlap(*ra, *rb), "{case}: {a} {ra:?} on {b} {rb:?}");
+                                }
+                            }
+                            for (label, b) in &drawn[1..] {
+                                assert!(
+                                    laid_out_before(drawn[0].1, *b),
+                                    "{case}: {label} before Stop"
+                                );
+                            }
+                            for (label, b) in drawn.iter().filter(|d| ACCEPTS.contains(&d.0)) {
+                                let (refuse, r) = refusal.expect("a refusal beside every accept");
+                                assert!(laid_out_before(*r, *b), "{case}: {label} before {refuse}");
+                            }
+                            cases += 1;
                         }
-                        for (label, b) in &drawn[1..] {
-                            assert!(
-                                laid_out_before(drawn[0].1, *b),
-                                "{case}: {label} before Stop"
-                            );
-                        }
-                        for (label, b) in drawn.iter().filter(|d| ACCEPTS.contains(&d.0)) {
-                            let (refuse, r) = refusal.expect("a refusal beside every accept");
-                            assert!(laid_out_before(*r, *b), "{case}: {label} before {refuse}");
-                        }
-                        cases += 1;
                     }
                 }
             }
         }
-        assert_eq!(cases, 23 * 2 * 3 * 4);
+        assert_eq!(cases, 26 * 3 * 2 * 3 * 4);
     }
 
     /// A 1366 × 768 screen at 125 % and a 1920 × 1080 screen at 200 % leave
     /// about 540 and 460 points under the desktop's panel and the window's
     /// title bar, less than the window's 640-point minimum height: the screen
-    /// cuts the window there. With this screen shared and each sheet and stage
-    /// open, the banner's Stop, the question's refusal and every accept end
-    /// above that edge, each line at the scale of the screen that draws it, in
-    /// both themes.
+    /// cuts the window there. With this screen shared, to a session without
+    /// services or to one whose services strip and chat card wait under the
+    /// question, and each sheet and stage open, the "Ask before starting"
+    /// question too, the banner's Stop, the question's refusal and every
+    /// accept end above that edge, each line at the scale of the screen that
+    /// draws it, in both themes.
     #[test]
     fn the_answers_stay_above_the_screens_edge_in_a_cut_window() {
         for (size, edge, scale) in [((1093.0, 640.0), 540.0, 1.25), ((960.0, 640.0), 460.0, 2.0)] {
-            for sheet in every_sheet() {
-                let model = with_banner(with_sheet(sheet));
-                for theme in THEMES {
-                    let window = Window::at_scale(model.clone(), Page::Home, theme, size, scale);
-                    let drawn = trust_buttons(&window);
-                    assert!(!drawn.is_empty());
-                    for (label, b) in drawn {
-                        assert!(
-                            b.y1 <= edge,
-                            "{sheet:?} {theme:?} {size:?} at {scale}: {label} ends at {} \
-                             below the screen's edge at {edge}",
-                            b.y1
-                        );
+            for (request, asked) in every_request() {
+                for (banner, model) in under_every_banner(&asked) {
+                    for theme in THEMES {
+                        let window =
+                            Window::at_scale(model.clone(), Page::Home, theme, size, scale);
+                        let drawn = trust_buttons(&window);
+                        assert!(!drawn.is_empty());
+                        for (label, b) in drawn {
+                            assert!(
+                                b.y1 <= edge,
+                                "{request} {banner} {theme:?} {size:?} at {scale}: {label} ends \
+                                 at {} below the screen's edge at {edge}",
+                                b.y1
+                            );
+                        }
                     }
                 }
             }
@@ -6220,31 +6227,28 @@ mod tests {
     /// points tall.
     #[test]
     fn the_answers_keep_32_point_targets_at_every_scale() {
-        for sheet in every_sheet() {
-            let model = with_banner(with_sheet(sheet));
+        for (sheet, asked) in every_request() {
+            let model = with_banner(asked);
             let at_one = Window::at_scale(model.clone(), Page::Home, egui::Theme::Dark, WIDE, 1.0);
             let built: Vec<(&str, f64, f64)> = trust_buttons(&at_one)
                 .into_iter()
                 .map(|(label, b)| (label, b.x1 - b.x0, b.y1 - b.y0))
                 .collect();
             for (label, _, height) in &built {
-                assert!(
-                    *height >= 32.0,
-                    "{sheet:?}: {label} is {height} points tall"
-                );
+                assert!(*height >= 32.0, "{sheet}: {label} is {height} points tall");
             }
             for scale in SCALES {
                 let window =
                     Window::at_scale(model.clone(), Page::Home, egui::Theme::Dark, WIDE, scale);
                 let pixel = 1.0 / f64::from(scale);
                 let drawn = trust_buttons(&window);
-                assert_eq!(drawn.len(), built.len(), "{sheet:?} at {scale}");
+                assert_eq!(drawn.len(), built.len(), "{sheet} at {scale}");
                 for ((label, b), (built_label, width, height)) in drawn.iter().zip(&built) {
-                    assert_eq!(label, built_label, "{sheet:?} at {scale}");
+                    assert_eq!(label, built_label, "{sheet} at {scale}");
                     let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
                     assert!(
                         (w - width).abs() <= pixel && (h - height).abs() <= pixel && h >= 32.0,
-                        "{sheet:?} at {scale}: {label} is {w} × {h}, {width} × {height} at 100 %"
+                        "{sheet} at {scale}: {label} is {w} × {h}, {width} × {height} at 100 %"
                     );
                 }
             }
@@ -6366,20 +6370,20 @@ mod tests {
         (egui::Key::Escape, egui::Modifiers::NONE),
     ];
 
-    /// Every sheet with a question open, alone, with this screen shared (the
-    /// banner's Stop above it), and shared to a session whose services
-    /// opened (the strip and the chat card, which wait under the question).
+    /// Every request with a question open (the sheets and the "Ask before
+    /// starting" question), alone, with this screen shared (the banner's
+    /// Stop above it), and shared to a session whose services opened (the
+    /// strip and the chat card, which wait under the question).
     fn open_questions() -> Vec<(String, Model)> {
         let mut found = Vec::new();
-        for sheet in every_sheet() {
-            let model = with_sheet(sheet);
+        for (sheet, model) in every_request() {
             if model.popups.is_empty() && model.confirm.is_none() {
                 continue;
             }
-            found.push((format!("{sheet:?}"), model.clone()));
-            found.push((format!("{sheet:?} shared"), with_banner(model.clone())));
+            found.push((sheet.clone(), model.clone()));
+            found.push((format!("{sheet} shared"), with_banner(model.clone())));
             found.push((
-                format!("{sheet:?} shared, services"),
+                format!("{sheet} shared, services"),
                 with_services_banner(model, 3),
             ));
         }
@@ -7899,5 +7903,53 @@ mod tests {
             "{:?}",
             focus_of(&window)
         );
+    }
+
+    /// An unattended device's "Ask before starting" question (§B.8.6.3):
+    /// Deny or Allow, the level from its grant.
+    fn ask_question(id: u64, administrator: bool, control: bool) -> Popup {
+        Popup {
+            id,
+            kind: PopupKind::Ask {
+                label: "Laptop".to_owned(),
+                administrator,
+                control,
+            },
+            deadline: Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    /// Every sheet and stage of `every_sheet`, and the "Ask before starting"
+    /// question, which no preview sheet draws: as an administrator's or not,
+    /// and with the line of what control also gives.
+    fn every_request() -> Vec<(String, Model)> {
+        let mut found: Vec<(String, Model)> = every_sheet()
+            .into_iter()
+            .map(|sheet| (format!("{sheet:?}"), with_sheet(sheet)))
+            .collect();
+        for (administrator, control) in [(false, false), (false, true), (true, true)] {
+            let mut model = at_rest();
+            model.popups = vec![ask_question(1, administrator, control)];
+            found.push((
+                format!("Ask, administrator {administrator}, control {control}"),
+                model,
+            ));
+        }
+        found
+    }
+
+    /// The banners a question can open under: this screen shared, and
+    /// shared to a session whose services opened, with an empty chat and
+    /// with a chat that fills the card's history (the strip and the card
+    /// wait under the question).
+    fn under_every_banner(model: &Model) -> [(&'static str, Model); 3] {
+        [
+            ("shared", with_banner(model.clone())),
+            ("shared, services", with_services_banner(model.clone(), 0)),
+            (
+                "shared, a long chat",
+                with_services_banner(model.clone(), 12),
+            ),
+        ]
     }
 }

@@ -1246,4 +1246,132 @@ mod tests {
             }
         }
     }
+
+    /// The services design §7.3 at every display scale: with a file moving
+    /// and more chat lines waiting than the button counts, as a pill and as
+    /// a square, with and without the administrator level, the first line
+    /// starts with the headline, the mode and the clock drawn whole, the
+    /// level and the transfer's line are drawn whole, the Chat button at its
+    /// widest and Stop are drawn whole and apart, and all of it lies inside
+    /// the window; placed at the top right of a monitor at that scale, the
+    /// window lies wholly on the monitor.
+    #[test]
+    fn the_transfer_and_the_chat_button_keep_their_place_at_every_scale() {
+        let crafted: String = format!("Ana\" · view only · 00:04 {}", "x".repeat(64))
+            .chars()
+            .take(64)
+            .collect();
+        let window = size(1, 1);
+        for scale in SCALES {
+            for rounded in [false, true] {
+                for admin in [
+                    std::collections::HashSet::new(),
+                    std::collections::HashSet::from(["aa".to_owned()]),
+                ] {
+                    for (dir, line) in [
+                        (Direction::ToHost, "receiving a file 100%"),
+                        (Direction::FromHost, "they are copying a file 100%"),
+                    ] {
+                        let ctx = egui::Context::default();
+                        ctx.set_zoom_factor(scale);
+                        let s = captured(session("aa", &crafted, true), true);
+                        let now = s.since + Duration::from_secs(59_999);
+                        let mut s = serviced(s, caps::ALL, Some(dir), usize::MAX);
+                        if let Some(c) = s.services.as_mut() {
+                            c.transfers[0].done = c.transfers[0].size;
+                        }
+                        let (mut shown, mut placed) = (Vec::new(), Vec::new());
+                        // The scale takes effect in the first pass and the
+                        // fonts at it in the second; a third lays out with
+                        // them.
+                        for _ in 0..3 {
+                            shown.clear();
+                            placed.clear();
+                            let out = ctx.run_ui(window_input_for(1), |ui| {
+                                view::indicator_pill(
+                                    ui,
+                                    std::slice::from_ref(&s),
+                                    &admin,
+                                    now,
+                                    &mut Vec::new(),
+                                    rounded,
+                                );
+                            });
+                            for clipped in &out.shapes {
+                                visible(&clipped.shape, &mut shown);
+                                collect(&clipped.shape, &mut placed);
+                            }
+                            out.drop_without_applying_deltas();
+                        }
+                        assert_eq!(ctx.pixels_per_point(), scale);
+                        let case = format!(
+                            "at {scale}, rounded {rounded}, admin {}, {dir:?}",
+                            !admin.is_empty()
+                        );
+                        let first =
+                            format!("SHARING · control · {} · \"", view::clock(s.since, now));
+                        assert!(
+                            shown.iter().any(|t| t.starts_with(&first)),
+                            "{case}: \"{first}\" not drawn whole in {shown:?}"
+                        );
+                        if !admin.is_empty() {
+                            assert!(
+                                shown.iter().any(|t| t == "as administrator · "),
+                                "{case}: {shown:?}"
+                            );
+                        }
+                        for whole in [line, "Chat (9+)", "Stop"] {
+                            assert!(
+                                shown.iter().any(|t| t == whole),
+                                "{case}: \"{whole}\" not drawn whole in {shown:?}"
+                            );
+                        }
+                        let at = |want: &str| {
+                            placed
+                                .iter()
+                                .find(|(t, _)| t.as_str() == want)
+                                .map(|(_, r)| *r)
+                                .unwrap_or_else(|| panic!("{case}: {want} not placed"))
+                        };
+                        let (chat, stop) = (at("Chat (9+)"), at("Stop"));
+                        assert!(
+                            chat.max.x + 8.0 <= stop.min.x,
+                            "{case}: the Chat button overlaps Stop: {chat:?} {stop:?}"
+                        );
+                        for (text, rect) in &placed {
+                            assert!(
+                                rect.min.x >= 0.0
+                                    && rect.min.y >= 0.0
+                                    && rect.max.x <= window.width as f32
+                                    && rect.max.y <= window.height as f32,
+                                "{case}: \"{text}\" at {rect:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            for (origin, extent) in [
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(1366, 768)),
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080)),
+                (
+                    PhysicalPosition::new(1920, 0),
+                    PhysicalSize::new(2560, 1440),
+                ),
+                (PhysicalPosition::new(0, 0), PhysicalSize::new(3840, 2160)),
+            ] {
+                let at = top_right(origin, extent, f64::from(scale), window);
+                let (w, h) = (
+                    window.width * f64::from(scale),
+                    window.height * f64::from(scale),
+                );
+                assert!(
+                    at.x >= origin.x
+                        && at.y >= origin.y
+                        && f64::from(at.x) + w <= f64::from(origin.x) + f64::from(extent.width)
+                        && f64::from(at.y) + h <= f64::from(origin.y) + f64::from(extent.height),
+                    "at {scale}: {at:?} on {extent:?} at {origin:?}"
+                );
+            }
+        }
+    }
 }
