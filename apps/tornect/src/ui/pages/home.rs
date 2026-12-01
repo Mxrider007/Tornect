@@ -559,6 +559,11 @@ fn connect_card(
             .wrap(),
         );
         let idle = matches!(model.client, ClientStage::Idle | ClientStage::Ended(_));
+        // Who has the keyboard as the field is drawn: Enter dials only when
+        // typed into the focused field (L-1), and egui reports a field as
+        // having lost the keyboard for two passes, so an Enter right after
+        // Tab or Escape took the keyboard away would count as the field's.
+        let focused = ui.ctx().memory(|m| m.focused());
         let field = widgets::text_field(
             ui,
             &mut form.connect_to,
@@ -595,7 +600,9 @@ fn connect_card(
         for note in form.link_notes() {
             link_note(ui, t, note);
         }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let entered = focused == Some(field.id)
+            && field.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
         // The look-alike warning for the ID in the field (§B.6.1 item 4):
         // Connect then takes a second, deliberate click on its own button.
         // Never for this computer's own ID, which is not a different address.

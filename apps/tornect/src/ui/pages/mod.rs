@@ -1492,6 +1492,85 @@ mod tests {
         assert_eq!(window.click(connect), vec![Action::Connect(filled)]);
     }
 
+    /// L-1: of the keys, only Enter typed into the focused connect field
+    /// dials. egui reports a field as having lost the keyboard for two
+    /// passes, so an Enter right after the keyboard left the field counted
+    /// as the field's. With a link's fill in the field (Connect then answers
+    /// no key), armed, and the field clicked into: Tab and then Enter in the
+    /// next pass, Escape and then Enter, and Tab and Enter in one pass dial
+    /// nothing (the first two dialled the fill before). Enter typed into the
+    /// field holding a typed ID dials it, as before.
+    #[test]
+    fn enter_dials_only_from_the_focused_field() {
+        let (typed, filled) = (key_id(7), key_id(8));
+        let press = |key| {
+            [true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+        };
+        let armed = || {
+            let mut window = Window::new(at_rest(), Page::Home, egui::Theme::Dark, WIDE);
+            let own = window.model.own_id();
+            window.form.link_arrived(ShownLink::Fill(filled), own);
+            assert!(window.pass(Vec::new()).is_empty());
+            window.later += Duration::from_secs(1);
+            assert!(window.pass(Vec::new()).is_empty());
+            assert!(!window.node("Connect").is_disabled(), "armed");
+            let at = field_at(&window, None);
+            assert!(window.click(at).is_empty());
+            assert!(
+                window.focused.as_ref().map(Node::role) == Some(Role::TextInput),
+                "the field has the keyboard: {:?}",
+                focus_of(&window)
+            );
+            window
+        };
+        let runs: [(&str, Vec<Vec<egui::Event>>); 3] = [
+            (
+                "Tab, then Enter",
+                vec![press(egui::Key::Tab).into(), press(egui::Key::Enter).into()],
+            ),
+            (
+                "Escape, then Enter",
+                vec![
+                    press(egui::Key::Escape).into(),
+                    press(egui::Key::Enter).into(),
+                ],
+            ),
+            (
+                "Tab and Enter in one pass",
+                vec![
+                    press(egui::Key::Tab)
+                        .into_iter()
+                        .chain(press(egui::Key::Enter))
+                        .collect(),
+                ],
+            ),
+        ];
+        let mut dialled = Vec::new();
+        for (case, passes) in runs {
+            let mut window = armed();
+            let mut asked = Vec::new();
+            for events in passes {
+                asked.extend(window.pass(events));
+            }
+            asked.extend(window.pass(Vec::new()));
+            if !asked.is_empty() {
+                dialled.push(format!("{case}: {asked:?}"));
+            }
+            assert_eq!(window.form.connect_to, filled.display_groups(), "{case}");
+        }
+        assert!(dialled.is_empty(), "{dialled:?}");
+        let mut window = Window::new(at_rest(), Page::Home, egui::Theme::Dark, WIDE);
+        let at = field_at(&window, None);
+        assert!(paste(&mut window, at, &typed.display_groups()).is_empty());
+        assert_eq!(window.key(egui::Key::Enter), vec![Action::Connect(typed)]);
+    }
+
     /// L-1, L-4 (review): a link that brings the window to Home arms Home's
     /// rows that dial, whatever it said: each saved computer's actions and
     /// the Connect row with what the user typed earlier wait until they have
