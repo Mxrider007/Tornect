@@ -9,14 +9,16 @@ use tornect_platform::autostart::{self, Autostart, AutostartState};
 /// Linux's facts on every other system. The levels (§B.2.1) and the facts
 /// (decision M1-67) are about the machine, and a test that is not about them
 /// must not depend on it: GitHub's Windows runners run the tests as an
-/// administrator whose programs become administrator without a prompt, where
-/// a real host (a copy outside Program Files) offers View only and no plain
-/// Allow (the release notes' E2-8 and F-13) and an unattended accept says its
-/// grant reaches administrator access, so the password is never remembered
-/// (M1-67 C2): every test whose consent answered "Allow" was refused, and the
-/// remembered password was not (CI's first run, 2026-12-01). The real probe
-/// and the real facts have their own test (`tornect-platform`,
-/// `levels::tests::the_real_probe_reads_this_account`).
+/// administrator ("with User Account Control (UAC) disabled", in GitHub's
+/// words; the image sets `ConsentPromptBehaviorAdmin` 0), where a real host
+/// (a copy outside Program Files) offers no plain Allow, View only at most
+/// (the release notes' E2-8 and F-13), or does not serve at all when Windows
+/// says its token is elevated while UAC is on, and an unattended accept says
+/// its grant reaches administrator access, so the password is never
+/// remembered (M1-67 C2): every test whose consent answered "Allow" was
+/// refused, and the remembered password was not (CI's first run,
+/// 2026-12-01). The real probe and the real facts have their own test
+/// (`tornect-platform`, `levels::tests::the_real_probe_reads_this_account`).
 pub(crate) fn standard_account() -> AccountFacts {
     if cfg!(windows) {
         AccountFacts::Windows(WindowsFacts {

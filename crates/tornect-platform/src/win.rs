@@ -24,9 +24,9 @@ use windows_sys::Win32::Security::Credentials::{
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, EqualSid, GetTokenInformation,
     LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountNameW,
-    SECURITY_MAX_SID_SIZE, SID_NAME_USE, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY,
-    TOKEN_USER, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited,
-    TokenLinkedToken, TokenUser, WinBuiltinAdministratorsSid,
+    SECURITY_MAX_SID_SIZE, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeFull,
+    TokenElevationTypeLimited, TokenLinkedToken, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -396,21 +396,13 @@ impl crate::levels::PolicyValues for PolicyRegistry {
     }
 }
 
-/// The account facts of the session levels (§B.2.1): whether the executable
-/// lies under Program Files, whether the account is an administrator (see
-/// [`is_administrator`]), whether it is the built-in Administrator (a local
-/// account SID ending in RID 500), and whether this process runs elevated
-/// (`TokenElevationTypeFull`: the full half of a split token).
-pub(crate) fn level_account() -> Result<crate::levels::Account, crate::levels::Unreadable> {
-    let blind = |error| crate::levels::Unreadable {
-        elevated: None,
-        error,
-    };
-    let token = process_token().map_err(blind)?;
+/// `token`'s elevation type and `TokenElevation`'s `TokenIsElevated`, the two
+/// answers [`crate::levels::runs_elevated`] decides from.
+fn token_elevation(token: &OwnedHandle) -> std::io::Result<(crate::levels::ElevationType, bool)> {
     let mut kind: TOKEN_ELEVATION_TYPE = 0;
     let mut len = 0u32;
-    // SAFETY: `kind` is writable for the size passed; `len` receives the
-    // size written.
+    // SAFETY: `token` is an open token handle with `TOKEN_QUERY` access;
+    // `kind` is writable for the size passed; `len` receives the size written.
     let ok = unsafe {
         GetTokenInformation(
             token.0,
@@ -421,9 +413,46 @@ pub(crate) fn level_account() -> Result<crate::levels::Account, crate::levels::U
         )
     };
     if ok == 0 {
-        return Err(blind(std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
-    let elevated = kind == TokenElevationTypeFull;
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    // SAFETY: as above, for a `TOKEN_ELEVATION`, which `elevation` is.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            u32::try_from(size_of::<TOKEN_ELEVATION>()).unwrap_or(0),
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let kind = if kind == TokenElevationTypeFull {
+        crate::levels::ElevationType::Full
+    } else if kind == TokenElevationTypeLimited {
+        crate::levels::ElevationType::Limited
+    } else {
+        crate::levels::ElevationType::Default
+    };
+    Ok((kind, elevation.TokenIsElevated != 0))
+}
+
+/// The account facts of the session levels (§B.2.1): whether the executable
+/// lies under Program Files, whether the account is an administrator (see
+/// [`is_administrator`]), whether it is the built-in Administrator (a local
+/// account SID ending in RID 500), and whether this process runs elevated
+/// ([`crate::levels::runs_elevated`]: the full half of a split token, or a
+/// token Windows says is elevated, such as SYSTEM's).
+pub(crate) fn level_account() -> Result<crate::levels::Account, crate::levels::Unreadable> {
+    let blind = |error| crate::levels::Unreadable {
+        elevated: None,
+        error,
+    };
+    let token = process_token().map_err(blind)?;
+    let (kind, token_is_elevated) = token_elevation(&token).map_err(blind)?;
+    let elevated = crate::levels::runs_elevated(kind, token_is_elevated);
     // From here on a failure still says whether this process runs elevated.
     let rest = || -> std::io::Result<crate::levels::Account> {
         let sid = current_user_sid()?;

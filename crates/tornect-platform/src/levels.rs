@@ -5,10 +5,11 @@
 //! (installed under Program Files, or standalone), five UAC values under
 //! `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System` and this
 //! process's token (an administrator account, the built-in Administrator,
-//! started elevated), and [`tornect_core::levels::Availability::of`] turns
-//! them into the table's row. The reading goes through [`PolicyValues`], so
-//! every row is tested here over a fake registry; the real registry and
-//! token reads are NEEDS-DEVICE(windows).
+//! running elevated: [`runs_elevated`]), and
+//! [`tornect_core::levels::Availability::of`] turns them into the table's
+//! row. The reading goes through [`PolicyValues`], so every row is tested
+//! here over a fake registry; the real registry and token reads are
+//! NEEDS-DEVICE(windows).
 
 use tornect_core::levels::{AccountFacts, Availability, FactsSource, HelperPresence, WindowsFacts};
 
@@ -40,8 +41,38 @@ pub struct Account {
     pub administrator: bool,
     /// The account is the built-in Administrator (RID 500).
     pub builtin_administrator: bool,
-    /// This process runs elevated (`TokenElevationTypeFull`).
+    /// This process runs elevated ([`runs_elevated`]).
     pub elevated: bool,
+}
+
+/// A token's elevation type, as `GetTokenInformation`'s `TokenElevationType`
+/// answers it (`TOKEN_ELEVATION_TYPE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationType {
+    /// `TokenElevationTypeDefault`: the token has no linked token. A standard
+    /// account's, and every token Windows does not split: an administrator's
+    /// with UAC off, the built-in Administrator's without Admin Approval Mode,
+    /// SYSTEM's, an administrator's service or batch logon.
+    Default,
+    /// `TokenElevationTypeFull`: the full half of a split token, a program
+    /// started as administrator while UAC is on.
+    Full,
+    /// `TokenElevationTypeLimited`: the filtered half of a split token.
+    Limited,
+}
+
+/// Whether a token runs elevated, from its elevation type and `TokenElevation`'s
+/// `TokenIsElevated`: the full half of a split token, or any token Windows says
+/// is elevated. The type alone says how the token was made, not what it holds:
+/// a token without a linked one holding administrator rights (SYSTEM's, as
+/// `psexec -s -i` or a management tool's "run as system" start a program, or an
+/// administrator's service or batch logon) was taken for a standard account's,
+/// and such a host served plain Allow while UAC was on, where its input reaches
+/// programs running as administrator (the review of CI's fixes, CIFIX-M2; the
+/// release notes' E2-8).
+#[must_use]
+pub fn runs_elevated(kind: ElevationType, token_is_elevated: bool) -> bool {
+    kind == ElevationType::Full || token_is_elevated
 }
 
 /// The facts of the §B.2.1 table from `values` and `account`.
@@ -365,6 +396,108 @@ mod tests {
         assert!(shared.prompts_on_shared_screen);
         let secure = Availability::of(Some(&windows_facts(&with(&[]), ADMIN)));
         assert!(!secure.prompts_on_shared_screen);
+    }
+
+    /// Fake tokens through the fake registry (the review of CI's fixes,
+    /// CIFIX-M2): a token without a linked one that Windows says is elevated
+    /// (SYSTEM's, an administrator's service or batch logon) refuses while UAC
+    /// is on, as a program started as administrator does, also where
+    /// administrators elevate without a prompt; a standard account's token and
+    /// an administrator's filtered one serve with plain Allow; where every
+    /// program runs as administrator (UAC off, the built-in Administrator
+    /// without Admin Approval Mode) the elevated token is the account's own,
+    /// and its rows stay.
+    #[test]
+    fn a_token_windows_says_is_elevated_refuses_whatever_its_type() {
+        use tornect_core::levels::Answers;
+
+        let (not_split, full, limited) = (
+            ElevationType::Default,
+            ElevationType::Full,
+            ElevationType::Limited,
+        );
+        assert!(runs_elevated(not_split, true));
+        assert!(!runs_elevated(not_split, false));
+        assert!(runs_elevated(full, true));
+        assert!(runs_elevated(full, false));
+        assert!(!runs_elevated(limited, false));
+        assert!(runs_elevated(limited, true));
+
+        let system = Account {
+            installed: false,
+            administrator: true,
+            builtin_administrator: false,
+            elevated: runs_elevated(not_split, true),
+        };
+        for values in [
+            with(&[]),
+            fake(&[]),
+            with(&[("ConsentPromptBehaviorAdmin", 0)]),
+            with(&[("FilterAdministratorToken", 1)]),
+        ] {
+            for account in [
+                system,
+                Account {
+                    installed: true,
+                    ..system
+                },
+            ] {
+                let row = windows_row(Ok(account), &values);
+                assert_eq!(row.row, HostRow::WindowsStartedElevated, "{account:?}");
+                assert!(!row.serves());
+                assert_eq!(row.offered(), Answers::NONE);
+                assert_eq!(row.sentence, Some(SENTENCE_STARTED_ELEVATED));
+            }
+        }
+        let standard = Account {
+            installed: false,
+            administrator: false,
+            builtin_administrator: false,
+            elevated: runs_elevated(not_split, false),
+        };
+        let filtered = Account {
+            administrator: true,
+            elevated: runs_elevated(limited, false),
+            ..standard
+        };
+        for account in [standard, filtered] {
+            let row = windows_row(Ok(account), &with(&[]));
+            assert_eq!(row.row, HostRow::WindowsStandalone, "{account:?}");
+            assert!(row.serves());
+            assert!(row.offered().view_only && row.offered().allow);
+        }
+        let uac_off = windows_row(
+            Ok(Account {
+                elevated: true,
+                ..ADMIN
+            }),
+            &with(&[("EnableLUA", 0)]),
+        );
+        assert_eq!(uac_off.row, HostRow::WindowsAlwaysAdministrator);
+        let builtin = Account {
+            builtin_administrator: true,
+            elevated: true,
+            ..ADMIN
+        };
+        let row = windows_row(Ok(builtin), &with(&[]));
+        assert_eq!(row.row, HostRow::WindowsAlwaysAdministrator);
+        assert!(row.serves() && !row.offered().allow);
+        let standalone = windows_row(
+            Ok(Account {
+                installed: false,
+                ..builtin
+            }),
+            &fake(&[]),
+        );
+        assert_eq!(standalone.row, HostRow::WindowsStandalone);
+        assert_eq!(
+            standalone.offered(),
+            Answers {
+                view_only: true,
+                allow: false,
+                admin: None,
+            }
+        );
     }
 
     /// DA-16 (RP-3) through the fake registry: a standalone copy on an

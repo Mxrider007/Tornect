@@ -192,8 +192,10 @@ pub enum HostRow {
     /// with the Tornect confirmation, like the UAC-off row (the operator's
     /// ruling of 2026-09-29).
     WindowsAdminWithoutPrompt,
-    /// Windows, the host itself started elevated while UAC is on: it refuses
-    /// to open the onion service.
+    /// Windows, the host itself runs elevated while UAC is on ([`WindowsFacts::elevated`]:
+    /// started as administrator, or as SYSTEM, or by a service or a task as
+    /// an administrator), on an account where not every program runs as
+    /// administrator: it refuses to open the onion service.
     WindowsStartedElevated,
     /// Linux, every desktop.
     Linux,
@@ -370,8 +372,13 @@ pub struct WindowsFacts {
     pub administrator: bool,
     /// The account is the built-in Administrator (RID 500).
     pub builtin_administrator: bool,
-    /// This process runs elevated: the full half of a split token
-    /// (`TokenElevationTypeFull`).
+    /// This process runs elevated: its token is the full half of a split
+    /// token (`TokenElevationTypeFull`), or Windows says it is elevated
+    /// (`TokenElevation`). A token without a linked one
+    /// (`TokenElevationTypeDefault`) is elevated when it holds administrator
+    /// rights: an administrator's with UAC off, the built-in Administrator's
+    /// without Admin Approval Mode, SYSTEM's, an administrator's service or
+    /// batch logon.
     pub elevated: bool,
 }
 
@@ -597,7 +604,10 @@ impl Availability {
     /// `None` on every other system (the Linux row).
     ///
     /// The rows are tested in this order, the first that holds wins:
-    /// started elevated with UAC on (refuse); control is administrator
+    /// running elevated with UAC on, on an account where not every program
+    /// runs as administrator (refuse: the built-in Administrator without
+    /// Admin Approval Mode runs every program elevated and has its own rows
+    /// below); control is administrator
     /// access in effect ([`WindowsFacts::control_is_administrator`], decided
     /// before the forms split), where no form offers plain Allow — a
     /// standalone copy offers View only alone, because administrator access
@@ -622,7 +632,7 @@ impl Availability {
             prompts_on_shared_screen: shared,
         };
         let uac = f.uac_on();
-        if f.elevated && uac {
+        if f.elevated && uac && !f.every_program_is_administrator() {
             return Self {
                 row: HostRow::WindowsStartedElevated,
                 answers: Answers::NONE,
@@ -709,8 +719,10 @@ impl Availability {
     /// `elevated` is whether this process runs elevated, when that much was
     /// read (`None`: not even that); `registry` holds the UAC values, read
     /// apart. Elevation unreadable: refuse, as a host started elevated does.
-    /// Elevated with UAC on: that refusal. Otherwise: View only alone, and
-    /// the sentence says why.
+    /// Elevated with UAC on: that refusal, also for the built-in
+    /// Administrator without Admin Approval Mode, whose every program runs
+    /// elevated, since an account that could not be read is not told apart
+    /// from SYSTEM's. Otherwise: View only alone, and the sentence says why.
     #[must_use]
     pub fn unreadable(elevated: Option<bool>, registry: &WindowsFacts) -> Self {
         let shared = registry.prompt_on_secure_desktop == Some(0);
@@ -723,6 +735,8 @@ impl Availability {
             },
             Some(true) if registry.uac_on() => Self::of(Some(&WindowsFacts {
                 elevated: true,
+                administrator: false,
+                builtin_administrator: false,
                 ..*registry
             })),
             Some(_) => Self {
@@ -832,6 +846,18 @@ mod tests {
         let elevated = Availability::unreadable(Some(true), &registry);
         assert_eq!(elevated.row, HostRow::WindowsStartedElevated);
         assert!(!elevated.serves());
+        // Whatever the facts beside the UAC values say: an account that could
+        // not be read is never taken for the built-in Administrator whose
+        // every program runs elevated.
+        let builtin = Availability::unreadable(
+            Some(true),
+            &WindowsFacts {
+                administrator: true,
+                builtin_administrator: true,
+                ..registry
+            },
+        );
+        assert_eq!(builtin.row, HostRow::WindowsStartedElevated);
         for (elevated, lua) in [(false, None), (false, Some(0)), (true, Some(0))] {
             let registry = WindowsFacts {
                 enable_lua: lua,
@@ -944,7 +970,7 @@ mod tests {
             Option<AdminPath>,
             Option<&'static str>,
         );
-        let cases: [Case; 12] = [
+        let cases: [Case; 17] = [
             (
                 facts(),
                 HostRow::WindowsInstalled,
@@ -1068,6 +1094,72 @@ mod tests {
                     needs_helper: false,
                 }),
                 Some(SENTENCE_ALWAYS_ADMINISTRATOR),
+            ),
+            (
+                // SYSTEM, or an administrator's service or batch logon, with
+                // UAC on: an elevated token without a linked one, from any
+                // folder (CIFIX-M2).
+                WindowsFacts {
+                    elevated: true,
+                    installed: false,
+                    ..admin
+                },
+                HostRow::WindowsStartedElevated,
+                [false, false],
+                None,
+                Some(SENTENCE_STARTED_ELEVATED),
+            ),
+            (
+                // An elevated token on an account outside Administrators.
+                WindowsFacts {
+                    elevated: true,
+                    ..facts()
+                },
+                HostRow::WindowsStartedElevated,
+                [false, false],
+                None,
+                Some(SENTENCE_STARTED_ELEVATED),
+            ),
+            (
+                // The built-in Administrator without Admin Approval Mode: its
+                // token is elevated, as every program's there.
+                WindowsFacts {
+                    builtin_administrator: true,
+                    elevated: true,
+                    ..admin
+                },
+                HostRow::WindowsAlwaysAdministrator,
+                [true, false],
+                Some(AdminPath::TornectConfirmation {
+                    needs_helper: false,
+                }),
+                Some(SENTENCE_ALWAYS_ADMINISTRATOR),
+            ),
+            (
+                WindowsFacts {
+                    builtin_administrator: true,
+                    elevated: true,
+                    installed: false,
+                    ..admin
+                },
+                HostRow::WindowsStandalone,
+                [true, false],
+                None,
+                Some(SENTENCE_ALWAYS_ADMINISTRATOR_STANDALONE),
+            ),
+            (
+                // The built-in Administrator with Admin Approval Mode, started
+                // as administrator.
+                WindowsFacts {
+                    builtin_administrator: true,
+                    filter_administrator_token: Some(1),
+                    elevated: true,
+                    ..admin
+                },
+                HostRow::WindowsStartedElevated,
+                [false, false],
+                None,
+                Some(SENTENCE_STARTED_ELEVATED),
             ),
         ];
         for (i, (f, row, [view_only, allow], admin, sentence)) in cases.into_iter().enumerate() {
