@@ -8052,6 +8052,53 @@ mod tests {
         assert_eq!(draft(&window), "ab7", "the draft kept, typed on");
     }
 
+    /// Escape typed in the banner's chat field leaves the field, as before
+    /// the window's keys: it is the field's, never the Cancel of the page's
+    /// open dialog. With this screen shared to a session with chat, and
+    /// Revoke all's question open on Security (the page dialog drawn while
+    /// this screen is shared), a click into the chat field, a line typed and
+    /// Escape leave the question open and the draft kept, the field without
+    /// the keyboard; Escape then, with nothing focused, cancels the question.
+    #[test]
+    fn escape_in_the_chat_field_leaves_the_pages_dialog_open() {
+        let mut model = at_rest();
+        model.manager = Some(one_device());
+        let mut window = security_section(with_services_banner(model, 0), LONG);
+        window.form.settings.revoke_all = true;
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(has_text(&window, settings::security::REVOKE_ALL_SHARED));
+        let field = window
+            .nodes
+            .iter()
+            .find(|n| n.placeholder() == Some(CHAT_HINT))
+            .and_then(Node::bounds)
+            .expect("the chat field");
+        let at = egui::pos2(
+            ((field.x0 + field.x1) / 2.0) as f32,
+            ((field.y0 + field.y1) / 2.0) as f32,
+        );
+        assert!(window.click(at).is_empty());
+        assert!(
+            window
+                .pass(vec![egui::Event::Text("on my way".to_owned())])
+                .is_empty()
+        );
+        assert_eq!(
+            window.form.chats.get("00").map(String::as_str),
+            Some("on my way")
+        );
+        assert!(window.key(egui::Key::Escape).is_empty());
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(window.form.settings.revoke_all, "the question stays open");
+        assert_eq!(focus_of(&window), None, "the field gave up the keyboard");
+        assert_eq!(
+            window.form.chats.get("00").map(String::as_str),
+            Some("on my way")
+        );
+        assert!(window.key(egui::Key::Escape).is_empty());
+        assert!(!window.form.settings.revoke_all, "Escape cancels it");
+    }
+
     /// An administrator command's confirmation on a saved computer, and
     /// Unlock's card with the other device's ID typed, hold the keyboard as
     /// a prompt does: Ctrl+1…4, Ctrl+L and Escape neither leave the address

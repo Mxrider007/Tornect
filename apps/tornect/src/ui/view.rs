@@ -669,7 +669,14 @@ pub fn main_window(
         } else {
             window_keys(ui, form)
         };
-    pages::offer_keys(ui.ctx(), escape, connect);
+    // An Escape typed in a chat field of the banner is the field's own: egui
+    // took the keyboard from the field as this pass began, and that is all
+    // it does (it is never the Cancel of the page's open dialog).
+    let in_chat = model.sharing.iter().any(|s| {
+        ui.ctx()
+            .memory(|m| m.had_focus_last_frame(strip::chat_field_id(&s.session_id)))
+    });
+    pages::offer_keys(ui.ctx(), escape && !in_chat, connect);
     if !model.sharing.is_empty() {
         let banner = egui::Panel::top("sharing")
             .frame(

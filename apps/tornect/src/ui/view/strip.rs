@@ -375,6 +375,12 @@ pub fn chat_line(label: &str, line: &ChatLine) -> Option<String> {
     }
 }
 
+/// The id of the chat field of the shared session `session_id`: the main
+/// window asks whether an Escape was typed there (`main_window`).
+pub(super) fn chat_field_id(session_id: &str) -> egui::Id {
+    egui::Id::new(("host-chat-field", session_id))
+}
+
 /// `sharing`'s services when their chat was granted.
 fn chat_of(sharing: &Sharing) -> Option<&HostServices> {
     sharing
@@ -438,6 +444,7 @@ pub(super) fn chat_card(
                     let draft = drafts.entry(id.clone()).or_default();
                     let field = ui.add(
                         egui::TextEdit::singleline(draft)
+                            .id(chat_field_id(id))
                             .hint_text(WRITE)
                             .char_limit(MAX_CHAT_CHARS)
                             .desired_width((ui.available_width() - 72.0).max(80.0)),
