@@ -169,6 +169,11 @@ jobs:
     name: Test (macOS, native arm64)
     runs-on: macos-26
     timeout-minutes: 90
+    # macOS is not a release target before M6 (no capture or input backend yet). Its first runs
+    # (2026-12-01) failed in tests that need loopback addresses other than 127.0.0.1, which macOS
+    # does not configure (ledger row "Step A12: LoopbackNet on macOS"), and in a few timing and
+    # headless-GPU tests. The job still runs and shows every failure; it does not fail the run.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
