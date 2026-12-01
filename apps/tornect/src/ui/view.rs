@@ -5178,4 +5178,223 @@ mod tests {
             }
         }
     }
+
+    /// egui's own zoom keys: Ctrl+= and Ctrl++ (in), Ctrl+- (out) and Ctrl+0
+    /// (back to 100 %).
+    const ZOOM_KEYS: [egui::Key; 4] = [
+        egui::Key::Equals,
+        egui::Key::Plus,
+        egui::Key::Minus,
+        egui::Key::Num0,
+    ];
+
+    /// Ctrl and `key` pressed and released in one pass, as the window gets
+    /// them on Linux and Windows (egui's command key with Ctrl).
+    fn ctrl_key(key: egui::Key) -> Vec<egui::Event> {
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .into()
+    }
+
+    /// One pass's input for a window `size` points large on a monitor at
+    /// display scale `scale`, as egui-winit gives it: the monitor's scale as
+    /// the native one, and the window's size in points as its size in
+    /// pixels over that scale times egui's zoom (a zoom other than 1 would
+    /// shrink or grow the window in points).
+    fn as_winit(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        scale: f32,
+        events: Vec<egui::Event>,
+    ) -> egui::RawInput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                size / ctx.zoom_factor(),
+            )),
+            time: Some(0.0),
+            events,
+            ..egui::RawInput::default()
+        };
+        if let Some(viewport) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+            viewport.native_pixels_per_point = Some(scale);
+        }
+        raw
+    }
+
+    /// M1-91 (2): the system's display scale is the only scale, and no key
+    /// closes a window behind its own close path. In each window (the main
+    /// window with this screen shared and a request open, the block window,
+    /// the indicator and a view-only stream window, whose keys egui gets),
+    /// after each of egui's zoom keys and Ctrl+Q, egui's zoom is still 1
+    /// and no pass asked the window to close.
+    #[test]
+    fn eguis_zoom_and_quit_keys_do_nothing_in_any_window() {
+        use tornect_proto::services::caps;
+
+        use super::super::services::HostServices;
+
+        type Draw<'a> = Box<dyn FnMut(&mut egui::Ui) + 'a>;
+        let t0 = Instant::now();
+        let mut model = serviced(true, true, HostServices::opened(caps::ALL, true, false), t0);
+        model.popups = vec![session_popup(7, t0)];
+        let block = BlockRequest {
+            id: 9,
+            label: "Laptop".to_owned(),
+            ends_at: t0 + Duration::from_secs(10),
+            services: true,
+        };
+        let viewing = Viewing {
+            host: "Desk".to_owned(),
+            control: false,
+            administrator: false,
+            unattended: false,
+            since: t0,
+            pictures: 1,
+            size: (1600, 900),
+            stream: StreamInfo::default(),
+            services: None,
+            screens: None,
+            route: crate::ui::model::RouteView::Tor(tornect_session::TorWhy::OldHost),
+        };
+        let mut form = Form::default();
+        let mut viewer = ViewerState::default();
+        let sharing = model.sharing.clone();
+        let windows: Vec<(&str, Draw<'_>)> = vec![
+            (
+                "the main window",
+                Box::new(|ui| main_window(ui, &model, &mut form, t0, &mut Vec::new())),
+            ),
+            (
+                "the block window",
+                Box::new(|ui| block_window(ui, &block, t0, &mut Vec::new())),
+            ),
+            (
+                "the indicator",
+                Box::new(|ui| {
+                    indicator_pill(ui, &sharing, &HashSet::new(), t0, &mut Vec::new(), true);
+                }),
+            ),
+            (
+                "the stream window",
+                Box::new(|ui| {
+                    let _ = stream_window(
+                        ui,
+                        Some(&viewing),
+                        Some((egui::TextureId::User(0), (1600, 900))),
+                        0,
+                        t0,
+                        &mut Vec::new(),
+                        &mut viewer,
+                    );
+                }),
+            ),
+        ];
+        for (window, mut draw) in windows {
+            let ctx = egui::Context::default();
+            for key in [None]
+                .into_iter()
+                .chain(ZOOM_KEYS.map(Some))
+                .chain([Some(egui::Key::Q)])
+            {
+                let events = key.map(ctrl_key).unwrap_or_default();
+                // The key's pass, then one in which a zoom it asked for
+                // would have taken effect.
+                for events in [events, Vec::new()] {
+                    let out = ctx.run_ui(
+                        as_winit(&ctx, egui::vec2(560.0, 720.0), 1.0, events),
+                        |ui| draw(ui),
+                    );
+                    let closing = out
+                        .viewport_output
+                        .get(&egui::ViewportId::ROOT)
+                        .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+                    out.drop_without_applying_deltas();
+                    assert!(!closing, "{window}: Ctrl+{key:?} asked it to close");
+                }
+                assert_eq!(ctx.zoom_factor(), 1.0, "{window}: Ctrl+{key:?}");
+                assert_eq!(ctx.pixels_per_point(), 1.0, "{window}: Ctrl+{key:?}");
+            }
+        }
+    }
+
+    /// M1-91 (2) in the block window, which on Wayland asks for the keyboard
+    /// when it opens: at every display scale, with a label of the most
+    /// characters a label may have and the line of what control also gives,
+    /// after each of egui's zoom keys the scale is still the monitor's, and
+    /// Block and the seconds left lie wholly inside the window's 460 × 232
+    /// points as egui-winit lays the window out.
+    #[test]
+    fn the_zoom_keys_leave_block_in_the_block_window() {
+        let size = super::super::block::size();
+        let window = egui::vec2(size.width as f32, size.height as f32);
+        for scale in SCALES {
+            let t0 = Instant::now();
+            let block = BlockRequest {
+                id: 9,
+                label: crafted_label(),
+                ends_at: t0 + Duration::from_secs(10),
+                services: true,
+            };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut nodes = Vec::new();
+            let mut pass = |events| {
+                let raw = as_winit(&ctx, window, scale, events);
+                let out = ctx.run_ui(raw, |ui| block_window(ui, &block, t0, &mut Vec::new()));
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    nodes = update.nodes.iter().map(|(_, n)| n.clone()).collect();
+                }
+                out.drop_without_applying_deltas();
+                (ctx.zoom_factor(), ctx.pixels_per_point(), nodes.clone())
+            };
+            // The fonts are active from the second pass; a third lays out
+            // with them throughout.
+            for _ in 0..3 {
+                pass(Vec::new());
+            }
+            for key in ZOOM_KEYS {
+                pass(ctrl_key(key));
+                // A zoom takes effect in the next pass; two more lay out at it.
+                for _ in 0..2 {
+                    pass(Vec::new());
+                }
+                let (zoom, ppp, nodes) = pass(Vec::new());
+                let case = format!("at {scale}, Ctrl+{key:?}");
+                assert_eq!((zoom, ppp), (1.0, scale), "{case}");
+                let inside = |b: egui::accesskit::Rect| {
+                    b.x0 >= 0.0
+                        && b.y0 >= 0.0
+                        && b.x1 <= f64::from(window.x / zoom)
+                        && b.y1 <= f64::from(window.y / zoom)
+                };
+                let button = nodes
+                    .iter()
+                    .find(|n| n.role() == egui::accesskit::Role::Button)
+                    .and_then(|n| n.label().filter(|l| *l == "Block").and(n.bounds()))
+                    .expect("Block");
+                assert!(inside(button), "{case}: Block at {button:?}");
+                let seconds = nodes
+                    .iter()
+                    .find(|n| {
+                        n.value()
+                            .is_some_and(|v| v.starts_with("The session starts in 10 s."))
+                    })
+                    .and_then(egui::accesskit::Node::bounds)
+                    .expect("the seconds left");
+                assert!(inside(seconds), "{case}: the seconds at {seconds:?}");
+            }
+        }
+    }
 }

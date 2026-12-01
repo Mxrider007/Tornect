@@ -2,9 +2,10 @@
 //! blue-black surfaces, one violet accent for action, colour that carries
 //! meaning only where it must), for a dark and a light theme, and how they
 //! map onto egui's [`egui::Visuals`]; the fonts, installed once per context by
-//! [`ensure`]; and the contrast every text colour must reach on every surface
-//! it is drawn on (WCAG 2.x: 4.5:1, 3:1 for large text), which a test
-//! computes.
+//! [`ensure`], which also turns egui's keyboard zoom off (the system's
+//! display scale is the only scale); and the contrast every text colour must
+//! reach on every surface it is drawn on (WCAG 2.x: 4.5:1, 3:1 for large
+//! text), which a test computes.
 //!
 //! Fonts: Manrope for text (400, 500, 600, 700) and JetBrains Mono for what
 //! must be compared character by character (IDs, fingerprints, codes; 400,
@@ -419,7 +420,18 @@ pub fn style(theme: Theme) -> egui::Style {
 
 /// Install the window's fonts and both themes' styles into `ctx`, once: the
 /// first thing every window draws. The fonts are active from the next pass.
+///
+/// egui's own keys are turned off here too, before the first pass ends (egui
+/// reads them at its end): its keyboard zoom (Ctrl+=, Ctrl++, Ctrl+- and
+/// Ctrl+0), since the system's display scale is the only scale, in every
+/// window, the block window's and the indicator's included (decision M1-91
+/// (2)); and Ctrl+Q's close request, since a window closes only through its
+/// own close path.
 pub fn ensure(ctx: &egui::Context) {
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+        o.quit_shortcuts.clear();
+    });
     let installed = egui::Id::new("tornect-theme-installed");
     if ctx.data(|d| d.get_temp::<bool>(installed)).unwrap_or(false) {
         return;

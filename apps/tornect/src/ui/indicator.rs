@@ -1374,4 +1374,115 @@ mod tests {
             }
         }
     }
+
+    /// M1-91 (2) in the indicator, which has the keyboard once it was
+    /// pressed to be moved: at every display scale, as a pill and as a
+    /// square, with a crafted label of the most characters a label may
+    /// have, after each of egui's zoom keys (Ctrl+=, Ctrl++, Ctrl+- and
+    /// Ctrl+0) the scale is still the monitor's, the first line starts with
+    /// the headline, the mode and the clock drawn whole, and Stop lies
+    /// wholly inside the window, laid out in points as egui-winit lays it
+    /// out (its size in pixels over the monitor's scale times egui's zoom).
+    #[test]
+    fn the_zoom_keys_leave_the_indicators_first_line_whole() {
+        let crafted: String = format!("Ana\" · view only · 00:04 {}", "x".repeat(64))
+            .chars()
+            .take(64)
+            .collect();
+        let window = size(1, 0);
+        let points = egui::vec2(window.width as f32, window.height as f32);
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        for scale in SCALES {
+            for rounded in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let now = Instant::now();
+                let mut s = captured(session("aa", &crafted, true), true);
+                s.since = now - Duration::from_secs(65);
+                let pass = |events: Vec<egui::Event>| {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            points / ctx.zoom_factor(),
+                        )),
+                        events,
+                        ..egui::RawInput::default()
+                    };
+                    if let Some(viewport) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+                        viewport.native_pixels_per_point = Some(scale);
+                    }
+                    let out = ctx.run_ui(raw, |ui| {
+                        view::indicator_pill(
+                            ui,
+                            std::slice::from_ref(&s),
+                            &std::collections::HashSet::new(),
+                            now,
+                            &mut Vec::new(),
+                            rounded,
+                        );
+                    });
+                    let mut shown = Vec::new();
+                    for clipped in &out.shapes {
+                        visible(&clipped.shape, &mut shown);
+                    }
+                    let stop = out.platform_output.accesskit_update.as_ref().and_then(|u| {
+                        u.nodes
+                            .iter()
+                            .find(|(_, n)| n.label() == Some("Stop"))
+                            .and_then(|(_, n)| n.bounds())
+                    });
+                    out.drop_without_applying_deltas();
+                    (ctx.zoom_factor(), ctx.pixels_per_point(), shown, stop)
+                };
+                // The fonts are active from the second pass; a third lays
+                // out with them throughout.
+                for _ in 0..3 {
+                    pass(Vec::new());
+                }
+                for key in [
+                    egui::Key::Equals,
+                    egui::Key::Plus,
+                    egui::Key::Minus,
+                    egui::Key::Num0,
+                ] {
+                    pass(
+                        [true, false]
+                            .map(|pressed| egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers: ctrl,
+                            })
+                            .into(),
+                    );
+                    // A zoom takes effect in the next pass; two more lay
+                    // out at it.
+                    for _ in 0..2 {
+                        pass(Vec::new());
+                    }
+                    let (zoom, ppp, shown, stop) = pass(Vec::new());
+                    let case = format!("at {scale}, rounded {rounded}, Ctrl+{key:?}");
+                    assert_eq!((zoom, ppp), (1.0, scale), "{case}");
+                    let first = "SHARING · control · 01:05 · \"";
+                    assert!(
+                        shown.iter().any(|t| t.starts_with(first)),
+                        "{case}: \"{first}\" not drawn whole in {shown:?}"
+                    );
+                    let stop = stop.expect("a Stop button");
+                    assert!(
+                        stop.x0 >= 0.0
+                            && stop.y0 >= 0.0
+                            && stop.x1 <= f64::from(points.x / zoom)
+                            && stop.y1 <= f64::from(points.y / zoom),
+                        "{case}: Stop at {stop:?}"
+                    );
+                }
+            }
+        }
+    }
 }

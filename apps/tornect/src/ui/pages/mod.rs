@@ -6220,6 +6220,57 @@ mod tests {
         }
     }
 
+    /// M1-91 (2): the system's display scale is the only scale. Under every
+    /// question (alone, with this screen shared, and shared to a session
+    /// whose services strip and chat card wait) and this computer's password
+    /// prompt, and on every page at rest, egui's zoom keys (Ctrl+=, Ctrl++,
+    /// Ctrl+- and Ctrl+0) ask nothing and change nothing: in the window at
+    /// 100 %, and in the window a 1920 × 1080 screen at 200 % cuts at 460
+    /// points, laid out after each key in points as egui-winit lays it out
+    /// (its size in pixels over the scale egui asks for), the scale is the
+    /// system's, and the banner's Stop, the question's refusal and every
+    /// accept are where they were, above the screen's edge.
+    #[test]
+    fn the_zoom_keys_leave_every_questions_answers_where_they_were() {
+        let mut cases: Vec<(String, Model, Page)> = questions_and_the_prompt()
+            .into_iter()
+            .map(|(case, model)| (case, model, Page::Home))
+            .collect();
+        for page in Page::LISTED {
+            cases.push((format!("{page:?} at rest"), with_book(false), page));
+        }
+        for (size, edge, scale) in [(WIDE, WIDE.1, 1.0), ((960.0, 640.0), 460.0, 2.0)] {
+            for (case, model, page) in &cases {
+                let mut window =
+                    Window::at_scale(model.clone(), *page, egui::Theme::Dark, size, scale);
+                let built = trust_buttons(&window);
+                for key in [
+                    egui::Key::Equals,
+                    egui::Key::Plus,
+                    egui::Key::Minus,
+                    egui::Key::Num0,
+                ] {
+                    let case = format!("{case} {size:?} at {scale}, Ctrl+{key:?}");
+                    assert!(window.key_with(key, CTRL).is_empty(), "{case}");
+                    // A zoom takes effect in the next pass; egui-winit then
+                    // gives the window's size in points at it.
+                    assert!(window.pass(Vec::new()).is_empty(), "{case}");
+                    window.size = egui::vec2(size.0, size.1) * scale / window.ctx.zoom_factor();
+                    for _ in 0..2 {
+                        assert!(window.pass(Vec::new()).is_empty(), "{case}");
+                    }
+                    assert_eq!(window.ctx.zoom_factor(), scale, "{case}");
+                    assert_eq!(window.ctx.pixels_per_point(), scale, "{case}");
+                    let drawn = trust_buttons(&window);
+                    assert_eq!(drawn, built, "{case}");
+                    for (label, b) in drawn {
+                        assert!(b.y1 <= f64::from(edge), "{case}: {label} ends at {}", b.y1);
+                    }
+                }
+            }
+        }
+    }
+
     /// The answers' targets at every display scale (UI_PLAN §9: 32 points or
     /// more): with this screen shared and each sheet and stage open, the
     /// banner's Stop, the question's refusal and every accept keep the size
