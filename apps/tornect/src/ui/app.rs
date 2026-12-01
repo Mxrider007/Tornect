@@ -5100,4 +5100,33 @@ mod tests {
             assert!(window.1.drain().is_empty());
         }
     }
+
+    /// The page shortcuts' keys go to the host only while the keyboard is
+    /// there: in a control session that is paused, or whose keyboard the
+    /// chord took back, Escape, Ctrl+1 and Ctrl+L go to the window's own
+    /// controls, every key of them, and nothing reaches the host.
+    #[test]
+    fn the_viewer_keeps_the_page_shortcuts_while_its_keyboard_is_here() {
+        const ESCAPE: u32 = 0x07_0029;
+        const KEY_1: u32 = 0x07_001e;
+        const KEY_L: u32 = 0x07_000f;
+        for run in [
+            vec![press(ESCAPE), release(ESCAPE)],
+            vec![press(CTRL), press(KEY_1), release(KEY_1), release(CTRL)],
+            vec![press(CTRL), press(KEY_L), release(KEY_L), release(CTRL)],
+        ] {
+            let mut paused = viewer(true);
+            paused.1.pause(true);
+            let mut here = viewer(true);
+            here.2.keyboard_local = true;
+            for (case, mut window) in [("paused", paused), ("taken back", here)] {
+                // What pausing let go of on the host is not these keys'.
+                window.1.drain();
+                let to_window = type_keys(&mut window, &run);
+                assert!(to_window.iter().all(|own| *own), "{case}: {to_window:?}");
+                window.1.flush();
+                assert!(window.1.drain().is_empty(), "{case}");
+            }
+        }
+    }
 }
