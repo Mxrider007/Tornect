@@ -6533,6 +6533,198 @@ mod tests {
         }
     }
 
+    /// §B.8.6.2, which decision M1-92 rests on (the port's security review,
+    /// round 2, SR2-1): while a session is live the window host puts no
+    /// request on the window, so nothing another device sends can wait over
+    /// the shared session's services strip and chat card. Through the window
+    /// host as `host_role` wires it, a new device's pairing request and a
+    /// paired device's session request are each answered `BUSY`, no sheet
+    /// shows, and `sessions.log` gets a `popup_suppressed_remote_session`
+    /// line for each; once the session is over, the same two requests bring
+    /// their sheets up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_request_reaches_the_window_while_a_session_is_live() {
+        use std::sync::atomic::AtomicBool;
+        use tornect_core::session_log::SessionEvent as LogEvent;
+        use tornect_core::trusted::{KnownHosts, TrustedDevices};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure().unwrap();
+        let mut devices = TrustedDevices::default();
+        devices.pin(
+            DeviceIdentity::from_seed(&[0x41; 32]).id(),
+            "Office PC",
+            1000,
+        );
+        devices.save(&paths.trusted_devices_file()).unwrap();
+        let shared = Shared::new(Model::default(), Arc::new(|_| {}));
+        let popups = Popups::new(Arc::clone(&shared));
+        let identity = Arc::new(HostIdentity::from_seed(&[0x11; 32]));
+        let device = DeviceIdentity::from_seed(&[0x12; 32]);
+        let host_pk = HostSigner::public_key(&device);
+        let words = Arc::new(super::super::recognize::Recognizer::new(
+            paths.clone(),
+            super::super::recognize::Me {
+                name: "Linux PC".to_owned(),
+                onion: identity.id(),
+                device: tornect_core::DeviceId::from_bytes(host_pk),
+            },
+        ));
+        let b = Backend {
+            paths: paths.clone(),
+            cfg: Config::default(),
+            shared: Arc::clone(&shared),
+            popups: Arc::clone(&popups),
+            link: Arc::new(StreamLink::default()),
+            source: Source::TestCard,
+            host: true,
+            identity: Arc::clone(&identity),
+            device: Arc::new(device),
+            knobs: crate::direct::DirectKnobs::new(&Config::default()),
+            net: crate::direct::no_network(),
+            router: None,
+            words,
+            background: None,
+            hosted_store: std::sync::OnceLock::new(),
+        };
+        let hosted = host_role(&b).await.expect("the window host is wired");
+        let serving = Arc::clone(&hosted.serving);
+        let host = identity.id();
+
+        // One request from the device of `seed`: a pairing request from a
+        // new device (`PairOnly`), or a session request from the paired one
+        // (`Session`, this host pinned on its side). How it ended for it.
+        let ask = |seed: u8, intent: Intent| {
+            let serving = Arc::clone(&serving);
+            let known = paths.state_dir.join(format!("known-{seed}.toml"));
+            async move {
+                let (client_end, host_end) = tokio::io::duplex(64 * 1024);
+                let host_side = tokio::spawn(async move {
+                    let (cfg, deps) = &*serving;
+                    crate::host::serve_signaling(host_end, cfg, deps, |_| {}).await;
+                });
+                let known = Arc::new(KnownHostStore::with(known, KnownHosts::default()));
+                if intent == Intent::Session {
+                    known.pin(host, "Desk", host_pk).unwrap();
+                }
+                let mut cdeps = ClientDeps::headless(known);
+                cdeps.ui = Arc::new(ScriptedClientUi::new(true));
+                let ccfg = ClientConfig::new(host, "Hall");
+                let device = DeviceIdentity::from_seed(&[seed; 32]);
+                let ended = match connect(client_end, &ccfg, &device, &cdeps, intent).await {
+                    Err(HandshakeError::PairRejected { reason, .. }) => {
+                        format!("pairing {}", pair_reject::name(reason))
+                    }
+                    Err(HandshakeError::SessionRejected { reject: r }) => {
+                        format!("session {}", reject::name(r.reason))
+                    }
+                    other => format!("{other:?}"),
+                };
+                let _ = host_side.await;
+                ended
+            }
+        };
+
+        // A session goes live through the window's own sink, as the state
+        // machine starts one: the tracker counts it and the banner shows it.
+        let token = tornect_signal::consent::SessionToken::new([5; 32]);
+        let session = LiveSession {
+            device: DeviceIdentity::from_seed(&[0x60; 32]).id(),
+            label: "Laptop",
+            session_id: "s1",
+            token: &token,
+            th_final: [0; 32],
+            mode: SessionMode::ViewOnly,
+            elevation: Elevation::None,
+            unattended: false,
+            transport: tornect_signal::consent::TransportPolicy::Any,
+            viewer_dir1: false,
+        };
+        serving.1.sessions.on_start(&session);
+        assert_eq!(shared.read(|m| m.sharing.len()), 1, "the banner");
+
+        // Whether a sheet or a code question was ever on the window.
+        let shown = Arc::new(AtomicBool::new(false));
+        let watching = {
+            let (shared, shown) = (Arc::clone(&shared), Arc::clone(&shown));
+            tokio::spawn(async move {
+                loop {
+                    if shared.read(|m| !m.popups.is_empty() || m.confirm.is_some()) {
+                        shown.store(true, Ordering::SeqCst);
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+        };
+        assert_eq!(ask(0x54, Intent::PairOnly).await, "pairing BUSY");
+        assert_eq!(ask(0x41, Intent::Session).await, "session BUSY");
+        assert!(!shown.load(Ordering::SeqCst), "a sheet came up");
+        assert_eq!(shared.read(|m| m.sharing.len()), 1, "the banner stays");
+
+        // The session over, the same two requests bring their sheets up,
+        // and the window's user denies each.
+        serving.1.sessions.on_end("s1", None);
+        assert!(shared.read(|m| m.sharing.is_empty()));
+        let answering = {
+            let popups = Arc::clone(&popups);
+            tokio::spawn(async move {
+                let mut answered = Vec::new();
+                for _ in 0..4000 {
+                    if let Some(sheet) = popups.shared().read(|m| m.popups.first().cloned()) {
+                        match sheet.kind {
+                            PopupKind::Pairing { .. } => {
+                                if popups.answer_pairing(sheet.id, PairDecision::Reject) {
+                                    answered.push("pairing");
+                                }
+                            }
+                            PopupKind::Session { .. } => {
+                                if popups.answer_session(sheet.id, SessionDecision::Deny) {
+                                    answered.push("session");
+                                }
+                            }
+                            PopupKind::Ask { .. } => {}
+                        }
+                        if answered.len() == 2 {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                answered
+            })
+        };
+        assert_eq!(ask(0x54, Intent::PairOnly).await, "pairing DENIED");
+        assert_eq!(ask(0x41, Intent::Session).await, "session DENIED");
+        assert_eq!(answering.await.unwrap(), ["pairing", "session"]);
+        watching.abort();
+        assert!(shown.load(Ordering::SeqCst), "the watch saw the sheets");
+
+        let suppressed: Vec<_> = hosted
+            .audit
+            .log()
+            .read_all()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.event == LogEvent::PopupSuppressedRemoteSession)
+            .map(|r| (r.detail, r.peer_name, r.during_remote_session))
+            .collect();
+        assert_eq!(
+            suppressed,
+            [
+                (Some("pairing".to_owned()), None, Some(true)),
+                (
+                    Some("session".to_owned()),
+                    Some("Office PC".to_owned()),
+                    Some(true)
+                ),
+            ]
+        );
+        if let Some(ipc) = &hosted.ipc {
+            ipc.abort();
+        }
+    }
+
     /// A pairing through the window's code question, against a host whose
     /// user accepts it. `answer` is how the window's user answers the code
     /// card, and after how long (`None`: never). Returns what the window then
