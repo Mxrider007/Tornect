@@ -566,7 +566,10 @@ fn connect_card(
             true,
             ui.available_width(),
         );
-        if super::connect_field_takes_the_keyboard(ui) {
+        // Ctrl+L, but never into a link's fill: a fill keeps the field
+        // without the keyboard, so that keys typed for another program never
+        // reach it (L-4); Ctrl+L is one of a browser's own keys.
+        if super::connect_field_takes_the_keyboard(ui) && !form.link_filled() {
             field.request_focus();
         }
         // The ID in any written form, a link or a whole invitation (design

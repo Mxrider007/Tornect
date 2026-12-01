@@ -7857,4 +7857,47 @@ mod tests {
             }
         }
     }
+
+    /// L-4 with the window's own keys: Ctrl+L opens Home, but a link's fill
+    /// keeps the connect field without the keyboard (Ctrl+L is also a
+    /// browser's key, typed for another program): nothing is focused, and
+    /// once Connect has armed, Enter dials nothing and typed text changes
+    /// nothing. Once the field no longer holds the fill, Ctrl+L puts the
+    /// keyboard there again.
+    #[test]
+    fn ctrl_l_leaves_a_links_fill_without_the_keyboard() {
+        let id = key_id(7);
+        let mut window = Window::new(at_rest(), Page::Settings, egui::Theme::Dark, WIDE);
+        let own = window.model.own_id();
+        window.form.link_arrived(ShownLink::Fill(id), own);
+        assert!(window.pass(Vec::new()).is_empty());
+        window.later += Duration::from_millis(1100);
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(!window.node("Connect").is_disabled(), "armed");
+        for page in [Page::Settings, Page::Home] {
+            window.form.page = page;
+            assert!(window.pass(Vec::new()).is_empty());
+            assert!(window.key_with(egui::Key::L, CTRL).is_empty(), "{page:?}");
+            assert_eq!(window.form.page, Page::Home, "{page:?}");
+            assert!(window.pass(Vec::new()).is_empty());
+            assert_eq!(focus_of(&window), None, "{page:?}");
+            assert!(window.key(egui::Key::Enter).is_empty(), "{page:?}: Enter");
+            assert!(
+                window
+                    .pass(vec![egui::Event::Text("x".to_owned())])
+                    .is_empty()
+            );
+            assert_eq!(window.form.connect_to, id.display_groups(), "{page:?}");
+        }
+        window.form.connect_to.clear();
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(window.key_with(egui::Key::L, CTRL).is_empty());
+        assert!(window.pass(Vec::new()).is_empty());
+        assert_eq!(
+            window.focused.as_ref().map(Node::role),
+            Some(Role::TextInput),
+            "{:?}",
+            focus_of(&window)
+        );
+    }
 }
