@@ -3045,33 +3045,8 @@ mod tests {
     /// (M1-50).
     #[test]
     fn every_sheet_draws_and_keys_only_refuse() {
-        use super::super::preview::Sheet;
         use tornect_signal::pairing::PairDecision;
-        let sheets = [
-            Sheet::New,
-            Sheet::Pinned,
-            Sheet::Alarm,
-            Sheet::Session,
-            Sheet::SessionLinux,
-            Sheet::SessionAdmin,
-            Sheet::AdminConfirm,
-            Sheet::SessionWindows,
-            Sheet::SessionFour,
-            Sheet::AdminNotGiven,
-            Sheet::SessionNoPrompt,
-            Sheet::TwoOpen,
-            Sheet::StageReaching,
-            Sheet::StagePairing,
-            Sheet::StageAsking,
-            Sheet::StageLive,
-            Sheet::StageUnreachable,
-            Sheet::StageDenied,
-            Sheet::StageCodesDiffer,
-            Sheet::UaCard,
-            Sheet::UaPrompt,
-            Sheet::UaRefused,
-            Sheet::UaLive,
-        ];
+        let sheets = every_sheet();
         let accepts = |actions: &[Action]| {
             actions.iter().any(|a| {
                 matches!(
@@ -6051,8 +6026,13 @@ mod tests {
         }
     }
 
-    /// Every sheet and stage of `every_sheet_draws_and_keys_only_refuse`.
-    fn every_sheet() -> [super::super::preview::Sheet; 23] {
+    /// Every preview sheet that opens a host question, every stage of the
+    /// connect stepper, and the unattended client's four sheets: what
+    /// `every_sheet_draws_and_keys_only_refuse` and the tests of every
+    /// request run over (`every_request`). `with_sheet` draws the four on a
+    /// window without a saved computer, where the preview puts a session
+    /// question in their place: there they repeat `Session`.
+    fn every_sheet() -> [super::super::preview::Sheet; 25] {
         use super::super::preview::Sheet;
         [
             Sheet::New,
@@ -6066,6 +6046,8 @@ mod tests {
             Sheet::SessionFour,
             Sheet::AdminNotGiven,
             Sheet::SessionNoPrompt,
+            Sheet::NoPromptHelper,
+            Sheet::NoPromptConfirm,
             Sheet::TwoOpen,
             Sheet::StageReaching,
             Sheet::StagePairing,
@@ -6079,6 +6061,29 @@ mod tests {
             Sheet::UaRefused,
             Sheet::UaLive,
         ]
+    }
+
+    /// Every sheet `tornect gui --preview --sheet` can open that puts a host
+    /// question or the code question on screen, drawn as the preview draws
+    /// it (on its made-up address book), is one of `every_sheet`, so that
+    /// the tests of every request reach it (the no-prompt administrator's
+    /// two sheets were left out of them once).
+    #[test]
+    fn every_sheet_with_a_question_is_tested() {
+        use clap::ValueEnum as _;
+        let listed = every_sheet();
+        let mut asking = 0;
+        for arg in crate::SheetArg::value_variants() {
+            let sheet = super::super::preview::Sheet::from(*arg);
+            let mut model = with_book(false);
+            super::super::preview::sheet(&mut model, sheet);
+            if model.popups.is_empty() && model.confirm.is_none() {
+                continue;
+            }
+            asking += 1;
+            assert!(listed.contains(&sheet), "{sheet:?} is not in every_sheet");
+        }
+        assert!(asking >= 14, "{asking}");
     }
 
     /// `model` with this screen shared: the banner above everything.
@@ -6184,7 +6189,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 26 * 3 * 2 * 3 * 4);
+        assert_eq!(cases, 28 * 3 * 2 * 3 * 4);
     }
 
     /// A 1366 × 768 screen at 125 % and a 1920 × 1080 screen at 200 % leave
