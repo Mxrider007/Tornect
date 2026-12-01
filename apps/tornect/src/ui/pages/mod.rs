@@ -124,13 +124,14 @@ pub fn day_in_sentence(day: Day, today: Option<Day>) -> String {
 /// wizard at any step (another page would close it and drop what it holds),
 /// the emergency stop code's card, Rotate ID while it runs or after it did
 /// not finish, and an administrator command's confirmation on a saved
-/// computer.
+/// computer, Unlock's with its typed device ID included.
 pub(super) fn holds_the_keyboard(model: &Model, form: &Form) -> bool {
     form.settings.wizard.is_some()
         || model.stop_card.is_some()
         || model.rotating
         || model.rotate_failed.is_some()
         || form.ua.confirming.is_some()
+        || form.ua.unlocking.is_some()
 }
 
 /// The key under which the window hands this pass's Escape to the page's
@@ -6887,9 +6888,16 @@ mod tests {
         let mut forget = Window::new(book.clone(), Page::AddressBook, egui::Theme::Dark, LONG);
         forget.form.book.forgetting = Some(id);
         dialogs.push(("Forget", forget, "Keep it"));
-        let mut add = Window::new(book, Page::AddressBook, egui::Theme::Dark, WIDE);
+        let mut add = Window::new(book.clone(), Page::AddressBook, egui::Theme::Dark, WIDE);
         add.form.book.adding = Some((String::new(), String::new()));
         dialogs.push(("Add", add, "Cancel"));
+        let mut devices = book;
+        devices.manager = Some(one_device());
+        let device = devices.book.devices[0].id;
+        let mut remove = Window::new(devices, Page::AddressBook, egui::Theme::Dark, LONG);
+        remove.form.book.tab = Tab::Devices;
+        remove.form.book.removing = Some(device);
+        dialogs.push(("Remove", remove, "Keep it"));
         let mut settings = at_rest();
         settings.manager = Some(one_device());
         let mut name = Window::new(settings.clone(), Page::Settings, egui::Theme::Dark, TALL);
@@ -6908,8 +6916,9 @@ mod tests {
     }
 
     /// The redesign §4 and UI_PLAN §9: Escape is the Cancel of a page's open
-    /// dialog (Rename, Add, Forget's question, the name edit, the sign-in
-    /// confirmation, Rotate ID's and Revoke all's dialogs): it leaves what a
+    /// dialog (Rename, Add, Forget's and Remove's questions, the name edit,
+    /// the sign-in confirmation, Rotate ID's and Revoke all's dialogs): it
+    /// leaves what a
     /// click on that Cancel leaves, and asks the backend nothing.
     #[test]
     fn escape_cancels_a_page_dialog_and_sends_nothing() {
@@ -7802,5 +7811,50 @@ mod tests {
         );
         window.pass(vec![egui::Event::Text("7".to_owned())]);
         assert_eq!(draft(&window), "ab7", "the draft kept, typed on");
+    }
+
+    /// An administrator command's confirmation on a saved computer, and
+    /// Unlock's card with the other device's ID typed, hold the keyboard as
+    /// a prompt does: Ctrl+1…4, Ctrl+L and Escape neither leave the address
+    /// book nor close the card, and ask nothing.
+    #[test]
+    fn no_shortcut_leaves_an_administrator_commands_card() {
+        use crate::ua_client::AdminAction;
+        let mut model = with_book(false);
+        let id = office(&model);
+        model.book.computers[0].unattended.worked_before = true;
+        model.book.computers[0].unattended.control = true;
+        let other = tornect_core::DeviceIdentity::from_seed(&[7; 32]).id();
+        for unlock in [false, true] {
+            let mut window = Window::new(model.clone(), Page::AddressBook, egui::Theme::Dark, TALL);
+            if unlock {
+                window.form.ua.unlocking = Some((id, other.to_string()));
+            } else {
+                window.form.ua.confirming = Some((id, AdminAction::RevokeThisDevice));
+            }
+            // A typed device ID asks for its words once, at the card's
+            // first pass; nothing else is asked.
+            let first = window.pass(Vec::new());
+            assert!(
+                first.iter().all(|a| matches!(a, Action::DeviceWords(_))),
+                "Unlock {unlock}: {first:?}"
+            );
+            assert!(
+                window
+                    .controls()
+                    .iter()
+                    .any(|c| c == "Continue: the password"),
+                "Unlock {unlock}"
+            );
+            let held = |w: &Window| (w.form.ua.confirming, w.form.ua.unlocking.clone());
+            let open = held(&window);
+            for (key, modifiers) in WINDOW_KEYS {
+                let asked = window.key_with(key, modifiers);
+                let case = format!("Unlock {unlock}, {modifiers:?} {key:?}");
+                assert!(asked.is_empty(), "{case}: {asked:?}");
+                assert_eq!(window.form.page, Page::AddressBook, "{case}");
+                assert_eq!(held(&window), open, "{case}");
+            }
+        }
     }
 }

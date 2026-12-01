@@ -1230,6 +1230,7 @@ fn remove_row(
                     .small()
                     .show(ui)
                     .clicked()
+                    || super::escape_cancels(ui)
                 {
                     form.book.removing = None;
                 }
