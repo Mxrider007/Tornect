@@ -54,6 +54,32 @@ ignore = [
   # once opaque-ke and voprf move to elliptic-curve 0.14; re-check whenever the OPAQUE
   # suite or opaque-ke's features change.
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 is reached only through elliptic-curve 0.13 under opaque-ke/voprf; with the ristretto255 suite no crypto-bigint code is called or linked" },
+  # curve25519-dalek 4.1.3 (opaque-ke 4.0.1, voprf 0.5.0, and tor-llcrypto 0.45's
+  # ed25519-dalek 2 / x25519-dalek 2) has no fixed 4.x release: 4.2.0 is yanked and the fix,
+  # 5.1.0, is semver-incompatible with those four. The flaw is in the AVX-512 IFMA backend only.
+  # In 4.0.0-4.1.3 that backend compiles only under `cfg(nightly)`, which the crate's build.rs
+  # sets only for a nightly rustc, and the advisory lists no other way to enable it. Every
+  # gate and release build uses the stable toolchain pinned in rust-toolchain.toml; fuzz/ is
+  # the only nightly user and ships nothing. `cargo xtask verify` and `cargo xtask dist` refuse
+  # a nightly rustc, `-C target-cpu=native`, avx512 target features and a
+  # `curve25519_dalek_backend` cfg (xtask/src/main.rs, `refuse_avx512_build`). The 5.x copy
+  # (ed25519-dalek 3, Tornect's own identity keys) is updated to the patched 5.1.0 and `[bans]`
+  # refuses 5.0.x. Drop this once opaque-ke and Arti use curve25519-dalek >= 5.1.0
+  # (opaque-ke 5.0.0-pre.0 and voprf 0.6.0-pre.2 already do, as pre-releases).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3's AVX-512 backend needs a nightly rustc; the gate and release builds are stable (refused by xtask otherwise); the 5.x copy is patched (5.1.0) and 5.0.x is banned" },
+  # libsqlite3-sys 0.37.0 bundles SQLite 3.53.x (< 3.54.0, CVE-2026-119375): a crafted
+  # `dir.sqlite3` + `-wal` pair can return uninitialized page-cache bytes. Only tor-dirmgr
+  # opens SQLite (Arti's directory cache, rusqlite 0.39); no Arti release allows rusqlite
+  # 0.41 (tor-dirmgr 0.45-0.48 require rusqlite < 0.41). Tornect creates that cache
+  # (`<cache dir>/tornect/arti`, `%LOCALAPPDATA%\Tornect\cache\arti` on Windows) 0700,
+  # and Arti's fs-mistrust refuses a cache directory or `dir.sqlite3` that another user
+  # can write. The database holds only public network documents; Tornect never opens a
+  # database file a peer wrote. Drop this once an Arti release allows rusqlite >= 0.41.
+  { id = "RUSTSEC-2026-0459", reason = "bundled SQLite < 3.54.0 in tor-dirmgr's cache; needs a crafted dir.sqlite3 + -wal pair written into Tornect's own 0700 cache dir; no Arti release allows rusqlite 0.41" },
+  # humantime is unmaintained (informational, no vulnerability). arti-client and its tor-*
+  # crates (through humantime-serde) require it in every release through 0.48; it parses and
+  # prints durations in configuration, with no fixed version to move to.
+  { id = "RUSTSEC-2026-0542", reason = "informational: humantime is unmaintained, required by every arti-client release (0.45-0.48) and humantime-serde; no vulnerability" },
 ]
 
 [licenses]
@@ -109,6 +135,9 @@ highlight = "all"
 deny = [
   { crate = "elliptic-curve", wrappers = ["opaque-ke", "voprf"], reason = "RUSTSEC-2026-0387's ignore holds only while opaque-ke and voprf are its sole dependents" },
   { crate = "crypto-bigint", wrappers = ["elliptic-curve"], reason = "RUSTSEC-2026-0387's ignore holds only while elliptic-curve is its sole dependent" },
+  # RUSTSEC-2026-0620: 5.0.x has the flaw reachable from `-C target-cpu=native` on an AVX-512
+  # machine; 5.1.0 fixes it. (4.1.3 is covered by the nightly refusal in xtask.)
+  { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: the AVX-512 backend of 5.0.x returns invalid points; 5.1.0 fixes it" },
 ]
 
 [sources]

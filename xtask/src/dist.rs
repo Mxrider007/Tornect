@@ -148,6 +148,8 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
              (audit finding B30). Move it to Cargo.toml"
         );
     }
+    // The precondition of deny.toml's RUSTSEC-2026-0620 ignore.
+    crate::avx512::check(root)?;
     // The direct design §8.8 (decision M1-82): no release graph carries a
     // test-only feature; checked before anything is fetched or built.
     for platform in &platforms {

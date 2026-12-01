@@ -1,6 +1,6 @@
 //! `cargo xtask <command>` — repository automation (`docs/PLAN.md` §D.5).
 //!
-//! * `verify`      — plan sync, the polkit policy's `auth_self` check,
+//! * `verify`      — the AVX-512 guard (stable rustc, no target-cpu flags), plan sync, the polkit policy's `auth_self` check,
 //!   forbidden-dependency check, `cargo deny` (offline; the gate fails without
 //!   it), fmt check, clippy `-D warnings` on all targets, tests, docs
 //! * `lint-all`    — fmt check + clippy only
@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod avx512;
 mod dist;
 mod licences;
 mod polkit;
@@ -576,6 +577,7 @@ fn require_cargo_deny(found: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 
 fn verify(root: &Path, extra: &[String]) -> anyhow::Result<()> {
     let no_tests = extra.iter().any(|a| a == "--no-tests");
+    avx512::check(root)?;
     plan_sync(root)?;
     polkit::check_committed(root)?;
     forbidden_deps(root)?;
@@ -989,7 +991,10 @@ mod tests {
                 "RUSTSEC-2026-0370",
                 "RUSTSEC-2026-0371",
                 "RUSTSEC-2026-0372",
-                "RUSTSEC-2026-0387"
+                "RUSTSEC-2026-0387",
+                "RUSTSEC-2026-0620",
+                "RUSTSEC-2026-0459",
+                "RUSTSEC-2026-0542"
             ]
         );
         assert!(ignored.iter().all(|i| i.reason.len() > 20), "{ignored:?}");
