@@ -1356,8 +1356,10 @@ mod tests {
     }
 
     /// A non-UTF-8 name is shown approximately and its path is the real one;
-    /// a name over 255 bytes is cut and shown approximately.
-    #[cfg(unix)]
+    /// a name over 255 bytes is cut and shown approximately. Linux only, as
+    /// the services tests' odd name: macOS's file systems refuse a name that
+    /// is not UTF-8 (`EILSEQ`), so the file cannot be made there.
+    #[cfg(target_os = "linux")]
     #[test]
     fn odd_names_are_shown_approximately() {
         use std::ffi::OsStr;
