@@ -170,14 +170,31 @@ pub fn graph(root: &Path, triple: &str) -> anyhow::Result<Vec<Package>> {
 type TreeEntry = (String, String, String);
 
 fn tree(root: &Path, triple: &str, edges: &str) -> anyhow::Result<BTreeSet<TreeEntry>> {
-    let out = crate::cargo()
-        .args([
-            "tree", "--locked", "-p", "tornect", "--target", triple, "-e", edges,
-        ])
-        .args(["--prefix", "none", "--format", "{p}|{l}"])
-        .current_dir(root)
-        .output()
-        .context("spawning `cargo tree`")?;
+    tree_entries(tree_command(root, triple, edges), root, triple, edges)
+}
+
+/// The `cargo tree` that [`tree`] reads. `--color never`: its lines are
+/// parsed, and with `CARGO_TERM_COLOR=always` in the environment (CI sets it)
+/// cargo would put colour codes around their fields.
+fn tree_command(root: &Path, triple: &str, edges: &str) -> std::process::Command {
+    let mut cmd = crate::cargo();
+    cmd.args([
+        "tree", "--locked", "-p", "tornect", "--target", triple, "-e", edges,
+    ])
+    .args([
+        "--prefix", "none", "--format", "{p}|{l}", "--color", "never",
+    ])
+    .current_dir(root);
+    cmd
+}
+
+fn tree_entries(
+    mut cmd: std::process::Command,
+    root: &Path,
+    triple: &str,
+    edges: &str,
+) -> anyhow::Result<BTreeSet<TreeEntry>> {
+    let out = cmd.output().context("spawning `cargo tree`")?;
     ensure!(
         out.status.success(),
         "`cargo tree --target {triple} -e {edges}` failed ({}): {}",
@@ -202,6 +219,11 @@ fn tree(root: &Path, triple: &str, edges: &str) -> anyhow::Result<BTreeSet<TreeE
 /// for the workspace's own packages (`None`: Tornect's own, `LICENSE`), and
 /// ` (*)` at the end of a package already listed.
 fn parse_tree_line(line: &str, root: &Path) -> anyhow::Result<Option<TreeEntry>> {
+    ensure!(
+        !line.contains('\u{1b}'),
+        "a `cargo tree` line holds terminal colour codes: `{}`",
+        line.escape_debug()
+    );
     let line = line.trim_end();
     let line = line.strip_suffix(" (*)").unwrap_or(line);
     if line.is_empty() {
@@ -1031,6 +1053,24 @@ mod tests {
         );
         assert!(parse_tree_line("x v1.0.0 (/elsewhere/x)|MIT", root).is_err());
         assert!(parse_tree_line("x v1.0.0 (https://github.com/a/x#0123abc)|MIT", root).is_err());
+        let coloured = "\u{1b}[1megui v0.36.2\u{1b}[0m|\u{1b}[33mMIT OR Apache-2.0\u{1b}[0m";
+        let err = parse_tree_line(coloured, root).unwrap_err().to_string();
+        assert!(err.contains("colour codes"), "{err}");
+    }
+
+    /// CI sets `CARGO_TERM_COLOR=always`. CI's first run of this test failed
+    /// there: egui's licence was read as colour codes. With colour forced on,
+    /// the licence list must read the same graph as without it.
+    #[test]
+    fn the_tree_reads_the_same_graph_with_colour_forced_on() {
+        let root = crate::workspace_root().unwrap();
+        let (triple, edges) = ("x86_64-unknown-linux-gnu", "normal,build");
+        let plain = tree(&root, triple, edges).unwrap();
+        let mut cmd = tree_command(&root, triple, edges);
+        cmd.env("CARGO_TERM_COLOR", "always");
+        let coloured = tree_entries(cmd, &root, triple, edges).unwrap();
+        assert!(plain.len() > 300, "{}", plain.len());
+        assert_eq!(plain, coloured);
     }
 
     #[test]

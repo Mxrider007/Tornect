@@ -258,6 +258,9 @@ fn no_test_support(root: &Path, triple: &str) -> anyhow::Result<()> {
             "tornect-net",
             "--prefix",
             "none",
+            // Read line by line below; CARGO_TERM_COLOR=always would add colour codes.
+            "--color",
+            "never",
         ])
         .current_dir(root)
         .output()

@@ -174,6 +174,8 @@ fn forbidden_deps(root: &Path) -> anyhow::Result<()> {
     for dep in FORBIDDEN_DEPS {
         let output = cargo()
             .args(["tree", "--workspace", "--target", "all", "-i", dep])
+            // Its stderr is read below; keep colour codes out of it.
+            .args(["--color", "never"])
             .current_dir(root)
             .output()
             .with_context(|| format!("spawning `cargo tree -i {dep}`"))?;
