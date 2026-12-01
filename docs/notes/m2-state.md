@@ -60,9 +60,15 @@ check is the owner's call. Until both are settled:
    machines"). **2026-10-31:** part (1), checkpoint A22's parts (1) to (4) on the dev VM, done
    (`ROUTE tor no-path`, `tor here-off`, `tor policy`, `none`; ledger row "Checkpoint A22");
    part (3), `live_stun`, done (blocker 2). Part (2), step B12's checks, and part (4), the two
-   machines of one LAN, are run next.
+   machines of one LAN, are run next. **2026-11-30, for `v0.1.0-slice.2` only (decision M1-95):**
+   the owner waives part (4) and the window's check on a real desktop that part (2) runs (the row
+   "Step B11: the window's Phase B page, notice and consent line on a real desktop"); the release
+   notes say both were NOT PERFORMED. The rest of part (2) runs on the dev VM with the binary of
+   the release's own Linux zip before the tag, its output in the rows of step B12 and the review
+   of step B11. The `m2a` and `m2` tags still wait for part (4) and the desktop check.
 
-No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three. If the owner
+No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three (for
+`v0.1.0-slice.2`, with the waiver of decision M1-95; the `m2` tag has none). If the owner
 rejects "no published terms", or an entry is silent in the run (asked, nothing global back), the
 entry is replaced with one of another operator as §5.4 says: `DEFAULT_STUN` and `config.rs`'s
 default-list test, the migration (saved configs hold today's four entries), `STUN_LINE`'s
