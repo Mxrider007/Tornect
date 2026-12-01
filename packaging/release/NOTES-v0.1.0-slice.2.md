@@ -59,6 +59,7 @@ a row and a recipe in `docs/VERIFICATION.md`.
 | Feature | What it does | How it was checked |
 |---|---|---|
 | The redesigned window (M-UI-1 to M-UI-5) | Home with the ID, saved computers, Knock and Check if reachable; Settings (General, Connection, Security, Sharing, Display and quality, Privacy, About); past sessions; the picture window's toolbar; the list of recent connections off by default | VERIFIED (unit, egui harness) and drawn under Xvfb; NEEDS-DEVICE(linux console), NEEDS-DEVICE(windows) |
+| The window's keyboard and display scales (the first part of M-UI-6, the polish; decisions M1-91, M1-92 and M1-94) | an open request keeps the keyboard (Tab, Shift+Tab and the arrows reach only the banner's Stop and the request's own controls, never an accept) and its answers stay inside the window at display scales from 100 % to 200 %; Ctrl+1 to Ctrl+4 open Home, the address book, Sessions and Settings, and Ctrl+L the Connect field; Escape cancels a page's dialog; the keyboard zoom (Ctrl+=, Ctrl+- and Ctrl+0) changes the size of nothing and Ctrl+Q closes no window; while this computer's ID is being published, Home says it cannot be reached yet. The rest of M-UI-6 (Reduce motion, a smaller window minimum, larger switches) is not built | VERIFIED (unit, egui harness) 2026-12-01; on real desktops at 125 %, 150 % and 200 %, from the keyboard and with an input method NEEDS-DEVICE(linux), NEEDS-DEVICE(windows) |
 | Device words and session levels (M-FEAT-1, M-FEAT-2) | the names people read for a device; what each answer gives (view, control, administrator) | VERIFIED (unit); NEEDS-DEVICE(linux console, windows) |
 | Invitations and `tornect://` links (decision M1-73) | Copy invitation, Show QR code, `tornect id --invitation`; an ID, link or whole invitation in the Connect field, `connect` and `ping`; links never act; `tornect install` registers the link handler | VERIFIED (unit, CLI run) 2026-10-24; links in Firefox, Chrome and Edge and the GNOME/KDE handler NEEDS-DEVICE |
 | Quality presets (M1-74) | three presets per route (Tor and direct), host-side scaling above 3840×2160 instead of a crop, `connect --quality` | VERIFIED (unit) 2026-10-24 and the loopback demo in one process; the sizes and rates are provisional until measured over real Tor (QUAL-1 … QUAL-6, NEEDS-DEVICE) |
@@ -282,6 +283,12 @@ By the identifiers of the security reviews that found them:
 - **LOW-1 (invitations):** another program's machine-wide registration of `tornect:` links on Windows
   (`HKLM\Software\Classes\tornect`) is not looked at, and the per-user one `tornect install` writes takes priority
   for this user (the owner's decision, open).
+- **SR1-2 (the review of the window's keyboard, M-UI-6):** after a `tornect://` link fills the Connect field, the
+  field stays in Home's Tab order, and once its row has been on screen for a second an Enter typed into it dials
+  the filled ID, as the link rules allow (decision M1-73: "or Enter in the focused field"). So keys typed for
+  another program into a window a link brought up (four Tabs, then Enter) can dial it, which sends this computer's
+  device key and name to the computer the link names (with one not paired yet, comparing the code still needs a
+  click here). Whether to narrow this is the owner's ruling, open.
 
 **The build process** (nothing here changes the shipped bytes today)
 - **E3-2:** inputs from outside the repository (a user cargo configuration, `CARGO_TARGET_*`, `RUSTC_WRAPPER`,
@@ -373,11 +380,30 @@ Critical or High issue; every Medium was fixed.
   fixed in `c7455ca9` (the policy check reads the file's prolog as fixed text), `c2b10532` (a glibc version a few
   words after "glibc" in a README stops `dist`), `2c1e1e27` (the READMEs' last claims that nothing asks the router
   or a server) and `33266a87` (a Windows device recipe's expected message, with a test).
+- **The advisory fix of 2026-10-31** (`ef4ea16a`: six advisories fixed by `Cargo.lock` updates, RUSTSEC-2026-0387
+  ignored with a reason that `[bans]` entries enforce): a security review of the fix, no critical, high or medium
+  finding; its lows fixed or recorded (`docs/VERIFICATION.md`, *The pre-release's advisory check (2026-10-31)*).
+- **The window's keyboard and display scales** (the first part of M-UI-6, the polish; 2026-12-01): round 1, a
+  security and correctness review of `d10b35fc..731688a5` (SR1-1 to SR1-3, F1 to F5), whose fixes are `214cddf8` to
+  `e7cdbf6c`: egui's keyboard zoom and its Ctrl+Q off in every window, Enter dials only from the focused Connect
+  field, the window's page keys keep a link's one-second wait on Home's rows (decision M1-94), an administrator
+  command's card closes once it is no longer drawn, an Escape in the chat field leaves the page's dialog alone, and
+  the no-prompt administrator's two sheets added to the tests of every request. Round 2, the confirmation round,
+  read those fixes: two low findings, both in the documentation (SR2-1: round 1's SR1-3 does not hold, since no
+  other device's request is shown while a session is live; SR2-2: these notes), answered in round 2's own commits
+  (`docs/VERIFICATION.md`, *Review round 2 of the port*). Open: SR1-2's main path (*Known limitations*), and the
+  owner's confirmation of decisions M1-92 (the services strip and the chat card wait under this computer's own code
+  question) and M1-94 (a page picked in the sidebar with the keyboard still ends a link's wait).
 
-**Not reviewed:** the code commits no security review has read: the fixes of the last review's four findings
-(`c7455ca9`, the policy file's prolog; `c2b10532`, dist's glibc check; `2c1e1e27`, the READMEs and their drift test;
-`33266a87`, a test of the Windows uninstall), and any code among the commits that the owner's release run adds up to
-`@@COMMIT@@`. Every other code commit after `fdd5b551`, the last one the final pass's security review read, was read
-by one of the reviews above. The commits after it that change only documentation or comments need no security
-review and had none: `0479618c`, `a7736691`, `126302ae`, `f9d7fd91`, `7f694a5e` (two doc comments), `a90ab067` and
-the closing gate's commit that wrote this list.
+**Not reviewed:** the code commits no security review has read: the fixes of the four findings of the review of
+`a90ab067..d71a1da5` (`c7455ca9`, the policy file's prolog; `c2b10532`, dist's glibc check; `2c1e1e27`, the READMEs
+and their drift test; `33266a87`, a test of the Windows uninstall), `182f7034` (a test, from the window's review
+round 2, that no request reaches the window while a session is live), and any code among the commits that the
+owner's release run adds up to `@@COMMIT@@`. Every other code commit after `fdd5b551`, the last one the final pass's
+security review read, was read by one of the reviews above: `ef4ea16a` by the advisory fix's review, `07dfcfc8` to
+`a1827093` by the window's round 1, and `214cddf8` to `e7cdbf6c` by its round 2. The commits after `fdd5b551` that
+change only documentation or comments need no security review: `0479618c`, `a7736691`, `126302ae`, `f9d7fd91`,
+`7f694a5e` (two doc comments), `a90ab067`, `132e5eda` (the closing gate's, which first wrote this list), `c58b9c49`
+(the commits cited by their hashes after the author rewrite, two test comments among them), `3bad7b18`, `d10b35fc`,
+`479cf26f`, `731688a5`, `9af14735`, `6c926dd9`, `1906f4fc`, `a21a8d86`, and round 2's documentation commits, this
+list's among them.
