@@ -106,6 +106,8 @@ fn count_text(n: u64) -> String {
 
 /// The Sharing section.
 pub(super) fn section(ui: &mut Ui, model: &Model, shared: bool, actions: &mut Vec<Action>) {
+    // Tab order: Chat, Clipboard, Receive files, Let them see and copy
+    // files, then Share my clipboard; none while this screen is shared.
     let t = theme::tokens(ui.ctx());
     let stored = model.settings.services;
     widgets::section_header(ui, HOST_HEADER);

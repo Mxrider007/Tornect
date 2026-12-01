@@ -7259,6 +7259,22 @@ mod tests {
                 security,
             ),
             (
+                "Sharing",
+                Page::Settings,
+                Some(settings::Section::Sharing),
+                None,
+                with(
+                    &sections,
+                    &[
+                        "Chat",
+                        "Clipboard",
+                        "Receive files",
+                        "Let them see and copy files",
+                        "Share my clipboard",
+                    ],
+                ),
+            ),
+            (
                 "Display and quality",
                 Page::Settings,
                 Some(settings::Section::Display),
@@ -7623,6 +7639,7 @@ mod tests {
         window.form.book.tab = form.book.tab;
         window.form.book.selected = form.book.selected;
         window.form.settings.section = form.settings.section;
+        window.form.connect_to.clone_from(&form.connect_to);
         window.pass(Vec::new());
         window.pass(Vec::new());
         window
@@ -7690,7 +7707,7 @@ mod tests {
                     texts.into_iter().map(str::to_owned).collect(),
                 )
             });
-        for (what, model, page, form, texts) in empty.chain(error_states()) {
+        for (what, model, page, form, texts) in empty.chain(error_states()).chain(later_states()) {
             for text in &texts {
                 // The install command names the program in its own folder
                 // (`./tornect`, `.\tornect`), no path of this computer.
@@ -7951,5 +7968,221 @@ mod tests {
                 with_services_banner(model.clone(), 12),
             ),
         ]
+    }
+
+    /// The empty and error states of the features built after the polish
+    /// rulings, each with the page it is on and the texts it draws: Settings,
+    /// Sharing without a Downloads folder and without the desktop's
+    /// clipboard, and after a save that failed; the address book's Devices
+    /// tab where devices cannot be removed from the window; the connect
+    /// field holding this computer's own ID or too few characters;
+    /// publishing failed; the connect stepper's other stops; Tor and
+    /// publishing waiting for their next try; and direct connections held
+    /// off while Tor uses a bridge.
+    fn later_states() -> Vec<State<String>> {
+        use super::super::model::{ClientStage, Dial, Failure};
+        let mut states = Vec::new();
+        let mut sharing = at_rest();
+        sharing.no_downloads = true;
+        sharing.setup = Some(Setup {
+            token_file: std::path::PathBuf::from("grant"),
+            granted: true,
+            busy: false,
+            note: None,
+        });
+        sharing.portal_clipboard = false;
+        let mut form = Form::default();
+        form.settings.section = settings::Section::Sharing;
+        states.push((
+            "Sharing without Downloads or the desktop's clipboard",
+            sharing,
+            Page::Settings,
+            form,
+            vec![
+                settings::sharing::NO_DOWNLOADS.to_owned(),
+                settings::sharing::NOT_SHARED_YET.to_owned(),
+            ],
+        ));
+        let mut form = Form::default();
+        form.book.tab = Tab::Devices;
+        states.push((
+            "Devices that cannot be removed here",
+            with_book(false),
+            Page::AddressBook,
+            form,
+            vec![address_book::NO_REMOVE.to_owned()],
+        ));
+        let mine = TornectId::from_public_key(
+            &ed25519_dalek::SigningKey::from_bytes(&[6; 32]).verifying_key(),
+        );
+        let mut own = at_rest();
+        own.id = Some(mine.display_groups());
+        let mut form = Form::default();
+        form.connect_to = mine.display_groups();
+        states.push((
+            "the connect field holding this computer's own ID",
+            own,
+            Page::Home,
+            form,
+            vec![id_field::OWN_ID.to_owned()],
+        ));
+        let mut broken = at_rest();
+        broken.hosting = Hosting::Published {
+            reachable: false,
+            phase: tornect_signal::OnionPhase::Broken,
+            state: "Broken".to_owned(),
+            problem: Some("no circuit yet".to_owned()),
+        };
+        states.push((
+            "publishing failed",
+            broken,
+            Page::Home,
+            Form::default(),
+            vec![home::PUBLISH_BROKEN_LINE.to_owned()],
+        ));
+        for failure in [
+            Failure::WrongPassword,
+            Failure::NotLetIn,
+            Failure::SetupChanged,
+            Failure::CodeUnanswered,
+            Failure::Cancelled,
+            Failure::Other,
+        ] {
+            let mut stopped = at_rest();
+            stopped.client = ClientStage::Ended("the stage's own words".to_owned());
+            stopped.dial = Dial {
+                id: Some(TornectId::from_bytes([0; 32])),
+                since: Some(Instant::now()),
+                paired_now: true,
+                failed: Some((failure, 1)),
+                unattended: false,
+                went_live: false,
+            };
+            states.push((
+                "the connect stepper stopped",
+                stopped,
+                Page::Home,
+                Form::default(),
+                vec![failure.title().to_owned(), failure.advice().to_owned()],
+            ));
+        }
+        // Tor and publishing waiting for their next try (B02): the window's
+        // words and when it tries again by itself.
+        let mut tor = at_rest();
+        tor.tor = TorState::Failed(super::super::backend::TOR_DOWN.to_owned());
+        tor.tor_retry = Some(Instant::now() + Duration::from_secs(3600));
+        states.push((
+            "Tor failing, its next try waiting",
+            tor,
+            Page::Home,
+            Form::default(),
+            vec![format!(
+                "Tor: not reachable. {} Trying again in 60 min.",
+                super::super::backend::TOR_DOWN
+            )],
+        ));
+        let mut again = at_rest();
+        again.hosting = Hosting::Off(super::super::backend::PUBLISH_FAILED.to_owned());
+        again.tor_retry = Some(Instant::now() + Duration::from_secs(3600));
+        states.push((
+            "publishing failed, its next try waiting",
+            again,
+            Page::Home,
+            Form::default(),
+            vec![format!(
+                "Incoming requests: off ({}); trying again in 60 min",
+                super::super::backend::PUBLISH_FAILED
+            )],
+        ));
+        // Direct connections held off while Tor goes through a bridge.
+        let mut bridged = at_rest();
+        bridged.settings.bridged_off = true;
+        let mut form = Form::default();
+        form.settings.section = settings::Section::Connection;
+        states.push((
+            "direct connections off while Tor uses a bridge",
+            bridged,
+            Page::Settings,
+            form,
+            vec![settings::connection::BRIDGE_NOTE.to_owned()],
+        ));
+        // A save the window could not make, on the Sharing section.
+        let not_saved = "Not saved: the settings file could not be read or written.";
+        let mut unsaved = at_rest();
+        unsaved.settings.problem = Some(not_saved);
+        let mut form = Form::default();
+        form.settings.section = settings::Section::Sharing;
+        states.push((
+            "Sharing when a save failed",
+            unsaved,
+            Page::Settings,
+            form,
+            vec![not_saved.to_owned()],
+        ));
+        // The connect field's own words for what it holds (design `invite`
+        // §2.3): never an echo of the text.
+        let mut form = Form::default();
+        form.connect_to = "abc".to_owned();
+        states.push((
+            "the connect field holding too few characters",
+            at_rest(),
+            Page::Home,
+            form,
+            vec!["3 of 56 characters.".to_owned()],
+        ));
+        states
+    }
+
+    /// The later features' empty and error states: each draws its texts as
+    /// built, in both themes, at both sizes (none names a host, a path or an
+    /// ID: `no_empty_or_error_state_names_a_host_a_path_or_an_id`).
+    #[test]
+    fn every_later_state_draws_its_text() {
+        for (what, model, page, form, texts) in later_states() {
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let window = window_with(model.clone(), page, &form, theme, size);
+                    for text in &texts {
+                        assert!(has_text(&window, text), "{what} {theme:?} {size:?}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The notes of a link that filled nothing (design `invite` §2.2): each
+    /// draws in both themes at both sizes, and names no computer, no path
+    /// and no ID (`tornect://` is the links' own scheme).
+    #[test]
+    fn a_links_refusals_draw_and_name_nothing() {
+        let mine = TornectId::from_public_key(
+            &ed25519_dalek::SigningKey::from_bytes(&[6; 32]).verifying_key(),
+        );
+        let groups = mine.display_groups();
+        let first_group = groups
+            .split_whitespace()
+            .next()
+            .expect("a group")
+            .to_owned();
+        for (link, note) in [
+            (ShownLink::Refused, home::LINK_REFUSED),
+            (ShownLink::Fill(mine), home::LINK_OWN),
+        ] {
+            let bare = note.replace("tornect://", "");
+            assert!(!bare.contains('/') && !bare.contains('\\'), "{note}");
+            assert!(!note.contains(&first_group), "{note}");
+            for theme in THEMES {
+                for size in [WIDE, NARROW] {
+                    let mut model = at_rest();
+                    model.id = Some(groups.clone());
+                    let mut window = Window::new(model, Page::Home, theme, size);
+                    let own = window.model.own_id();
+                    window.form.link_arrived(link, own);
+                    window.pass(Vec::new());
+                    window.pass(Vec::new());
+                    assert!(has_text(&window, note), "{link:?} {theme:?} {size:?}");
+                }
+            }
+        }
     }
 }
