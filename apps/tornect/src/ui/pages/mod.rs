@@ -38,9 +38,7 @@ pub fn draw(
     if let Some(banner) = &model.unattended_banner {
         unattended_banner(ui, banner, actions);
     }
-    if page != Page::Home {
-        form.left_home();
-    }
+    form.drawn_page(page);
     match page {
         Page::Home => home::home(ui, model, form, now, actions),
         Page::AddressBook => address_book::page(ui, model, form, model.screen_shared(now), actions),
@@ -1663,6 +1661,76 @@ mod tests {
             assert!(!knock(&window).1, "{case}: not armed");
             assert_eq!(window.click(at), vec![Action::Connect(office)], "{case}");
         }
+    }
+
+    /// L-1 and L-4 with the window's own keys: Ctrl+1…4 are a browser's
+    /// keys too, typed for another program as easily as Ctrl+L. After a link
+    /// brought the window to Home, a page they open is not the user's pick:
+    /// with Home's rows armed, Ctrl+2 and then Ctrl+1 bring Home back with
+    /// every saved computer's actions waiting their second again, so a click
+    /// right after asks nothing, and a second later it answers. A page
+    /// picked in the sidebar ends the arming, as before.
+    #[test]
+    fn ctrl_and_a_number_keep_a_links_arming_of_homes_rows() {
+        /// The first saved computer's Knock (the top left one), and whether
+        /// every Knock on Home is disabled.
+        fn knock(window: &Window) -> (egui::Pos2, bool) {
+            let knocks: Vec<&Node> = window
+                .nodes
+                .iter()
+                .filter(|n| n.label() == Some("Knock"))
+                .collect();
+            let first = knocks
+                .iter()
+                .filter_map(|n| n.bounds())
+                .min_by(|a, b| (a.y0, a.x0).partial_cmp(&(b.y0, b.x0)).unwrap())
+                .expect("a Knock on Home");
+            let at = egui::pos2(
+                ((first.x0 + first.x1) / 2.0) as f32,
+                ((first.y0 + first.y1) / 2.0) as f32,
+            );
+            (at, knocks.iter().all(|n| n.is_disabled()))
+        }
+        let model = with_book(false);
+        let office = office(&model);
+        // Tall enough for the saved computers' cards to be in view.
+        let mut window = Window::new(model, Page::AddressBook, egui::Theme::Dark, TALL);
+        let own = window.model.own_id();
+        window.form.link_arrived(ShownLink::Refused, own);
+        assert!(window.pass(Vec::new()).is_empty());
+        window.later += Duration::from_secs(1);
+        assert!(window.pass(Vec::new()).is_empty());
+        let (at, disabled) = knock(&window);
+        assert!(!disabled, "armed after its second");
+        for (key, page) in [
+            (egui::Key::Num2, Page::AddressBook),
+            (egui::Key::Num1, Page::Home),
+        ] {
+            assert!(window.key_with(key, CTRL).is_empty(), "Ctrl+{key:?}");
+            assert_eq!(window.form.page, page, "Ctrl+{key:?}");
+        }
+        assert!(window.pass(Vec::new()).is_empty());
+        let (back, disabled) = knock(&window);
+        assert_eq!(back, at);
+        assert!(disabled, "Home's rows wait their second again");
+        assert!(window.click(at).is_empty(), "a click right after");
+        window.later += Duration::from_secs(1);
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(!knock(&window).1, "armed again");
+        assert_eq!(window.click(at), vec![Action::Connect(office)]);
+        // A page picked in the sidebar is the user's: back on Home, the rows
+        // answer at once.
+        let sessions = window.center("Sessions");
+        assert!(window.click(sessions).is_empty());
+        assert!(window.pass(Vec::new()).is_empty());
+        assert_eq!(window.form.page, Page::Sessions);
+        let home = window.center("Home");
+        assert!(window.click(home).is_empty());
+        assert!(window.pass(Vec::new()).is_empty());
+        window.form.window_came_back();
+        assert!(window.pass(Vec::new()).is_empty());
+        assert!(!knock(&window).1, "the arming ended with the user's pick");
+        assert_eq!(window.click(at), vec![Action::Connect(office)]);
     }
 
     /// Design `invite` §2.1: Copy invitation asks for the invitation of

@@ -345,6 +345,10 @@ pub struct Form {
     /// later link, so that a click aimed at what was there before the link
     /// never lands on one (L-1, L-4).
     link_rows: Option<HashMap<LinkRow, Card>>,
+    /// The page Ctrl+1…4 or Ctrl+L last opened while `link_rows` was kept,
+    /// until Home is drawn again: those keys are a browser's too (L-4), so a
+    /// page they open is not the user's pick, and `link_rows` stays.
+    link_keyed: Option<Page>,
     /// The connect field gives up the keyboard focus at its next pass: a
     /// link filled it.
     pub(super) unfocus_connect: bool,
@@ -427,6 +431,20 @@ impl Form {
         if !self.settings.wizard_open() {
             self.page = Page::Home;
             self.link_rows = Some(HashMap::new());
+            self.link_keyed = None;
+        }
+    }
+
+    /// The window's own keys opened `page` (Ctrl+1…4, or Home for Ctrl+L).
+    /// Those are a browser's keys too, typed for another program as easily
+    /// as Ctrl+L (L-4): after a link brought the window to Home, a page they
+    /// open is not the user's pick, so Home's rows stay armed by the link
+    /// ([`Form::drawn_page`]), each again from its next sight.
+    pub(super) fn key_to_page(&mut self, page: Page) {
+        self.page = page;
+        if let Some(rows) = &mut self.link_rows {
+            rows.clear();
+            self.link_keyed = Some(page);
         }
     }
 
@@ -455,10 +473,17 @@ impl Form {
         }
     }
 
-    /// The user is on another page than Home: what a link's page change
-    /// armed is over (a later return to Home is the user's own).
-    pub(super) fn left_home(&mut self) {
-        self.link_rows = None;
+    /// The window draws `page`. On another page than Home, what a link's
+    /// page change armed is over (a later return to Home is the user's own),
+    /// unless the window's own keys opened that page
+    /// ([`Form::key_to_page`]).
+    pub(super) fn drawn_page(&mut self, page: Page) {
+        if page == Page::Home {
+            self.link_keyed = None;
+        } else if self.link_keyed != Some(page) {
+            self.link_rows = None;
+            self.link_keyed = None;
+        }
     }
 
     /// Whether the connect field holds what a link filled in: its Connect
@@ -861,9 +886,10 @@ fn direct_notice(ui: &mut egui::Ui, model: &Model, actions: &mut Vec<Action>) {
 /// The main window's own keys (the redesign §4): Ctrl+1…4 open Home, the
 /// address book, Sessions and Settings, and Ctrl+L Home with the keyboard in
 /// its connect field, as a click in the sidebar opens a page (nothing goes
-/// to the backend); Escape, while no menu is open, is the Cancel of the
-/// page's open dialog. Returns whether Escape and Ctrl+L were pressed, for
-/// the page to act on.
+/// to the backend), except that a page they open after a link keeps Home's
+/// rows armed ([`Form::key_to_page`]); Escape, while no menu is open, is the
+/// Cancel of the page's open dialog. Returns whether Escape and Ctrl+L were
+/// pressed, for the page to act on.
 fn window_keys(ui: &mut egui::Ui, form: &mut Form) -> (bool, bool) {
     for (key, page) in [
         (egui::Key::Num1, Page::Home),
@@ -872,12 +898,12 @@ fn window_keys(ui: &mut egui::Ui, form: &mut Form) -> (bool, bool) {
         (egui::Key::Num4, Page::Settings),
     ] {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
-            form.page = page;
+            form.key_to_page(page);
         }
     }
     let connect = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L));
     if connect {
-        form.page = Page::Home;
+        form.key_to_page(Page::Home);
     }
     let escape =
         ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
