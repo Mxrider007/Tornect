@@ -1058,31 +1058,28 @@ fn levels_for(
 /// This computer's row of the §B.2.1 table, as the platform's probe reads it
 /// (on Windows the token, the UAC values and where the executable lies). The
 /// hosts of this crate's tests give a standard account's row whatever account
-/// runs them (`test_support::standard_account` says why).
+/// runs them (`test_support::standard_account` says why), except in
+/// `test_support::reading_this_account`: the probe's line is built and run in
+/// the tests too, and a test checks it.
 fn levels_probe() -> tornect_core::levels::Availability {
-    #[cfg(not(test))]
-    {
-        tornect_platform::levels::probe()
-    }
     #[cfg(test)]
-    {
-        crate::test_support::standard_account_levels()
+    if !crate::test_support::reads_this_account() {
+        return crate::test_support::standard_account_levels();
     }
+    tornect_platform::levels::probe()
 }
 
 /// Where a host's unattended gate and the guard of a host or a command read
 /// this account's facts, afresh at each answer (decision M1-67): the
 /// platform's live reading. The hosts and the commands of this crate's tests
-/// read a standard account's (`test_support::standard_account`).
+/// read a standard account's (`test_support::standard_account`), except in
+/// `test_support::reading_this_account`, as in [`levels_probe`].
 pub(crate) fn account_facts_source() -> Arc<dyn tornect_core::levels::FactsSource> {
-    #[cfg(not(test))]
-    {
-        Arc::new(tornect_platform::levels::LiveFacts)
-    }
     #[cfg(test)]
-    {
-        Arc::new(crate::test_support::standard_account_facts())
+    if !crate::test_support::reads_this_account() {
+        return Arc::new(crate::test_support::standard_account_facts());
     }
+    Arc::new(tornect_platform::levels::LiveFacts)
 }
 
 /// Whether `uid` is root's.
@@ -4902,6 +4899,33 @@ mod tests {
         assert_eq!(root_from(Ok(1000)), Root::No);
         let linux = tornect_core::levels::Availability::of(None);
         assert_eq!(levels_for(Root::No, || linux).unwrap(), linux);
+    }
+
+    /// Outside this crate's tests a host reads the platform's probe and live
+    /// facts: the line every other build runs gives exactly what the platform
+    /// reads (on Windows the real token and registry, the review of CI's
+    /// fixes, CIFIX-L2); every other test reads the standard account, this
+    /// thread too once the closure ends.
+    #[test]
+    fn outside_the_tests_a_host_reads_the_platforms_probe_and_facts() {
+        use tornect_core::levels::HelperPresence;
+
+        let (levels, facts) =
+            crate::test_support::reading_this_account(|| (levels_probe(), account_facts_source()));
+        assert_eq!(levels, tornect_platform::levels::probe());
+        assert_eq!(facts.account(), tornect_platform::levels::account_facts());
+        assert_eq!(
+            facts.helper_task(),
+            tornect_platform::helper_task::presence_now()
+        );
+        assert!(!crate::test_support::reads_this_account());
+        assert_eq!(
+            levels_probe(),
+            crate::test_support::standard_account_levels()
+        );
+        let standard = account_facts_source();
+        assert_eq!(standard.account(), crate::test_support::standard_account());
+        assert_eq!(standard.helper_task(), HelperPresence::Absent);
     }
 
     /// A Control session whose revocation fails, or whose watch stops, is

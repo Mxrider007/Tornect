@@ -43,6 +43,36 @@ pub(crate) fn standard_account_facts() -> FixedFacts {
     FixedFacts::new(standard_account(), HelperPresence::Absent)
 }
 
+thread_local! {
+    /// Set only inside [`reading_this_account`], on its thread.
+    static THIS_ACCOUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the hosts and the commands of this thread read this computer's
+/// account, the platform's probe and live facts that every other build
+/// reads, rather than [`standard_account`]: only inside
+/// [`reading_this_account`].
+pub(crate) fn reads_this_account() -> bool {
+    THIS_ACCOUNT.with(std::cell::Cell::get)
+}
+
+/// `f`, with this thread's hosts and commands reading this computer's
+/// account as every build but the tests does (`host::levels_probe` and
+/// `host::account_facts_source`): for the test of what they read there.
+/// Other threads, and this one afterwards (also after a panic in `f`), read
+/// [`standard_account`].
+pub(crate) fn reading_this_account<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            THIS_ACCOUNT.with(|this| this.set(false));
+        }
+    }
+    THIS_ACCOUNT.with(|this| this.set(true));
+    let _reset = Reset;
+    f()
+}
+
 /// A new temporary folder in the build's own target folder (`<target>/tmp`,
 /// where cargo also puts integration tests' `CARGO_TARGET_TMPDIR`), for a
 /// test that runs the location rule of the start at login and the install
