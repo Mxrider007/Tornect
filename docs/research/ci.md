@@ -650,7 +650,9 @@ job. `gh` (release smoke) is on every hosted image. Not used, with the reason: `
   already covers it on Linux, Windows and macOS. A job is worth adding when a feature gets code.
 - macOS runs `cargo test --workspace`: the widest set; the cross-check history shows the platform
   crates compile for `aarch64-apple-darwin`, but no native build has ever run. Windows and macOS jobs have no
-  `continue-on-error`.
+  `continue-on-error`. Since CI's first run (2026-12-01) both run it with `--no-fail-fast`, so a failing
+  test binary no longer hides the ones after it, and their M0 step runs after a failed test step too
+  (`if: success() || failure()`).
 - Windows smoke test: `tornect.exe` is a window-subsystem program, so `Start-Process -Wait` with redirected
   output runs it (`attach_parent_console` in `crates/tornect-platform/src/win.rs` keeps a redirected
   handle); the `--home` is under `%USERPROFILE%` (E2-2). Lines checked come from `apps/tornect/src/main.rs`

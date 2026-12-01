@@ -143,11 +143,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cargo.lock is current
         run: cargo fetch --locked
-      - name: cargo test --workspace
-        run: cargo test --workspace
+      # --no-fail-fast: a failing test binary must not hide the ones after it.
+      - name: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --no-fail-fast
       # tornect.exe refuses a --home outside the profile folder (apps/tornect/src/main.rs,
       # windows_home_allowed), so the home goes under %USERPROFILE%.
       - name: M0 acceptance, the Tornect ID is created and persisted
+        if: success() || failure()
         shell: pwsh
         run: |
           $h = Join-Path $env:USERPROFILE 'tornect-ci-home'
@@ -178,9 +180,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cargo.lock is current
         run: cargo fetch --locked
-      - name: cargo test --workspace
-        run: cargo test --workspace
+      # --no-fail-fast: a failing test binary must not hide the ones after it.
+      - name: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --no-fail-fast
       - name: M0 acceptance, the Tornect ID is created and persisted
+        if: success() || failure()
         run: |
           set -euo pipefail
           h="$RUNNER_TEMP/tornect-home"
