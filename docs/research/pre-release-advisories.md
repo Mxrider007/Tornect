@@ -96,9 +96,15 @@ Advisory text: `crates/libsqlite3-sys/RUSTSEC-2026-0459.md` (CVE-2026-119375): S
 uninitialized page-cache memory when a database file is opened with a sibling `-wal` file whose page size differs; "the
 attack vector is local and needs the victim to open the files"; fixed in libsqlite3-sys 0.39.0 (rusqlite 0.41).
 
-Why it cannot move: crates.io dependency requirements read 2026-11-30: tor-dirmgr 0.46.0 needs `rusqlite >=0.36.0,
-<0.40.0`; 0.47.0 and 0.48.0 need `<0.41.0`; rusqlite 0.41.0 is the first with libsqlite3-sys 0.39. So no Arti release
-reaches the fix; `tor-dirmgr` is rusqlite's only dependent (`cargo tree --offline -i rusqlite`).
+Why it is not taken (corrected 2026-12-01, review SR1-L2): crates.io dependency requirements: tor-dirmgr 0.46.0 needs
+`rusqlite >=0.36.0, <0.40.0`; 0.47.0 and 0.48.0 need `<0.41.0`; rusqlite 0.41.0 is the first with libsqlite3-sys 0.39.
+**tor-dirmgr 0.49.0 (published 2026-12-01 13:01 UTC) needs `>=0.36.0, <0.43.0`**, so since today Arti 0.49 (arti-client
+0.49.0, rust-version 1.92) allows the fixed rusqlite; the earlier statement that no Arti release does is out of date.
+Tornect stays on Arti 0.45 for slice.2: a four-minor update touches every `tor-*` crate and the onion service code, and is
+a task of its own. It would also take Arti off curve25519-dalek 4.1.3 (tor-llcrypto 0.48.0 needs curve25519-dalek `^5.0`,
+ed25519-dalek `^3.0`, x25519-dalek `^3.0.0`), leaving opaque-ke and voprf. `tor-dirmgr` is rusqlite's only dependent
+(`cargo tree --offline -i rusqlite`). The bundled SQLite is 3.51.3 (`libsqlite3-sys-0.37.0/sqlite3/sqlite3.h` line 149),
+still below 3.54.0.
 
 Reach in Tornect: tor-dirmgr opens `<cache>/dir.sqlite3` (`tor-dirmgr-0.45.0/src/storage/sqlite.rs` 194 to 238),
 Arti's cache of public network documents. Tornect passes the cache to Arti itself
@@ -109,13 +115,28 @@ cache)` with `Paths::arti_cache_dir()`, `crates/tornect-core/src/paths.rs`):
 |---|---|---|
 | Linux | `$XDG_CACHE_HOME/tornect/arti` (`~/.cache/tornect/arti`), or `$TORNECT_HOME/cache/arti` | created `0700` by `create_private_dir` (a unit test asserts it); Arti's fs-mistrust checks the blob directory with `check_content()` and the `dir.lock` and `dir.sqlite3` files before opening, and refuses anything another user can write (`sqlite.rs` 198 to 212) |
 | macOS | `~/Library/Caches/Tornect/arti` | the same `0700` and fs-mistrust; not run here |
-| Windows | `%LOCALAPPDATA%\Tornect\cache\arti` | the user profile's inherited ACL; fs-mistrust's permission checks are written for Unix (`fs-mistrust-0.15.1/src/lib.rs` gates its ownership and mode logic on `target_family = "unix"`), so on Windows nothing beyond the ACL is checked (not verified on a device) |
+| Windows | `%LOCALAPPDATA%\Tornect\cache\arti` | not created `0700` (`create_private_dir` in `crates/tornect-core/src/keystore.rs` sets a mode under `cfg(unix)` only): the user profile's inherited ACL; fs-mistrust's permission checks are written for Unix (`fs-mistrust-0.15.1/src/lib.rs` gates its ownership and mode logic on `target_family = "unix"`), so on Windows nothing beyond the ACL is checked (not verified on a device) |
 
 An attacker would have to write a crafted `dir.sqlite3` and `dir.sqlite3-wal` pair into the user's private cache
 directory, which already means code running as that user, or administrative access. Tornect never opens a database
 file a peer wrote; the cache is filled by Arti's own parsing of directory documents, not by copying files. Residual
-effect: an uninitialized-memory read in the process that opened it, local only. The ignore holds until an Arti release
-allows rusqlite 0.41 or later; re-check it at every Arti update.
+effect: an uninitialized-memory read in the process that opened it, local only. The ignore holds until Tornect adopts Arti 0.49 or later (open task); re-check it at every Arti update.
+
+## 3a. Review round 1 (2026-12-01): the guard after the build, and the fuzz lock
+
+- SR1-L1: `xtask/src/avx512.rs` `check` now also probes `$RUSTC_WRAPPER $RUSTC -vV` (as `rustc_version` does), refuses
+  CARGO_BUILD_RUSTC, CARGO_BUILD_RUSTC_WRAPPER, RUSTC_WORKSPACE_WRAPPER and the config keys `rustc`, `rustc-wrapper`,
+  `rustc-workspace-wrapper`, reads the root `.cargo/config` and the configuration of every parent directory, and matches
+  flags with `_` read as `-`. `check_build_scripts` runs at the end of dist's `build`: it reads each
+  `<target-dir>/<triple>/release/build/curve25519-dalek-*/output` and refuses `rustc-cfg=nightly` or an avx512 backend
+  cfg, so a nightly compiler chosen in any way is caught structurally. Not done: disassembling the executables for
+  `vpmadd52luq`; `verify` has no post-build check; TOML escapes; a wrapper that falsifies the version.
+- SR1-L3: `fuzz/Cargo.lock` took curve25519-dalek 5.1.0, url 2.5.9 (form_urlencoded 1.2.3) and rustix 1.1.6
+  (`cargo update --precise`; `cargo metadata --locked` passes). Its 4.1.3 copy still builds the IFMA backend under
+  `cargo +nightly fuzz`: run it with `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'` (docs/DEPENDENCIES.md). cargo-deny
+  on `fuzz/` (`--manifest-path fuzz/Cargo.toml`, deny.toml of the root) still reports older pins there (ctutils,
+  rustls-webpki, tokio, zstd, zstd-safe: RUSTSEC-2026-0385, -0382, -0386, -0391, -0398): the fuzz lock is stale beyond the
+  three advisories of this round; nothing of it ships.
 
 ## 4. RUSTSEC-2026-0542, humantime 2.4.0 (unmaintained, informational)
 

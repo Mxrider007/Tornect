@@ -909,6 +909,8 @@ fn build(root: &Path, out: &Path, platform: Platform, tools: &Tools) -> anyhow::
         ),
         cmd,
     )?;
+    // Whatever compiler and configuration the build used: no AVX-512 cfg in dalek's build script.
+    crate::avx512::check_build_scripts(&target_dir.join(platform.triple))?;
     Ok(target_dir
         .join(platform.triple)
         .join("release")

@@ -61,21 +61,33 @@ ignore = [
   # sets only for a nightly rustc, and the advisory lists no other way to enable it. Every
   # gate and release build uses the stable toolchain pinned in rust-toolchain.toml; fuzz/ is
   # the only nightly user and ships nothing. `cargo xtask verify` and `cargo xtask dist` refuse
-  # a nightly rustc, `-C target-cpu=native`, avx512 target features and a
-  # `curve25519_dalek_backend` cfg (xtask/src/main.rs, `refuse_avx512_build`). The 5.x copy
+  # (xtask/src/avx512.rs, `check`) a non-stable `$RUSTC_WRAPPER $RUSTC -vV`, `build.rustc` /
+  # `rustc-wrapper` settings and CARGO_BUILD_RUSTC*, RUSTC_BOOTSTRAP, a nightly
+  # RUSTUP_TOOLCHAIN, and `target-cpu=` / avx512 / `curve25519_dalek_backend` (`_` or `-`) in
+  # the rustflags variables and in cargo configuration files (the repository's, every parent
+  # directory's and $CARGO_HOME's). After the build, dist also reads each curve25519-dalek
+  # build script's `output` and refuses `rustc-cfg=nightly` or an avx512 backend cfg
+  # (`check_build_scripts`), whatever chose the compiler. Limits: `verify` has no post-build
+  # check (it builds with the same pre-checked environment); dist does not disassemble the
+  # executables; TOML escapes in a config file and a `RUSTC_WRAPPER` that rewrites the
+  # compiler's reported version are not detected. The 5.x copy
   # (ed25519-dalek 3, Tornect's own identity keys) is updated to the patched 5.1.0 and `[bans]`
   # refuses 5.0.x. Drop this once opaque-ke and Arti use curve25519-dalek >= 5.1.0
   # (opaque-ke 5.0.0-pre.0 and voprf 0.6.0-pre.2 already do, as pre-releases).
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3's AVX-512 backend needs a nightly rustc; the gate and release builds are stable (refused by xtask otherwise); the 5.x copy is patched (5.1.0) and 5.0.x is banned" },
-  # libsqlite3-sys 0.37.0 bundles SQLite 3.53.x (< 3.54.0, CVE-2026-119375): a crafted
+  # libsqlite3-sys 0.37.0 bundles SQLite 3.51.3 (< 3.54.0, CVE-2026-119375): a crafted
   # `dir.sqlite3` + `-wal` pair can return uninitialized page-cache bytes. Only tor-dirmgr
-  # opens SQLite (Arti's directory cache, rusqlite 0.39); no Arti release allows rusqlite
-  # 0.41 (tor-dirmgr 0.45-0.48 require rusqlite < 0.41). Tornect creates that cache
-  # (`<cache dir>/tornect/arti`, `%LOCALAPPDATA%\Tornect\cache\arti` on Windows) 0700,
-  # and Arti's fs-mistrust refuses a cache directory or `dir.sqlite3` that another user
-  # can write. The database holds only public network documents; Tornect never opens a
-  # database file a peer wrote. Drop this once an Arti release allows rusqlite >= 0.41.
-  { id = "RUSTSEC-2026-0459", reason = "bundled SQLite < 3.54.0 in tor-dirmgr's cache; needs a crafted dir.sqlite3 + -wal pair written into Tornect's own 0700 cache dir; no Arti release allows rusqlite 0.41" },
+  # opens SQLite (Arti's directory cache, rusqlite 0.39). Tornect's Arti 0.45 requires
+  # rusqlite < 0.40; Arti 0.49.0 (2026-12-01) is the first release whose tor-dirmgr allows
+  # the fixed rusqlite (>= 0.41, requirement `>=0.36.0, <0.43.0`), and that four-minor Arti
+  # update is not taken for slice.2 (task: move to Arti >= 0.49). Protection of the cache
+  # (`<cache dir>/tornect/arti`; `%LOCALAPPDATA%\Tornect\cache\arti` on Windows): Unix
+  # creates it 0700 and Arti's fs-mistrust refuses a cache directory or `dir.sqlite3` another
+  # user can write; Windows has no mode bits here (`create_private_dir` is Unix-only) and no
+  # fs-mistrust checks, so only the profile's inherited ACL applies (not verified on a
+  # device). The database holds only public network documents; Tornect never opens a
+  # database file a peer wrote. Drop this once Arti >= 0.49 is adopted.
+  { id = "RUSTSEC-2026-0459", reason = "bundled SQLite 3.51.3 (< 3.54.0) in tor-dirmgr's cache; needs a crafted dir.sqlite3 + -wal pair written into Tornect's private cache directory; Tornect's Arti 0.45 requires rusqlite < 0.40, Arti 0.49.0 (2026-12-01) is the first release that allows the fix and that update is not taken for slice.2; Unix: 0700 plus fs-mistrust, Windows: the profile's inherited ACL only, no fs-mistrust checks" },
   # humantime is unmaintained (informational, no vulnerability). arti-client and its tor-*
   # crates (through humantime-serde) require it in every release through 0.48; it parses and
   # prints durations in configuration, with no fixed version to move to.
