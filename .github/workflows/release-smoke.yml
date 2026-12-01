@@ -1,6 +1,6 @@
 # Smoke test of a published release (docs/RELEASING.md, steps 4 and 7): download the two zips and
 # SHA256SUMS, check the sums, unpack, and run the executable. Nothing here writes: the token
-# only reads the release. Sources and dates: docs/research/ci.md, section "2026-11-30".
+# only reads the release, and only the download steps see it. Sources and dates: docs/research/ci.md, section "2026-11-30".
 name: Release smoke
 
 on:
@@ -23,7 +23,6 @@ concurrency:
 env:
   # Never interpolated into a script: the steps read it as an environment variable.
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
-  GH_TOKEN: ${{ github.token }}
 
 jobs:
   linux:
@@ -34,16 +33,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Download the release and check SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag: $TAG" >&2; exit 1; }
           mkdir dl
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS
+          gh release download --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS -- "$TAG"
           ls -l dl
           cd dl
           cat SHA256SUMS
-          sha256sum -c SHA256SUMS
           test "$(ls tornect-*-linux-x86_64.zip | wc -l)" = 1
           test "$(ls tornect-*-windows-x86_64.zip | wc -l)" = 1
+          # Every zip is listed, nothing else is, and every line is well formed and matches.
+          diff <(awk '{print $2}' SHA256SUMS | sort) <(ls *.zip | sort)
+          sha256sum --strict -c SHA256SUMS
+          # The zip names carry the crate version; the tag must start with it.
+          ver=$(ls tornect-*-linux-x86_64.zip | sed -E 's/^tornect-(.*)-linux-x86_64\.zip$/\1/')
+          [[ "$TAG" == "v$ver"* ]] || { echo "tag $TAG does not match the zips' version $ver" >&2; exit 1; }
+          echo "ZIP_VERSION=$ver" >> "$GITHUB_ENV"
       - name: Unpack and run
         run: |
           set -euo pipefail
@@ -53,7 +61,7 @@ jobs:
           pwd
           test -f polkit/org.tornect.policy
           test -f pt/lyrebird
-          ./tornect --version
+          test "$(./tornect --version)" = "tornect $ZIP_VERSION"
           home="$RUNNER_TEMP/smoke-h1"
           ./tornect --home "$home" id | tee "$RUNNER_TEMP/id.txt"
           grep -q '^Tornect ID : [a-z2-7]\{56\}\.onion$' "$RUNNER_TEMP/id.txt"
@@ -78,14 +86,23 @@ jobs:
     steps:
       - name: Download the release and check SHA256SUMS
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag: $TAG" >&2; exit 1; }
           mkdir dl
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS
+          gh release download --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.zip' --pattern SHA256SUMS -- "$TAG"
           ls -l dl
           cd dl
           cat SHA256SUMS
-          sha256sum -c SHA256SUMS
+          test "$(ls tornect-*-linux-x86_64.zip | wc -l)" = 1
+          test "$(ls tornect-*-windows-x86_64.zip | wc -l)" = 1
+          diff <(awk '{print $2}' SHA256SUMS | sort) <(ls *.zip | sort)
+          sha256sum --strict -c SHA256SUMS
+          ver=$(ls tornect-*-windows-x86_64.zip | sed -E 's/^tornect-(.*)-windows-x86_64\.zip$/\1/')
+          [[ "$TAG" == "v$ver"* ]] || { echo "tag $TAG does not match the zips' version $ver" >&2; exit 1; }
+          echo "ZIP_VERSION=$ver" >> "$GITHUB_ENV"
       # Start-Process -Wait with redirected output: tornect.exe is a window-subsystem program, which
       # PowerShell does not wait for in a pipeline. The home is inside %USERPROFILE%, as
       # tornect.exe requires.
@@ -98,28 +115,34 @@ jobs:
           $dir = Split-Path $exe
           Write-Host "tornect.exe in $dir"
           if (-not (Test-Path (Join-Path $dir 'lyrebird.exe'))) { throw 'lyrebird.exe is not beside tornect.exe' }
+          # Run returns ONE string: the stdout text. Everything shown in the log goes to the host,
+          # because any other statement's output would become part of the return value.
           function Run([string[]]$cmdArgs, [string]$name) {
             $out = Join-Path $env:RUNNER_TEMP "$name.out"
             $err = Join-Path $env:RUNNER_TEMP "$name.err"
             $p = Start-Process -FilePath $exe -ArgumentList $cmdArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
-            Get-Content $out
-            Get-Content $err
+            Get-Content $out | Out-Host
+            Get-Content $err | Out-Host
             if ($p.ExitCode -ne 0) { throw "tornect.exe $cmdArgs exited with $($p.ExitCode)" }
-            return (Get-Content $out -Raw)
+            return [System.IO.File]::ReadAllText($out)
           }
-          $null = Run @('--version') 'version'
+          $version = Run @('--version') 'version'
+          if ($version -isnot [string]) { throw 'Run returned more than the output' }
+          if ($version.Trim() -cne "tornect $env:ZIP_VERSION") { throw "--version printed '$($version.Trim())', expected 'tornect $env:ZIP_VERSION'" }
           $h = Join-Path $env:USERPROFILE 'tornect-smoke-h1'
           $id = Run @('--home', $h, 'id') 'id'
-          if ($id -notmatch '(?m)^Tornect ID : [a-z2-7]{56}\.onion\r?$') { throw 'id printed no Tornect ID' }
+          if ($id -cnotmatch '(?m)^Tornect ID : [a-z2-7]{56}\.onion\r?$') { throw 'id printed no Tornect ID' }
           $doctor = Run @('--home', $h, 'doctor') 'doctor'
+          if ($doctor -isnot [string]) { throw 'Run returned more than the output' }
           $lyrebird = Join-Path $dir 'lyrebird.exe'
           if (-not $doctor.Contains("lyrebird=$lyrebird ")) { throw "doctor's tor: line does not name $lyrebird" }
           foreach ($line in @(
             'direct connections: on (local network and internet)',
             'public STUN servers: on, 4 in the list, one asked per session',
             'router port mapping: UPnP on, NAT-PMP on, PCP on')) {
-            if ($doctor -notmatch ('(?m)^' + [regex]::Escape($line) + '\r?$')) { throw "doctor lacks: $line" }
+            if ($doctor -cnotmatch ('(?m)^' + [regex]::Escape($line) + '\r?$')) { throw "doctor lacks: $line" }
           }
-          $net = ($doctor -split "`n" | Where-Object { $_ -like 'network: *' })
+          $net = ($doctor -split "`n" | Where-Object { $_ -clike 'network: *' })
           if (-not $net) { throw 'doctor has no network: line' }
-          if ($net -match '\d+\.\d+\.\d+\.\d+') { throw 'the network line names an address' }
+          # The network line names kinds of address only: no IPv4 and no IPv6 text.
+          if ($net -cmatch '\d+\.\d+\.\d+\.\d+|[0-9a-f]{1,4}:[0-9a-f:]{2,}') { throw 'the network line names an address' }

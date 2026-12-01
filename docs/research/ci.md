@@ -667,3 +667,16 @@ job. `gh` (release smoke) is on every hosted image. Not used, with the reason: `
 - `rustup toolchain install --profile minimal` reading `rust-toolchain.toml` on the hosted images
   (documented rustup 1.28+ behaviour; the images' rustup version was not read).
 - Whether `cargo xtask verify`'s tests pass on a GitHub-hosted runner.
+
+### Review round 1 changes (2026-12-01)
+
+- The Windows smoke `Run` function returns one string (display copies go to `Out-Host`); a PowerShell
+  function returns every uncaptured statement's output (about_Return). Not run: no `pwsh` on the dev VM.
+- The native Windows job sets `core.autocrlf false` before checkout, because Git for Windows defaults to
+  `true` and the BIP39 word-list test hashes the file's bytes. A repository `.gitattributes` would pin
+  this for every checkout; it is outside the CI files and not added here.
+- `GH_TOKEN` is set only on the two download steps; the tag is validated and passed after `--`; the
+  zips' names must equal the lines of `SHA256SUMS` (`sha256sum --strict`); `--version` must equal the
+  zip's version.
+- `cargo fetch --locked` first in every job; `rust-cache` saves only on `main`; the M0 checks on macOS
+  and Windows test the ID's form.

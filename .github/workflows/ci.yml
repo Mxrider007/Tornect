@@ -43,6 +43,8 @@ jobs:
           rustc --version
           cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # openh264's build script uses nasm when it finds it (docs/DEPENDENCIES.md); cc, g++ and
       # make are on the image. PipeWire is dlopen'ed at run time, so no -dev package is needed.
       - name: System packages
@@ -66,6 +68,9 @@ jobs:
           "$deny" --version
           # The gate reads the database offline: fetch it (one copy, under $CARGO_HOME/advisory-dbs).
           "$deny" fetch
+      # A Cargo.lock that does not match the manifests fails here instead of being re-resolved.
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
       - name: cargo xtask verify
         run: cargo xtask verify
       # M0 acceptance (docs/PLAN.md): a fresh home creates the identity, the second run reads it.
@@ -96,6 +101,8 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The SHA-256 is the release asset's published digest (gh api
       # repos/mstorsjo/llvm-mingw/releases/tags/20260908) and docs/DEPENDENCIES.md's pin.
       - name: llvm-mingw 20260908
@@ -107,6 +114,8 @@ jobs:
           echo "$sha  $RUNNER_TEMP/$name.tar.xz" | sha256sum -c -
           tar xJf "$RUNNER_TEMP/$name.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
       - name: clippy (-D warnings) for x86_64-pc-windows-gnullvm
         run: |
           x86_64-w64-mingw32-clang --version | head -1
@@ -119,12 +128,20 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
+      # Git for Windows on the image defaults to core.autocrlf=true, which would check text files
+      # out with CRLF; the BIP39 word-list test hashes data/bip39-english.txt byte for byte.
+      - name: Check out text files with LF
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
       - name: cargo test --workspace
         run: cargo test --workspace
       # tornect.exe refuses a --home outside the profile folder (apps/tornect/src/main.rs,
@@ -138,6 +155,7 @@ jobs:
           $second = cargo run -q -p tornect -- --home $h id --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw "tornect id failed" }
           "$($first.tornect_id) created=$($first.created) / $($second.tornect_id) created=$($second.created)"
+          if ($first.tornect_id -cnotmatch '^[a-z2-7]{56}\.onion$') { throw "tornect_id is not a v3 onion address" }
           if (-not $first.created -or $second.created -or $first.tornect_id -ne $second.tornect_id) { throw "the identity was not created once and then persisted" }
 
   # Native macOS (arm64, macos-26): the whole workspace's tests, the widest set there is; the
@@ -155,6 +173,10 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
       - name: cargo test --workspace
         run: cargo test --workspace
       - name: M0 acceptance, the Tornect ID is created and persisted
@@ -163,6 +185,6 @@ jobs:
           h="$RUNNER_TEMP/tornect-home"
           first=$(cargo run -q -p tornect -- --home "$h" id --json)
           second=$(cargo run -q -p tornect -- --home "$h" id --json)
-          echo "$first" | jq -e '.created == true'
+          echo "$first" | jq -e '.created == true and (.tornect_id | test("^[a-z2-7]{56}\\.onion$"))'
           echo "$second" | jq -e '.created == false'
           test "$(echo "$first" | jq -r .tornect_id)" = "$(echo "$second" | jq -r .tornect_id)"
