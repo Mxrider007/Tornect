@@ -43,6 +43,30 @@ pub(crate) fn standard_account_facts() -> FixedFacts {
     FixedFacts::new(standard_account(), HelperPresence::Absent)
 }
 
+/// A new temporary folder in the build's own target folder (`<target>/tmp`,
+/// where cargo also puts integration tests' `CARGO_TARGET_TMPDIR`), for a
+/// test that runs the location rule of the start at login and the install
+/// (decision M1-53) for real. That rule refuses a folder below one that other
+/// accounts can change, and `std::env::temp_dir()` is `/tmp` on CI's Linux
+/// runner and for anyone whose `TMPDIR` is unset (CI's first run,
+/// 2026-12-01). A target folder below a folder other accounts can change
+/// fails such a test, naming that folder.
+#[cfg(target_os = "linux")]
+pub(crate) fn private_tempdir() -> tempfile::TempDir {
+    let exe = std::env::current_exe().expect("the test executable's path");
+    // `<target>[/<triple>]/<profile>/deps/<test executable>`.
+    let target = exe
+        .ancestors()
+        .nth(3)
+        .expect("the test executable lies in <target>/<profile>/deps");
+    let base = target.join("tmp");
+    std::fs::create_dir_all(&base).expect("the target's tmp folder");
+    tempfile::Builder::new()
+        .prefix("tornect-test-")
+        .tempdir_in(&base)
+        .expect("a temporary folder in the target's tmp folder")
+}
+
 /// A start-at-login backend that records what it was asked and answers
 /// as scripted.
 #[derive(Default)]

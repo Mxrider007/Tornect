@@ -1636,13 +1636,16 @@ mod tests {
     /// The final audit before the release: what the install puts beside the
     /// installed copy is what that copy's own lyrebird lookup finds and
     /// accepts (beside it in `pt/`, the pin, not writable by others), read
-    /// from a release folder's `pt/lyrebird` as `install` reads it.
+    /// from a release folder's `pt/lyrebird` as `install` reads it. The
+    /// install runs the real location rule, which refuses a bin folder below
+    /// `/tmp`: the folders are in the target's private tmp folder, whatever
+    /// `TMPDIR` says.
     #[test]
     fn an_installed_copy_finds_the_lyrebird_its_install_put_beside_it() {
         use std::os::unix::fs::PermissionsExt as _;
         use tornect_signal::tor::bundled_lyrebird_in;
         const BYTES: &[u8] = b"\x7fELF the bridge helper";
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::private_tempdir();
         let release = tmp.path().join("release");
         std::fs::create_dir_all(release.join("pt")).unwrap();
         let shipped = release.join("pt").join("lyrebird");
