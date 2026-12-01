@@ -1355,10 +1355,10 @@ mod tests {
         assert_eq!(folder.entries.len(), 50);
     }
 
-    /// A non-UTF-8 name is shown approximately and its path is the real one;
-    /// a name over 255 bytes is cut and shown approximately. Linux only, as
-    /// the services tests' odd name: macOS's file systems refuse a name that
-    /// is not UTF-8 (`EILSEQ`), so the file cannot be made there.
+    /// A non-UTF-8 name is shown approximately and its path is the real one.
+    /// Linux only, as the services tests' odd name: macOS's file systems
+    /// refuse a name that is not UTF-8 (`EILSEQ`), so the file cannot be made
+    /// there.
     #[cfg(target_os = "linux")]
     #[test]
     fn odd_names_are_shown_approximately() {
@@ -1377,6 +1377,12 @@ mod tests {
             .unwrap();
         assert_eq!(odd.shown_name(), ("caf\u{fffd}.txt".to_owned(), true));
         assert_eq!(odd.path(folder.path.as_deref()), tree.docs.join(raw));
+    }
+
+    /// A name over 255 bytes is cut on a character boundary and shown
+    /// approximately. No file is made, so this runs on every system.
+    #[test]
+    fn a_long_name_is_cut_and_shown_approximately() {
         let long = Found {
             raw: OsString::from("é".repeat(200)),
             at: None,
