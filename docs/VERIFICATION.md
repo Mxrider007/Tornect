@@ -2374,7 +2374,7 @@ against the code first, and each holds; each is answered by new commits on `prep
 | CIFIX-L3 (low): keeping `odd_names_are_shown_approximately` on Linux also dropped its long-name half, which makes no file, on macOS | VERIFIED (unit) 2026-12-01 on the dev VM | `4ca982c9`: `services::browse::tests::a_long_name_is_cut_and_shown_approximately` runs on every system (Windows too, for the first time); both pass on Linux |
 | CIFIX-L4 (low): the first row said "VERIFIED on the dev VM and under Wine" and "no product bug" | VERIFIED (docs) 2026-12-01 | the rows above: the Windows fixes are CI until the next run, what Wine cannot reproduce is said ((1), (2) and (4)), and CIFIX-M2 replaces "no product bug" |
 
-Gates on the code tree of these fixes (`46491415`; the commit after it changes only this ledger), scoped and locked:
+Gates on the code tree of these fixes (`46491415`; the commits after it change only this ledger), scoped and locked:
 
 | Gate (2026-12-01, the dev VM) | Status | Output |
 |---|---|---|
