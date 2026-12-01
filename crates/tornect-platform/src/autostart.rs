@@ -746,8 +746,9 @@ impl SystemdUserUnit {
     }
 
     /// The same backend with `systemctl` at `bin`, or none, for this crate's
-    /// tests only: a system without systemd, whatever this one has.
-    #[cfg(test)]
+    /// tests only (on Unix, where they give it Unix paths): a system without
+    /// systemd, whatever this one has.
+    #[cfg(all(test, unix))]
     #[must_use]
     fn with_systemctl(mut self, bin: Option<PathBuf>) -> Self {
         self.systemctl = bin;
@@ -2268,6 +2269,11 @@ impl Autostart for TaskScheduler {
 mod tests {
     use super::*;
 
+    // The systemd unit and the XDG entry start Tornect at login on Linux only
+    // (`for_this_os`), and their tests give them Unix paths, which Windows does
+    // not take as absolute (no drive) and joins with `\`: those tests and their
+    // fakes are `cfg(unix)` (the tests' first build on Windows, 2026-12-01).
+
     fn spec(exe: &str, home: Option<&str>) -> LaunchSpec {
         LaunchSpec {
             exe: PathBuf::from(exe),
@@ -2320,6 +2326,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_unit_file_runs_the_host_after_the_graphical_session() {
         let text = systemd_unit_text(&spec("/opt/Tornect App/tornect", None)).unwrap();
@@ -2356,6 +2363,7 @@ mod tests {
 
     /// What a refusal tells the user to do by hand (F2-4's side effect):
     /// the unit's name for `systemctl` and the file to delete.
+    #[cfg(unix)]
     #[test]
     fn the_manual_removal_names_the_unit_and_its_file() {
         let unit = SystemdUserUnit::for_config_home(
@@ -3386,6 +3394,7 @@ mod tests {
 
     /// A file system for the location check: path → (owner, group, mode,
     /// symlink).
+    #[cfg(unix)]
     fn facts(
         table: &[(&str, u32, u32, u32, bool)],
     ) -> impl Fn(&Path) -> std::io::Result<PathFacts> + use<> {
@@ -3414,6 +3423,7 @@ mod tests {
     /// unit runs only an executable that nobody but this user or root can
     /// replace, on a path systemd takes as written. Before, `preflight`
     /// accepted every one of these.
+    #[cfg(unix)]
     #[test]
     fn only_an_executable_nobody_else_can_replace_starts_at_login() {
         const U: u32 = 1000;
@@ -3690,6 +3700,7 @@ mod tests {
 
     /// The unit of earlier versions, as a fake the XDG entry replaces: never
     /// the real one, whose `systemctl` calls would reach this user's manager.
+    #[cfg(unix)]
     #[derive(Default)]
     struct FakeOlder {
         present: std::sync::Mutex<bool>,
@@ -3702,12 +3713,14 @@ mod tests {
     /// How a unit of earlier versions that cannot be asked answers `status`,
     /// as the real one does: no user manager answers (`Unavailable`), or
     /// `systemctl` could not run (an error).
+    #[cfg(unix)]
     #[derive(Debug, Clone, Copy)]
     enum Unchecked {
         Unavailable,
         Error,
     }
 
+    #[cfg(unix)]
     impl Unchecked {
         const BOTH: [Self; 2] = [Self::Unavailable, Self::Error];
 
@@ -3720,6 +3733,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl FakeOlder {
         fn present() -> Self {
             Self {
@@ -3737,6 +3751,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Autostart for FakeOlder {
         fn preflight(&self, _elevated: bool) -> Result<(), AutostartError> {
             Ok(())
@@ -3794,6 +3809,7 @@ mod tests {
     /// An XDG backend over the temporary configuration directory `dir`, for
     /// `exe` (whose location the tests do not check: it lives nowhere real),
     /// replacing `older`.
+    #[cfg(unix)]
     fn xdg(dir: &Path, exe: &str, older: &Arc<FakeOlder>) -> XdgAutostart {
         XdgAutostart::for_config_home(
             dir,
@@ -3810,6 +3826,7 @@ mod tests {
     /// not the default one). `status` reads it back and the readiness row
     /// passes; turned off in the desktop's startup settings, it is said to be
     /// registered but not started. There is no elevated variant.
+    #[cfg(unix)]
     #[test]
     fn the_xdg_entry_runs_the_app_in_the_background() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3886,6 +3903,7 @@ mod tests {
     /// backslash doubled for the file's string rules. A control character (a
     /// newline included), text that is not UTF-8 and a relative executable
     /// are refused.
+    #[cfg(unix)]
     #[test]
     fn xdg_exec_items_are_quoted_or_refused() {
         let exec = |exe: &str, args: &[&str]| {
@@ -3948,6 +3966,7 @@ mod tests {
     /// `xdg-open`, which splits at spaces without reading quotes, runs it;
     /// any other item is quoted exactly as `desktop_exec` quotes it, and the
     /// same items are refused.
+    #[cfg(unix)]
     #[test]
     fn bare_exec_items_are_bare_quoted_or_refused() {
         let exec = |exe: &str, args: &[&str]| {
@@ -4036,6 +4055,7 @@ mod tests {
     /// when the entry is written, before it, so the two never start together;
     /// a removal that fails writes no entry. With no such unit, nothing is
     /// removed.
+    #[cfg(unix)]
     #[test]
     fn installing_the_entry_removes_the_old_unit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4061,6 +4081,7 @@ mod tests {
 
     /// `uninstall` removes the entry and the unit of earlier versions; with
     /// neither left, it removes nothing.
+    #[cfg(unix)]
     #[test]
     fn uninstall_removes_entry_and_old_unit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4079,6 +4100,7 @@ mod tests {
     /// `status` names a unit of earlier versions still registered: alone,
     /// where the unit is what starts at login (the headless host) and is
     /// described as the unit; and beside the entry.
+    #[cfg(unix)]
     #[test]
     fn status_names_an_old_unit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4121,6 +4143,7 @@ mod tests {
     /// that is still enabled, is never taken for absent: `install` writes no
     /// entry beside it, and `uninstall` removes the entry, then fails; both
     /// give the reason and the manual removal, and neither touches the unit.
+    #[cfg(unix)]
     #[test]
     fn install_and_uninstall_stop_at_an_old_unit_that_cannot_be_checked() {
         for how in Unchecked::BOTH {
@@ -4169,6 +4192,7 @@ mod tests {
     /// "not registered"; it is described as the unit. Beside an entry too,
     /// `older` says that the unit could not be checked, and the manual
     /// removal names it.
+    #[cfg(unix)]
     #[test]
     fn an_old_unit_that_cannot_be_checked_is_never_reported_absent() {
         for how in Unchecked::BOTH {
@@ -4233,6 +4257,7 @@ mod tests {
     /// telling the user to run a `systemctl` they do not have. A `systemctl`
     /// whose manager does not answer stays unchecked (the tests above), and
     /// the executable's location rule still holds without systemd.
+    #[cfg(unix)]
     #[test]
     fn without_systemd_the_entry_is_installed_and_removed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4368,12 +4393,15 @@ mod tests {
         .unwrap();
         assert_eq!(task_facts(&task).arguments.as_deref(), Some("--background"));
         assert!(!task.contains(">host<"), "{task}");
-        let entry = xdg_entry_text(&spec("/usr/bin/tornect", Some("/srv/t"))).unwrap();
-        let exec = entry
-            .lines()
-            .find_map(|l| l.strip_prefix("Exec="))
-            .expect("an Exec line");
-        assert!(!exec.contains("\"host\""), "{exec}");
-        assert!(exec.ends_with("\"--background\""), "{exec}");
+        #[cfg(unix)]
+        {
+            let entry = xdg_entry_text(&spec("/usr/bin/tornect", Some("/srv/t"))).unwrap();
+            let exec = entry
+                .lines()
+                .find_map(|l| l.strip_prefix("Exec="))
+                .expect("an Exec line");
+            assert!(!exec.contains("\"host\""), "{exec}");
+            assert!(exec.ends_with("\"--background\""), "{exec}");
+        }
     }
 }
