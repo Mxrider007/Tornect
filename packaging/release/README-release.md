@@ -163,10 +163,13 @@ directly (local network or internet) or is relayed through Tor.
 
 **While your screen is shared**, a banner and a small "Tornect: sharing" window
 show it, each with a Stop button. The panic key, Ctrl+Alt+End by default
-(`panic_key` under `[security]`), ends every session: on Windows through a
-keyboard hook, on Linux where the desktop offers its global-shortcuts portal
-(the desktop may ask you to confirm the key; neither yet tried on a real
-desktop). `./tornect gui --no-host` only connects to
+(`panic_key` under `[security]`), ends every session where the desktop lets
+Tornect bind it: on Windows through a keyboard hook (not yet tried on Windows),
+on Linux through the desktop's global-shortcuts portal (the desktop may ask
+you to confirm the key). On GNOME it was not bound when tried on the build
+machine: the portal answered "An app id is required", and the window said
+"Panic key: unavailable". Where it is not bound, use Stop or `tornect panic`.
+`./tornect gui --no-host` only connects to
 others, publishing no ID and answering no one. On Linux, Ctrl-C in the terminal
 that started the window, or a `kill`, closes it the same way, ending every
 session with a goodbye.
@@ -527,7 +530,9 @@ in the source lists each one). What has run live:
   pairing, an attended session and `tornect panic` from the command line over
   real Tor between two Tornect homes on that machine; the Wayland desktop's
   picture over Tor at about 3 pictures a second, and its pointer injection at
-  the console; a pairing between two windows over Tor and the first-run grant.
+  the console; a pairing request from one window to another over Tor, which
+  the host accepted (the requesting window's code check ran out unanswered, so
+  that side kept nothing), and the first-run grant.
   **Not yet:** a whole session in the window with a person at the screen, keys
   over Tor, polkit's dialog, `tornect install` and the start at sign-in at a
   real desktop, a real X11 desktop, KDE, and everything added since September:
