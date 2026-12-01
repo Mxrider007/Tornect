@@ -655,24 +655,45 @@ mod tests {
     }
 
     /// The real probe on Windows, over the real token and registry: its row
-    /// is the table's row of the facts read ([`account_facts`]), and a read
-    /// that failed gives one of the rows that never widen the offer. On
-    /// GitHub's Windows runner, which GitHub documents as running "as
-    /// administrators with User Account Control (UAC) disabled" (its image
-    /// sets `ConsentPromptBehaviorAdmin` 0, actions/runner-images'
-    /// `Configure-BaseImage.ps1`), this test executable, a copy outside
-    /// Program Files, is on an account whose control is administrator access
-    /// in effect: the host serves and offers View only alone (the release
-    /// notes' E2-8 and F-13). CI's first run (2026-12-01) showed it in the
-    /// app's tests: every session whose consent answered Allow was refused.
+    /// is the table's row of the facts read ([`account_facts`]), whose
+    /// `elevated` is the token's own answer ([`runs_elevated`]), and a read
+    /// that failed gives one of the rows that never widen the offer.
+    ///
+    /// What was read (the row, the facts, the token's elevation type and
+    /// `TokenIsElevated`) is written to the standard error whatever the
+    /// outcome, past the test harness's capture, so that a CI log shows the
+    /// account a runner gives: GitHub documents its Windows runners as
+    /// running "as administrators with User Account Control (UAC) disabled",
+    /// and their image sets `ConsentPromptBehaviorAdmin` 0, but neither
+    /// `EnableLUA` nor the token was ever read there (the review of CI's
+    /// fixes, CIFIX-L1 and CIFIX-M2). No row is expected of any machine
+    /// unless asked: `TORNECT_TEST_EXPECT_ROW` names it as [`HostRow`] prints
+    /// it (`WindowsStandalone`, `WindowsStartedElevated`, …), as the
+    /// NEEDS-DEVICE(windows) recipes set it.
     #[cfg(windows)]
     #[test]
     fn the_real_probe_reads_this_account() {
-        use tornect_core::levels::Answers;
+        use std::io::Write as _;
+
         let facts = account_facts();
         let row = probe();
+        let token = crate::win::this_token_elevation();
+        // libtest captures `print!` and `eprint!` in a passing test, never a
+        // write to the standard error's own handle.
+        let _ = writeln!(
+            std::io::stderr(),
+            "the real levels probe: row {:?}, serves {}; facts {facts:?}; token (elevation \
+             type, TokenIsElevated) {token:?}",
+            row.row,
+            row.serves(),
+        );
         match facts {
-            AccountFacts::Windows(f) => assert_eq!(row, Availability::of(Some(&f)), "{f:?}"),
+            AccountFacts::Windows(f) => {
+                assert_eq!(row, Availability::of(Some(&f)), "{f:?}");
+                if let Ok((kind, token_is_elevated)) = token {
+                    assert_eq!(f.elevated, runs_elevated(kind, token_is_elevated), "{f:?}");
+                }
+            }
             AccountFacts::Unreadable => assert!(
                 matches!(
                     row.row,
@@ -684,22 +705,11 @@ mod tests {
             ),
             AccountFacts::Linux => panic!("a Windows account read as Linux's"),
         }
-        if std::env::var_os("GITHUB_ACTIONS").is_some() {
-            let AccountFacts::Windows(f) = facts else {
-                panic!("the runner's account could not be read: {row:?}");
-            };
-            assert!(f.administrator && !f.installed, "{f:?}");
-            assert!(f.control_is_administrator(), "{f:?}");
-            assert_eq!(row.row, HostRow::WindowsStandalone, "{f:?}");
-            assert!(row.serves());
+        if let Some(want) = std::env::var_os("TORNECT_TEST_EXPECT_ROW") {
             assert_eq!(
-                row.offered(),
-                Answers {
-                    view_only: true,
-                    allow: false,
-                    admin: None,
-                },
-                "{f:?}"
+                format!("{:?}", row.row),
+                want.to_string_lossy(),
+                "{facts:?} {token:?}"
             );
         }
     }

@@ -477,6 +477,13 @@ pub(crate) fn level_account() -> Result<crate::levels::Account, crate::levels::U
     })
 }
 
+/// This process's token's elevation type and `TokenIsElevated`, which the
+/// real probe's test writes out next to the facts.
+#[cfg(test)]
+pub(crate) fn this_token_elevation() -> std::io::Result<(crate::levels::ElevationType, bool)> {
+    token_elevation(&process_token()?)
+}
+
 /// This process's user, as a string SID (`S-1-5-21-…`).
 pub(crate) fn current_user_sid() -> std::io::Result<String> {
     let token = process_token()?;
