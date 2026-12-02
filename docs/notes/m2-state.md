@@ -66,6 +66,13 @@ check is the owner's call. Until both are settled:
    notes say both were NOT PERFORMED. The rest of part (2) runs on the dev VM with the binary of
    the release's own Linux zip before the tag, its output in the rows of step B12 and the review
    of step B11. The `m2a` and `m2` tags still wait for part (4) and the desktop check.
+   **2026-12-01:** run with the binary of `v0.1.0-slice.2`'s Linux zip before its tag: step B12's parts (1) (the
+   defaults: `NOTICE`, the prompt's `note:` line, `ROUTE direct internet` through this VM's own router) and (2) (obfs4
+   bridges: no `NOTICE`, `ROUTE tor policy`, `doctor`'s `off while Tor uses a bridge`), and part (1) of the review of
+   step B11 (no STUN name before `tor: ready` on plain Tor, none at all through obfs4, for a host and a connect;
+   none from the window at its first-run question). Not performed: that review's part (2), background mode, which
+   needs polkit's policy installed as root and a person at the window; waived for this pre-release only (decision
+   M1-96). Ledger rows "Step B12: the live checks …" and "Review of step B11: …".
 
 No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three (for
 `v0.1.0-slice.2`, with the waiver of decision M1-95; the `m2` tag has none). If the owner

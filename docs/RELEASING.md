@@ -52,9 +52,10 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
 
    While any is open, `cargo xtask dist` may run for checks, but steps 5 and 6 are not taken: no
    tag, and no zip goes to users. Only the owner can waive a run of a blocker, for one release, as a
-   decision in `docs/notes/decisions.md` that the release notes repeat. `v0.1.0-slice.2` has one
-   (decision M1-95): the third blocker's two machines of one LAN and the window's check on a real
-   desktop were not run, and its notes say so.
+   decision in `docs/notes/decisions.md` that the release notes repeat. `v0.1.0-slice.2` has two:
+   decision M1-95 (the third blocker's two machines of one LAN and the window's check on a real
+   desktop) and decision M1-96 (the background-mode check of the review of step B11); none of them
+   was run, and its notes say so.
 
 ## Steps
 
