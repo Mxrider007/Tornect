@@ -5,7 +5,9 @@
 
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{
     EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
 };
@@ -13,9 +15,7 @@ use tracing_subscriber::{
 use crate::error::Result;
 
 /// The development filter: the default of a debug build when neither
-/// `TORNECT_LOG`, `RUST_LOG` nor `--log` names one ([`default_filter`]),
-/// and always the file layer's, whatever filter the stderr layer has: each
-/// layer is filtered on its own ([`init`]).
+/// `TORNECT_LOG`, `RUST_LOG` nor `--log` names one ([`default_filter`]).
 ///
 /// `zbus::proxy=error`: zbus warns five times at every Wayland portal start
 /// that it could not cache the properties of the portal's request objects,
@@ -29,6 +29,41 @@ tornect_net=debug,tornect_proto=debug,tornect_session=debug,arti=warn,tor=warn,z
 /// `--log debug` brings the development detail back for a bug report.
 /// `zbus::proxy=error` as in [`DEFAULT_FILTER`].
 pub const RELEASE_DEFAULT_FILTER: &str = "warn,zbus::proxy=error";
+
+/// The log file's filter when neither `TORNECT_LOG` nor `--log` names one
+/// (audit core-storage-6), in every build: Tornect's own lines from `INFO`
+/// up, every other crate's warnings and errors, so the file says what a
+/// session did without the third-party detail. `zbus::proxy=error` as in
+/// [`DEFAULT_FILTER`]. The file layer is filtered on its own, so this holds
+/// under a quieter stderr filter (a release build's default included).
+pub const FILE_DEFAULT_FILTER: &str = "warn,tornect=info,tornect_core=info,tornect_signal=info,\
+tornect_net=info,tornect_proto=info,tornect_session=info,tornect_capture=info,tornect_codec=info,\
+tornect_audio=info,tornect_input=info,tornect_platform=info,zbus::proxy=error";
+
+/// The log files are named `tornect.<YYYY-MM-DD>.log` (the date in UTC).
+pub const LOG_FILE_PREFIX: &str = "tornect";
+
+/// See [`LOG_FILE_PREFIX`].
+pub const LOG_FILE_SUFFIX: &str = "log";
+
+/// How many daily log files are kept: one a day, and when a new one is
+/// opened the oldest beyond this many are deleted (at the start, and at
+/// each day's rotation).
+pub const LOG_FILES_KEPT: usize = 7;
+
+/// The environment variable that, set to `1` (anything but `0`, `false`,
+/// `no`, `off`, `n` or `f`), keeps no log file, as `--no-log-file` does.
+pub const NO_LOG_FILE_ENV: &str = "TORNECT_NO_LOG_FILE";
+
+/// Set once [`init`] installed a subscriber that writes a log file.
+static FILE_LOG_ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process writes a log file: [`init`] was given a
+/// [`LogOptions::file_dir`] and the file could be opened.
+#[must_use]
+pub fn file_log_on() -> bool {
+    FILE_LOG_ON.load(Ordering::Relaxed)
+}
 
 /// The filter used when neither `TORNECT_LOG`, `RUST_LOG` nor `--log` names
 /// one: [`DEFAULT_FILTER`] in a debug build, [`RELEASE_DEFAULT_FILTER`] in a
@@ -162,7 +197,13 @@ pub struct LogOptions {
     /// Filter directive (same syntax as `RUST_LOG`); `None` = env or
     /// [`default_filter`].
     pub filter: Option<String>,
-    /// If set, also write daily-rotated `tornect.log` files into this directory.
+    /// If set, also write a daily log file, `tornect.<date>.log`, into this
+    /// directory (created private), keeping the last [`LOG_FILES_KEPT`]. Its
+    /// filter is `TORNECT_LOG` or [`LogOptions::filter`], else
+    /// [`FILE_DEFAULT_FILTER`]; its fields are always redacted and the
+    /// [`QUIET_TARGETS`] always dropped, whatever
+    /// [`LogOptions::identifiers`] says. A file that cannot be opened stops
+    /// nothing: [`init`] warns on stderr and goes on without it.
     pub file_dir: Option<PathBuf>,
     /// Emit JSON lines on stderr instead of human-readable text.
     pub json: bool,
@@ -176,21 +217,63 @@ pub struct LogOptions {
 #[derive(Debug, Default)]
 pub struct LogGuard {
     _file: Option<tracing_appender::non_blocking::WorkerGuard>,
+    /// The log file's directory and why it could not be opened.
+    file_failed: Option<(PathBuf, String)>,
+}
+
+impl LogGuard {
+    /// Whether the subscriber this guard belongs to writes a log file.
+    #[must_use]
+    pub fn writes_a_file(&self) -> bool {
+        self._file.is_some()
+    }
 }
 
 /// Install the global subscriber. Calling it twice is harmless (the second call
 /// is a no-op that still returns a guard).
 pub fn init(opts: LogOptions) -> Result<LogGuard> {
     let ansi = std::io::stderr().is_terminal();
-    let (subscriber, guard) = subscriber(
+    let (subscriber, mut guard) = subscriber(
         opts,
         &|name| std::env::var(name).ok(),
         std::io::stderr,
         ansi,
     )?;
     // A second init (e.g. from tests) fails harmlessly.
-    let _ = subscriber.try_init();
+    if subscriber.try_init().is_ok() && guard.writes_a_file() {
+        FILE_LOG_ON.store(true, Ordering::Relaxed);
+    }
+    if let Some((dir, why)) = guard.file_failed.take() {
+        tracing::warn!(path = %dir.display(), "no log file is kept this run: {why}");
+    }
     Ok(guard)
+}
+
+/// The daily log file in `dir` ([`LogOptions::file_dir`]), or why it could
+/// not be opened: an I/O error's kind only, since its text can quote the
+/// path, which names the account.
+fn log_file(dir: &std::path::Path) -> std::result::Result<RollingFileAppender, String> {
+    crate::keystore::create_private_dir(dir).map_err(|e| match e {
+        crate::error::CoreError::Io(e) => {
+            format!("its directory could not be created ({})", e.kind())
+        }
+        _ => "its directory could not be created".to_owned(),
+    })?;
+    RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(LOG_FILE_PREFIX)
+        .filename_suffix(LOG_FILE_SUFFIX)
+        .max_log_files(LOG_FILES_KEPT)
+        .build(dir)
+        .map_err(|e| {
+            let kind = std::error::Error::source(&e)
+                .and_then(|s| s.downcast_ref::<std::io::Error>())
+                .map(std::io::Error::kind);
+            match kind {
+                Some(kind) => format!("it could not be opened ({kind})"),
+                None => "it could not be opened".to_owned(),
+            }
+        })
 }
 
 /// What [`init`] installs, its lines written through `stderr` and the
@@ -200,10 +283,12 @@ pub fn init(opts: LogOptions) -> Result<LogGuard> {
 /// writes, never whether they name anyone: that takes
 /// [`LogOptions::identifiers`] or [`IDENTIFIERS_ENV`] = `1` (U3-L3). It is
 /// that layer's own filter, not the subscriber's, so the file layer keeps
-/// [`DEFAULT_FILTER`] under a quieter one (a release build's default
-/// included). Without the opt-in, every stderr layer also drops the events
-/// and spans of [`QUIET_TARGETS`]; the file layer, which redacts its fields
-/// even with the opt-in, always drops them.
+/// its own: `TORNECT_LOG`, else [`LogOptions::filter`], else
+/// [`FILE_DEFAULT_FILTER`] (`RUST_LOG`, which other programs' users set,
+/// does not make the kept file verbose). Without the opt-in, every stderr
+/// layer also drops the events and spans of [`QUIET_TARGETS`]; the file
+/// layer, which redacts its fields even with the opt-in, always drops them.
+/// A log file that cannot be opened is left out and recorded in the guard.
 fn subscriber<W>(
     opts: LogOptions,
     env: &dyn Fn(&str) -> Option<String>,
@@ -213,10 +298,15 @@ fn subscriber<W>(
 where
     W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Clone + Send + Sync + 'static,
 {
+    let valid = |f: &String| EnvFilter::try_new(f).is_ok();
+    let file_directive = env("TORNECT_LOG")
+        .filter(valid)
+        .or_else(|| opts.filter.clone().filter(valid))
+        .unwrap_or_else(|| FILE_DEFAULT_FILTER.to_owned());
     let chosen = env("TORNECT_LOG")
         .or_else(|| env("RUST_LOG"))
         .or(opts.filter)
-        .filter(|f| EnvFilter::try_new(f).is_ok());
+        .filter(valid);
     let redact = !(opts.identifiers || env(IDENTIFIERS_ENV).as_deref() == Some("1"));
     let directive = chosen.unwrap_or_else(|| default_filter().to_owned());
     // The stderr layer's own filter (one of the three below is built): a
@@ -251,24 +341,24 @@ where
     });
 
     let mut guard = LogGuard::default();
-    let file_layer = match opts.file_dir {
-        Some(dir) => {
-            crate::keystore::create_private_dir(&dir)?;
-            let appender = tracing_appender::rolling::daily(dir, "tornect.log");
-            let (writer, g) = tracing_appender::non_blocking(appender);
-            guard._file = Some(g);
-            Some(
-                tracing_subscriber::fmt::layer()
-                    .fmt_fields(redacting_fields())
-                    .with_writer(writer)
-                    .with_ansi(false)
-                    .with_target(true)
-                    .with_filter(EnvFilter::new(DEFAULT_FILTER))
-                    .with_filter(tracing_subscriber::filter::filter_fn(|meta| !quiet(meta))),
-            )
+    let appender = opts.file_dir.and_then(|dir| match log_file(&dir) {
+        Ok(appender) => Some(appender),
+        Err(why) => {
+            guard.file_failed = Some((dir, why));
+            None
         }
-        None => None,
-    };
+    });
+    let file_layer = appender.map(|appender| {
+        let (writer, g) = tracing_appender::non_blocking(appender);
+        guard._file = Some(g);
+        tracing_subscriber::fmt::layer()
+            .fmt_fields(redacting_fields())
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_target(true)
+            .with_filter(EnvFilter::new(&file_directive))
+            .with_filter(tracing_subscriber::filter::filter_fn(|meta| !quiet(meta)))
+    });
 
     let subscriber = tracing_subscriber::registry()
         .with(text_layer)
@@ -297,32 +387,69 @@ mod tests {
         assert!(dir.path().join("logs").is_dir());
     }
 
-    /// The security review of the final pass: the file layer keeps
-    /// [`DEFAULT_FILTER`] under a quieter stderr filter, here a release
-    /// build's default given as the filter (a test build's default is the
-    /// development one). Before, the stderr filter was the subscriber's and
-    /// gated every layer, so `tornect.log` held warnings only.
-    #[test]
-    fn the_file_layer_keeps_its_own_filter_under_a_quieter_stderr_one() {
-        use std::sync::{Arc, Mutex};
+    /// A writer that keeps what it is given.
+    #[derive(Clone, Default)]
+    struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
-        #[derive(Clone, Default)]
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// Every log file in `dir`, after the guard that flushes them is gone.
+    fn files_in(dir: &std::path::Path, guard: LogGuard) -> String {
+        drop(guard);
+        let mut text = String::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("tornect.") {
+                text.push_str(&std::fs::read_to_string(path).unwrap());
             }
         }
+        text
+    }
 
-        for filter in [Some(RELEASE_DEFAULT_FILTER), None] {
+    /// Audit core-storage-6: without a chosen filter the log file holds
+    /// Tornect's own lines from `INFO` up and every other crate's warnings,
+    /// under any stderr filter (a release build's default given here; a test
+    /// build's default is the development one), and only the stderr layer
+    /// follows `RUST_LOG`. `--log` or `TORNECT_LOG` set the file's filter
+    /// too. (The security review of the final pass: each layer keeps its
+    /// own filter; before, the stderr filter gated every layer: here
+    /// `RUST_LOG` quieter than the file.)
+    #[test]
+    fn the_file_holds_our_info_and_every_warning_unless_a_filter_is_chosen() {
+        let emit = || {
+            tracing::callsite::rebuild_interest_cache();
+            tracing::debug!(target: "tornect_session::host", "a debug line");
+            tracing::info!(target: "tornect_signal::tor::node", "an info line");
+            tracing::info!(target: "tornect::ui", "the app's info line");
+            tracing::warn!(target: "tornect_signal::tor::node", "a warning");
+            tracing::info!(target: "arti_client", "another crate's info line");
+            tracing::warn!(target: "arti_client", "another crate's warning");
+            tracing::warn!(target: "zbus::proxy", "Failed to populate properties cache");
+        };
+        let run = |filter: Option<&str>, env: &[(&str, &str)]| {
             let dir = tempfile::tempdir().unwrap();
             let logs = dir.path().join("logs");
             let stderr = Buffer::default();
             let writer = stderr.clone();
+            let lookup = |name: &str| {
+                env.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned())
+            };
             let (subscriber, guard) = subscriber(
                 LogOptions {
                     filter: filter.map(str::to_owned),
@@ -330,38 +457,458 @@ mod tests {
                     json: false,
                     identifiers: false,
                 },
-                &|_| None,
+                &lookup,
                 move || writer.clone(),
                 false,
             )
             .unwrap();
-            tracing::subscriber::with_default(subscriber, || {
-                tracing::debug!(target: "tornect_session::host", "a debug line");
-                tracing::info!(target: "tornect_signal::tor::node", "an info line");
-                tracing::warn!(target: "tornect_signal::tor::node", "a warning");
-                tracing::debug!(target: "some_other_crate", "another crate's debug line");
-            });
-            // Flushes the file's writer.
-            drop(guard);
-            let mut file = String::new();
-            for entry in std::fs::read_dir(&logs).unwrap() {
-                file.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
-            }
-            for line in ["a debug line", "an info line", "a warning"] {
+            tracing::subscriber::with_default(subscriber, emit);
+            (files_in(&logs, guard), stderr.text())
+        };
+        for (filter, env, stderr_info) in [
+            (None, vec![], true),
+            (None, vec![("RUST_LOG", RELEASE_DEFAULT_FILTER)], false),
+            (None, vec![("RUST_LOG", "trace")], true),
+            (None, vec![("TORNECT_LOG", "tornect=loud")], true),
+        ] {
+            let (file, said) = run(filter, &env);
+            for line in [
+                "an info line",
+                "the app's info line",
+                "a warning",
+                "another crate's warning",
+            ] {
                 assert!(
                     file.contains(line),
-                    "{filter:?}: \"{line}\" missing:\n{file}"
+                    "{filter:?} {env:?}: \"{line}\" missing:\n{file}"
                 );
             }
-            assert!(!file.contains("another crate's debug line"), "{file}");
-            let said = String::from_utf8(stderr.0.lock().unwrap().clone()).unwrap();
+            for line in [
+                "a debug line",
+                "another crate's info line",
+                "Failed to populate",
+            ] {
+                assert!(
+                    !file.contains(line),
+                    "{filter:?} {env:?}: \"{line}\" kept:\n{file}"
+                );
+            }
             assert!(said.contains("a warning"), "{said}");
             assert_eq!(
                 said.contains("an info line"),
-                filter.is_none(),
-                "{filter:?}: {said}"
+                stderr_info,
+                "{filter:?} {env:?}: {said}"
             );
         }
+        for (filter, env) in [
+            (Some("debug"), vec![]),
+            (None, vec![("TORNECT_LOG", "debug")]),
+            (Some("warn"), vec![("TORNECT_LOG", "debug")]),
+        ] {
+            let (file, _) = run(filter, &env);
+            for line in ["a debug line", "an info line", "another crate's info line"] {
+                assert!(
+                    file.contains(line),
+                    "{filter:?} {env:?}: \"{line}\" missing:\n{file}"
+                );
+            }
+        }
+        let (quiet, _) = run(Some("warn"), &[]);
+        assert!(quiet.contains("a warning"), "{quiet}");
+        assert!(!quiet.contains("an info line"), "{quiet}");
+    }
+
+    /// Audit core-storage-6: retention is bounded. Opening the log keeps at
+    /// most seven daily files (today's included) and deletes the oldest;
+    /// nothing else in the directory (the session log and its rotations)
+    /// is touched.
+    #[test]
+    fn the_log_file_keeps_seven_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for day in 1..=10 {
+            let name = format!("tornect.2026-11-{day:02}.log");
+            std::fs::write(logs.join(name), format!("day {day}\n")).unwrap();
+            // Distinct creation times, oldest first.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for other in ["sessions.log", "sessions.log.1", "tornect-notes.txt"] {
+            std::fs::write(logs.join(other), "kept\n").unwrap();
+        }
+        let (subscriber, guard) = subscriber(
+            LogOptions {
+                file_dir: Some(logs.clone()),
+                ..LogOptions::default()
+            },
+            &|_| None,
+            std::io::sink,
+            false,
+        )
+        .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "tornect_core::telemetry", "today's line");
+        });
+        let text = files_in(&logs, guard);
+        assert!(text.contains("today's line"), "{text}");
+        let mut kept: Vec<String> = std::fs::read_dir(&logs)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        let daily: Vec<&String> = kept
+            .iter()
+            .filter(|n| n.starts_with("tornect.") && n.ends_with(".log"))
+            .collect();
+        assert_eq!(daily.len(), 7, "{kept:?}");
+        for gone in ["tornect.2026-11-01.log", "tornect.2026-11-04.log"] {
+            assert!(!kept.iter().any(|n| n == gone), "{gone} kept: {kept:?}");
+        }
+        assert!(
+            kept.iter().any(|n| n == "tornect.2026-11-10.log"),
+            "{kept:?}"
+        );
+        for other in ["sessions.log", "sessions.log.1", "tornect-notes.txt"] {
+            assert!(kept.iter().any(|n| n == other), "{other} deleted: {kept:?}");
+        }
+    }
+
+    /// Audit core-storage-6 (g): a log file that cannot be opened (here its
+    /// directory's place is taken by a file) stops nothing: the subscriber is
+    /// built, the stderr lines are written, and the guard says no file is
+    /// written.
+    #[test]
+    fn a_log_file_that_cannot_be_opened_stops_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("logs");
+        std::fs::write(&taken, "not a directory").unwrap();
+        let stderr = Buffer::default();
+        let writer = stderr.clone();
+        let built = subscriber(
+            LogOptions {
+                file_dir: Some(taken.join("inner")),
+                ..LogOptions::default()
+            },
+            &|_| None,
+            move || writer.clone(),
+            false,
+        );
+        let (subscriber, guard) = built.expect("a log file that cannot be opened stops nothing");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "tornect_core::telemetry", "still said");
+        });
+        assert!(stderr.text().contains("still said"), "{}", stderr.text());
+        assert!(format!("{guard:?}").contains("_file: None"), "{guard:?}");
+    }
+
+    /// Audit core-storage-6 (d): the log file names nobody, at the default
+    /// filter, at `info` and at `debug`, with or without the identifier
+    /// opt-in (which only the stderr lines follow): the fields of
+    /// [`SENSITIVE_FIELDS`] read `<redacted>` whatever they hold, a Tornect
+    /// ID, a device key, a fingerprint, a label, an IP address or a bridge
+    /// line. The calls are the shapes our crates' `INFO` lines have
+    /// (`every_info_line_of_ours_names_nobody` holds them to these).
+    #[test]
+    fn the_log_file_names_nobody_at_info_and_debug() {
+        const ONION: &str = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwd";
+        const KEY: &str = "3f2a91c077de0b14aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55";
+        const FINGERPRINT: &str = "3F2A-91C0-77DE";
+        const BRIDGE: &str = "obfs4 192.0.2.7:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=x";
+        let emit = || {
+            tracing::callsite::rebuild_interest_cache();
+            let device = format!("DeviceId({KEY})");
+            tracing::info!(target: "tornect_signal::fsm::host", peer = ?device, label = %"Laptop of Wren", session = %"5e55", "session accepted");
+            tracing::info!(target: "tornect_signal::fsm::host", peer = ?device, label = %"Laptop of Wren", "device paired");
+            tracing::info!(target: "tornect_signal::fsm::host", peer = ?device, until = 99u64, "pairing refused: temp-banned");
+            tracing::info!(target: "tornect_signal::fsm::client", host = %&ONION[..16], host_name = %"Office of Wren", "host paired");
+            tracing::info!(target: "tornect_signal::tor::node", host = %&ONION[..16], port = 1, "connecting to host over Tor");
+            tracing::info!(target: "tornect_signal::tor::node", address = %format!("{ONION}.onion"), nickname = %format!("tornect-{}", &ONION[..8]), "onion service launched");
+            tracing::info!(target: "tornect_signal::tor::node", state_dir = %"/home/wren/.local/state/tornect/arti", "Tor client created");
+            tracing::info!(target: "tornect::unattended", path = %"/home/wren/.local/state/tornect/ipc", "IPC endpoint listening");
+            tracing::debug!(target: "tornect_signal::fsm::host", peer = ?device, fingerprint = %FINGERPRINT, declared = %"Laptop of Wren", name = %"Wren", "HELLO verified");
+            tracing::debug!(target: "tornect_net::link", address = %"203.0.113.77:50417", device = %KEY, "direct candidate");
+            tracing::debug!(target: "tornect_signal::tor::bridges", path = %BRIDGE, "bridge line read");
+        };
+        for identifiers in [false, true] {
+            for filter in [None, Some("info"), Some("debug")] {
+                let dir = tempfile::tempdir().unwrap();
+                let logs = dir.path().join("logs");
+                let (subscriber, guard) = subscriber(
+                    LogOptions {
+                        filter: filter.map(str::to_owned),
+                        file_dir: Some(logs.clone()),
+                        json: false,
+                        identifiers,
+                    },
+                    &|_| None,
+                    std::io::sink,
+                    false,
+                )
+                .unwrap();
+                tracing::subscriber::with_default(subscriber, emit);
+                let file = files_in(&logs, guard);
+                for said in [
+                    "session accepted",
+                    "device paired",
+                    "host paired",
+                    "onion service launched",
+                    "IPC endpoint listening",
+                    "peer=<redacted>",
+                    "label=<redacted>",
+                    "address=<redacted>",
+                ] {
+                    assert!(
+                        file.contains(said),
+                        "{filter:?} {identifiers}: \"{said}\" missing:\n{file}"
+                    );
+                }
+                assert_eq!(
+                    file.contains("HELLO verified"),
+                    filter == Some("debug"),
+                    "{filter:?} {identifiers}:\n{file}"
+                );
+                for secret in [
+                    &ONION[..8],
+                    &KEY[..8],
+                    FINGERPRINT,
+                    "Wren",
+                    "203.0.113.77",
+                    "192.0.2.7",
+                    "obfs4",
+                    "/home/",
+                ] {
+                    assert!(
+                        !file.contains(secret),
+                        "{filter:?} {identifiers}: \"{secret}\" in the file:\n{file}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Audit core-storage-6 (d): every `INFO` line our crates write reaches
+    /// the log file now, so each one is held to what may be in it. A call's
+    /// fields are named by [`SENSITIVE_FIELDS`] (redacted) or by this list
+    /// of fields that hold no identifier (numbers, states, reasons, error
+    /// texts the console writes as well); a message that interpolates a
+    /// value is one of the few read and listed here. A new `info!` that
+    /// names a field otherwise, or interpolates something new, fails here
+    /// until it is read and added (or its value goes in a redacted field).
+    #[test]
+    fn every_info_line_of_ours_names_nobody() {
+        const HARMLESS_FIELDS: &[&str] = &[
+            "action_id",
+            "admission",
+            "after_ms",
+            "budget",
+            "bytes",
+            "bytes_in",
+            "bytes_out",
+            "caps",
+            "chat_in",
+            "chat_out",
+            "clip_in",
+            "clip_out",
+            "clipboard_refused",
+            "code",
+            "decoded",
+            "dismissed",
+            "dropped",
+            "error",
+            "files_in",
+            "files_out",
+            "height",
+            "input",
+            "keys_removed",
+            "left_out",
+            "locked",
+            "logical",
+            "skipped",
+            "max_framerate",
+            "max_handshakes",
+            "max_live_circuits",
+            "node",
+            "ok",
+            "op",
+            "outcome",
+            "paused",
+            "popup",
+            "port",
+            "problem",
+            "reachable",
+            "reason",
+            "remembered",
+            "restore",
+            "retired",
+            "row",
+            "rung",
+            "session",
+            "shared",
+            "state",
+            "state_removed",
+            "unrecognized_files_removed",
+            "until",
+            "why",
+            "width",
+        ];
+        // `(file, message)`: messages with `{…}`, each read: a monitor's
+        // number and count, a refused bind's length, a fixed notice.
+        const READ_MESSAGES: &[(&str, &str)] = &[
+            ("monitors.rs", "monitor shown {what} of={n} ({why})"),
+            ("monitors.rs", "monitor shown {what} of={n}"),
+            (
+                "host.rs",
+                "a media bind of {len} bytes: the viewer may run a different Tornect version",
+            ),
+            // `secure_screen::on_change`: one of two fixed notices.
+            ("backend.rs", "{line}"),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = Vec::new();
+        for top in ["crates", "apps"] {
+            collect_sources(&root.join(top), &mut sources);
+        }
+        assert!(sources.len() > 50, "the workspace's sources were not found");
+        let mut calls = 0;
+        let mut problems = Vec::new();
+        for path in sources {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            // The tests of a file follow its code; test lines are not shipped.
+            let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+            for args in info_calls(code) {
+                calls += 1;
+                let parts = split_args(&args);
+                let Some(message_at) = parts.iter().position(|p| p.starts_with('"')) else {
+                    problems.push(format!("{name}: no message in info!({args})"));
+                    continue;
+                };
+                for field in &parts[..message_at] {
+                    if field.starts_with("target:") || field.starts_with("parent:") {
+                        problems.push(format!("{name}: a target of its own: {field}"));
+                        continue;
+                    }
+                    let field_name = field
+                        .split('=')
+                        .next()
+                        .unwrap()
+                        .trim()
+                        .trim_start_matches(['%', '?']);
+                    if !SENSITIVE_FIELDS.contains(&field_name)
+                        && !HARMLESS_FIELDS.contains(&field_name)
+                    {
+                        problems.push(format!("{name}: field `{field_name}` in info!({args})"));
+                    }
+                }
+                let message = parts[message_at].trim_matches('"');
+                let message = message
+                    .replace("\\\n", "")
+                    .replace("{{", "")
+                    .replace("}}", "");
+                let message: String = message.split_whitespace().collect::<Vec<_>>().join(" ");
+                if message.contains('{')
+                    && !READ_MESSAGES.contains(&(name.as_str(), message.as_str()))
+                {
+                    problems.push(format!("{name}: interpolated message \"{message}\""));
+                }
+            }
+        }
+        assert!(calls > 60, "only {calls} info! calls found");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Every `.rs` file under `dir`, skipping `tests` directories and
+    /// `tests.rs` files.
+    fn collect_sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "tests" && name != "target" {
+                    collect_sources(&path, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && name != "test_support.rs" {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The argument text of every `info!(…)` in `code`.
+    fn info_calls(code: &str) -> Vec<String> {
+        let mut calls = Vec::new();
+        let mut rest = code;
+        while let Some(at) = rest.find("info!(") {
+            let before = &rest[..at];
+            rest = &rest[at + "info!(".len()..];
+            // `info_span!` and identifiers ending in `info` are not calls.
+            if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut depth = 1;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut end = rest.len();
+            for (i, c) in rest.char_indices() {
+                if in_string {
+                    match (escaped, c) {
+                        (true, _) => escaped = false,
+                        (false, '\\') => escaped = true,
+                        (false, '"') => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => in_string = true,
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            calls.push(rest[..end].to_owned());
+        }
+        calls
+    }
+
+    /// `args` split at its top-level commas, each part trimmed.
+    fn split_args(args: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut current = String::new();
+        let (mut depth, mut in_string, mut escaped) = (0, false, false);
+        for c in args.chars() {
+            if in_string {
+                current.push(c);
+                match (escaped, c) {
+                    (true, _) => escaped = false,
+                    (false, '\\') => escaped = true,
+                    (false, '"') => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(current.trim().to_owned());
+                    current.clear();
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+        }
+        if !current.trim().is_empty() {
+            parts.push(current.trim().to_owned());
+        }
+        parts
     }
 
     /// The Wayland portal's zbus proxies print "Failed to populate properties
