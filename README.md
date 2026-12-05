@@ -155,7 +155,7 @@ channel with zero infrastructure of your own.
 
 ## Building from source
 
-Requirements: Rust 1.95 or newer (edition 2024; `rust-toolchain.toml` pins 1.96.0, which rustup
+Requirements: Rust 1.95 or newer (edition 2024; `rust-toolchain.toml` pins 1.96.1, which rustup
 selects in this directory), a C/C++ compiler, `cmake`, `pkg-config`. The default feature set is
 pure Rust plus vendored C sources and builds without any system media libraries. `nasm` is
 optional for a plain build, where OpenH264 falls back to C++, and required by `cargo xtask dist`.

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # rust-toolchain.toml pins 1.96.0 with its components and targets; rustup (on the
+      # rust-toolchain.toml pins 1.96.1 with its components and targets; rustup (on the
       # runner image) reads it. No third-party toolchain action.
       - name: Rust toolchain from rust-toolchain.toml
         run: |

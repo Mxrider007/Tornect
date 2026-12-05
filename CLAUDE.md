@@ -87,7 +87,7 @@ Accept demo → VERIFICATION.md → security review → `docs/notes/m<n>-state.m
 
 Ubuntu 26.04 LTS, GNOME on **Wayland** (`XDG_SESSION_TYPE=wayland`), VMware virtual GPU
 (no hardware encoder; lavapipe Vulkan + Mesa GL available for wgpu), 4 vCPU, 7 GiB, Rust
-stable 1.96, gcc/g++ 15, cmake, pkg-config, nasm 3.01, llvm-mingw 20260908 (the Windows
+stable 1.96.1, gcc/g++ 15, cmake, pkg-config, nasm 3.01, llvm-mingw 20260908 (the Windows
 cross-build) and Wine 10.0, **no sudo**. Missing dev headers:
 FFmpeg (libav*), PipeWire, ALSA, libei, libclang-dev, GTK. Consequences:
 
