@@ -58,7 +58,8 @@ waits `tor.bootstrap_timeout_secs` with no stall cut. The rung that works is wri
 
 Verbatim from tor-browser-build `projects/tor-expert-bundle/pt_config.json` (main `95c6131b`,
 byte-identical at tag `tbb-15.0.23-build1`), and cross-checked byte for byte on 2026-09-21
-against the `pt_config.json` inside the GPG-verified tor-expert-bundle 15.0.23: 7 obfs4 lines,
+against the `pt_config.json` inside the GPG-verified tor-expert-bundle 15.0.23 (and again on
+2026-12-05 against tag `tbb-16.0.3-build1` and the 16.0.3 bundles: unchanged): 7 obfs4 lines,
 2 Snowflake lines (domain-fronted broker `https://1098762253.rsc.cdn77.org/`, fronts
 `app.datapacket.com,www.datapacket.com`, 8 STUN servers, `utls-imitate=hellorandomizedalpn`;
 387 bytes of arguments, under Arti's 510-byte SOCKS limit). They are public — a censor can list
@@ -76,6 +77,9 @@ Since tor-browser-build `efdc0f34` / `284a7380` (2025-03/04) **there is no `snow
 binary**: `ClientTransportPlugin snowflake exec ${pt_path}lyrebird`. One `lyrebird` covers
 obfs4, Snowflake and webtunnel.
 
+- **Since 2026-12-05 the pin is Tor Browser 16.0.3, lyrebird 0.10.0** (`packaging/pt/SOURCES.md`,
+  `docs/research/update-2026-12-lyrebird.md`; signed by subkey `022DA248…`). The rest of this
+  section records the original 2026-09-21 pin.
 - Source: Tor Browser **15.0.23** (stable, 2026-09-15) tor-expert-bundle, lyrebird **0.8.1**.
   `https://archive.torproject.org/tor-package-archive/torbrowser/15.0.23/tor-expert-bundle-{linux,windows}-x86_64-15.0.23.tar.gz`
   (+ `.asc`; `sha256sums-signed-build.txt` + `.asc`).
