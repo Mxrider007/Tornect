@@ -389,7 +389,11 @@ async fn backpressure() -> anyhow::Result<()> {
             tokio::time::sleep(HOLD).await;
             drop(stream);
         }
-        accepted_at
+        // The listener outlives the last client's read: dropping it aborts the
+        // circuit tasks, and a circuit torn down right after the last stream's
+        // END can reach that client first, which then reads `NotConnected`
+        // instead of EOF (seen once with Arti 0.49 on 2026-12-05).
+        (listener, accepted_at)
     });
 
     nodes.client.wait_ready(BOOTSTRAP_TIMEOUT).await?;
@@ -430,7 +434,7 @@ async fn backpressure() -> anyhow::Result<()> {
     for connect in connects {
         connected.push(connect.await??);
     }
-    let accepted_at = served.await?;
+    let (listener, accepted_at) = served.await?;
     let retries: u32 = connected.iter().map(|(_, attempt)| attempt - 1).sum();
     eprintln!(
         "[{:5.1}s] every client was served ({retries} Tor-side connect failure(s) retried)",
@@ -459,6 +463,7 @@ async fn backpressure() -> anyhow::Result<()> {
         );
     }
 
+    drop(listener);
     if let Ok(client) = Arc::try_unwrap(client) {
         client.shutdown().await;
     }
