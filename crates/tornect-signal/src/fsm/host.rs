@@ -1243,15 +1243,23 @@ where
     let request: SessionRequest = chan.body(&rx).await?;
     chan.absorb(&rx);
     drop(hello_verified);
-    deps.trusted.touch(&device);
     let unattended = request.unattended.is_some();
-    deps.audit.record(AuditEvent::SessionRequested {
-        device,
-        label: label.clone(),
-        unattended,
-    });
+    // The device counts as seen, and its request is logged, once a limiter
+    // let the request through: for an attended one the session limiter below,
+    // whose refusals are aggregated, so a paired key cannot write a line and
+    // rewrite `trusted-devices.toml` per request (signal-protocol-2). An
+    // unattended one is logged before its PAKE and its own budgets.
+    let seen = || {
+        deps.trusted.touch(&device);
+        deps.audit.record(AuditEvent::SessionRequested {
+            device,
+            label: label.clone(),
+            unattended,
+        });
+    };
 
     let (proof, caps, helper) = if unattended {
+        seen();
         let th_after_request = chan.th();
         let verdict = deps
             .unattended
@@ -1357,6 +1365,7 @@ where
                 return reject_session(&mut chan, deps, &peer, messages::reject::BUSY).await;
             }
         };
+        seen();
         if deps.activity.session_live() {
             deps.audit.record(AuditEvent::PopupSuppressed {
                 device,
@@ -1892,14 +1901,8 @@ where
 
     // Logged before it is answered (B11): a requester whose stream broke
     // cannot take the host's decision out of the log by failing the write.
-    let refuse = |reason: u16| -> u16 {
-        deps.audit.record(AuditEvent::PairRejected {
-            device: *device,
-            declared_name: declared_name.to_owned(),
-            reason,
-        });
-        reason
-    };
+    let refuse =
+        |reason: u16| -> u16 { refuse_pairing(deps, device, declared_name, reason, false) };
     if let Some(until) = deps.trusted.banned_until(device) {
         tracing::info!(peer = ?device, until, "pairing refused: temp-banned");
         return pair_refused(chan, refuse(messages::pair_reject::BANNED)).await;
@@ -1913,8 +1916,13 @@ where
         Err(PairRefusal::InFlight) => {
             return pair_refused(chan, refuse(messages::pair_reject::IN_FLIGHT)).await;
         }
-        Err(PairRefusal::RateLimited) => {
+        Err(PairRefusal::PeerRateLimited) => {
             return pair_refused(chan, refuse(messages::pair_reject::RATE_LIMITED)).await;
+        }
+        Err(PairRefusal::HostRateLimited) => {
+            let reason = messages::pair_reject::RATE_LIMITED;
+            refuse_pairing(deps, device, declared_name, reason, true);
+            return pair_refused(chan, reason).await;
         }
     };
     if deps.activity.session_live() {
@@ -2007,6 +2015,24 @@ where
             Ok(Ok(pinned))
         }
     }
+}
+
+/// Log the pairing refusal `reason` of `device` (before it is answered, B11);
+/// `host_wide` for one any key gets (core-storage-1). Returns `reason`.
+fn refuse_pairing(
+    deps: &HostDeps,
+    device: &DeviceId,
+    declared_name: &str,
+    reason: u16,
+    host_wide: bool,
+) -> u16 {
+    deps.audit.record(AuditEvent::PairRejected {
+        device: *device,
+        declared_name: declared_name.to_owned(),
+        reason,
+        host_wide,
+    });
+    reason
 }
 
 /// Answer the pairing refusal `reason`, already logged, and close: what

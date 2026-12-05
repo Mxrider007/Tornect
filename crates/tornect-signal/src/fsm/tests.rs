@@ -3320,6 +3320,7 @@ fn audit_events_land_in_the_session_log_without_secrets_or_declared_names() {
         device,
         declared_name: "Chosen by the peer".into(),
         reason: pair_reject::DENIED,
+        host_wide: false,
     });
     audit.record(AuditEvent::SessionStarted {
         device,
@@ -3398,12 +3399,14 @@ fn audit_events_land_in_the_session_log_without_secrets_or_declared_names() {
             device: other,
             declared_name: "x".into(),
             reason: pair_reject::BANNED,
+            host_wide: false,
         });
     }
     audit.record(AuditEvent::PairRejected {
         device: other,
         declared_name: "x".into(),
         reason: pair_reject::IN_FLIGHT,
+        host_wide: false,
     });
     for _ in 0..2 {
         audit.record(AuditEvent::SessionDenied {
@@ -3447,6 +3450,120 @@ fn audit_events_land_in_the_session_log_without_secrets_or_declared_names() {
     });
     drop(audit);
     assert_eq!(log.read_all().unwrap().len(), 9);
+}
+
+/// One stranger's attempt with key `seed`: `HELLO`, then `PAIR_REQUEST` if the
+/// host answered `HELLO_ACK`; the `PAIR_REJECT` reason it ends with.
+async fn stranger_attempt(host: &HostSide, seed: [u8; 32]) -> u16 {
+    let (a, b) = pipe();
+    let task = spawn_host(a, host);
+    let mut raw = RawClient::new(b, &host.identity, seed);
+    raw.send_hello(None).await;
+    let mut rx = raw.recv().await.unwrap();
+    if rx.env.kind == Kind::HelloAck {
+        raw.chan.absorb(&rx);
+        raw.chan.set_version(1);
+        raw.chan.send(&raw_pair_request(), None).await.unwrap();
+        rx = raw.recv().await.unwrap();
+    }
+    assert_eq!(rx.env.kind, Kind::PairReject);
+    let body: messages::PairReject = decode_body(&rx.env.body).unwrap();
+    drop(raw);
+    let _ = task.await;
+    body.reason
+}
+
+/// signal-protocol-2, core-storage-1: once the host-wide pairing bucket is
+/// empty, a stranger who signs every attempt with a fresh key costs the log
+/// one aggregated line per reason and window, not one line per key (which
+/// would rotate the whole retained `sessions.log` away in hours).
+#[tokio::test]
+async fn fresh_keys_on_an_empty_pairing_bucket_write_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let log = Arc::new(SessionLog::new(tmp.path().join("sessions.log")));
+    let audit = Arc::new(HostAudit::new(log.clone()));
+    host.deps.audit = audit.clone();
+    host.deps.policy = Arc::new(PairingPolicy::new(PairingLimits {
+        host_burst: 1,
+        host_refill: Duration::from_secs(3600),
+        ..PairingLimits::default()
+    }));
+    // The one host-wide token: a popup, denied.
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Reject));
+    assert_eq!(
+        stranger_attempt(&host, [0x01; 32]).await,
+        pair_reject::DENIED
+    );
+    const FRESH: u8 = 60;
+    for i in 0..FRESH {
+        let mut seed = [0x77; 32];
+        seed[0] = i;
+        assert_eq!(
+            stranger_attempt(&host, seed).await,
+            pair_reject::RATE_LIMITED
+        );
+    }
+    audit.flush();
+    let records = log.read_all().unwrap();
+    // pair_requested and pair_rejected{DENIED} of the admitted key, and one
+    // host-wide line for every fresh key.
+    assert!(
+        records.len() <= 3,
+        "{} lines for {FRESH} fresh keys",
+        records.len()
+    );
+    let limited = records
+        .iter()
+        .find(|r| r.event == LogEvent::PairRejected && r.detail.as_deref() == Some("RATE_LIMITED"))
+        .unwrap();
+    assert_eq!(limited.count, Some(u32::from(FRESH)));
+    assert_eq!(limited.distinct, Some(u32::from(FRESH)));
+    assert_eq!(limited.peer_device, None);
+}
+
+/// signal-protocol-2 (the paired half): a paired device's `SESSION_REQUEST`s
+/// that the session limiter refuses write no `session_requested` line each and
+/// do not rewrite `trusted-devices.toml`: only the aggregated `BUSY` line.
+#[tokio::test]
+async fn refused_session_requests_write_one_line_and_leave_the_pins_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let log = Arc::new(SessionLog::new(tmp.path().join("sessions.log")));
+    let audit = Arc::new(HostAudit::new(log.clone()));
+    host.deps.audit = audit.clone();
+    host.deps.session_policy = Arc::new(PairingPolicy::new(PairingLimits {
+        host_burst: 0,
+        ..PairingLimits::sessions()
+    }));
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    host.trusted.pin(device, "Laptop of Ana").unwrap();
+    let pins = tmp.path().join("trusted-devices.toml");
+    std::fs::remove_file(&pins).unwrap();
+    for _ in 0..10 {
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut raw = RawClient::new(b, &host.identity, CLIENT_SEED);
+        raw.hello_ack().await;
+        let rx = raw.request_session().await;
+        assert_eq!(rx.env.kind, Kind::SessionReject);
+        let body: messages::SessionReject = decode_body(&rx.env.body).unwrap();
+        assert_eq!(body.reason, reject::BUSY);
+        drop(raw);
+        let _ = task.await;
+    }
+    audit.flush();
+    let records = log.read_all().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.event == LogEvent::SessionRequested),
+        "{records:?}"
+    );
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].count, Some(10));
+    assert!(!pins.exists(), "trusted-devices.toml was rewritten");
 }
 
 /// Records every audit event for assertions.

@@ -460,6 +460,11 @@ pub struct SessionRecord {
     /// Aggregated count (`unattended_rejected`, `clock_anomaly`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// How many distinct device keys a host-wide aggregated reject counted
+    /// (no `peer_device` on such a line), at most
+    /// [`RejectAggregator::MAX_DISTINCT`]: that value reads "at least".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distinct: Option<u32>,
     /// Block-window evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<BlockEvidence>,
@@ -534,6 +539,7 @@ impl SessionRecord {
             failures: None,
             lock_secs: None,
             count: None,
+            distinct: None,
             block: None,
             ended_by: None,
             during_remote_session: None,
@@ -644,6 +650,13 @@ impl SessionRecord {
     #[must_use]
     pub fn count(mut self, n: u32) -> Self {
         self.count = Some(n);
+        self
+    }
+
+    /// Attach the number of distinct keys of a host-wide aggregated reject.
+    #[must_use]
+    pub fn distinct(mut self, n: u32) -> Self {
+        self.distinct = Some(n);
         self
     }
 
@@ -1437,24 +1450,37 @@ impl SessionLog {
     }
 }
 
-/// One aggregated pre-PAKE reject line (§B.8.13: one line per reason per device per 60 s).
+/// One aggregated pre-PAKE reject line (§B.8.13: one line per reason per device per 60 s;
+/// rejects that are not the device's own doing, one line per reason per 60 s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AggregatedReject {
-    /// The rejected device.
-    pub device: DeviceId,
+    /// The rejected device; `None` for a host-wide line, which counts many keys.
+    pub device: Option<DeviceId>,
     /// The §B.8.4.6 reject code.
     pub reason: u16,
     /// Rejects inside the window.
     pub count: u32,
+    /// For a host-wide line, how many distinct keys it counted (at most
+    /// [`RejectAggregator::MAX_DISTINCT`]); `None` for a device's own line.
+    pub distinct: Option<u32>,
     /// Wall time of the first reject in the window.
     pub first_at: u64,
 }
 
 /// Rate aggregation for pre-PAKE rejects: buckets per `(device, reason)` collect for
 /// 60 s (monotonic) and are emitted once, with `count`, when the window closes.
+///
+/// A key costs nothing to make, so a per-device bucket alone lets a peer that signs
+/// every attempt with a fresh key write one line per attempt (core-storage-1). Two
+/// bounds keep the lines per window fixed whatever the peer does: rejects that a
+/// fresh key can provoke (the host-wide pairing bucket empty) go to one host-wide
+/// bucket per reason ([`Self::note_host_wide`]), and at most
+/// [`Self::MAX_DEVICE_BUCKETS`] per-device buckets are open at once; a device past
+/// that cap is counted in the host-wide bucket of its reason.
 #[derive(Debug, Default)]
 pub struct RejectAggregator {
     buckets: Vec<Bucket>,
+    host_wide: Vec<HostWideBucket>,
 }
 
 #[derive(Debug)]
@@ -1466,11 +1492,56 @@ struct Bucket {
     first_wall: u64,
 }
 
+#[derive(Debug)]
+struct HostWideBucket {
+    reason: u16,
+    count: u32,
+    /// The keys seen in this window, at most [`RejectAggregator::MAX_DISTINCT`].
+    keys: std::collections::HashSet<DeviceId>,
+    first_mono: std::time::Duration,
+    first_wall: u64,
+}
+
+impl HostWideBucket {
+    fn line(&self) -> AggregatedReject {
+        AggregatedReject {
+            device: None,
+            reason: self.reason,
+            count: self.count,
+            distinct: Some(u32::try_from(self.keys.len()).unwrap_or(u32::MAX)),
+            first_at: self.first_wall,
+        }
+    }
+}
+
+impl Bucket {
+    fn line(&self) -> AggregatedReject {
+        AggregatedReject {
+            device: Some(self.device),
+            reason: self.reason,
+            count: self.count,
+            distinct: None,
+            first_at: self.first_wall,
+        }
+    }
+}
+
 impl RejectAggregator {
     /// Aggregation window.
     pub const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
-    /// Note one reject; returns the lines whose windows closed (to be logged now).
+    /// Most per-device buckets open at once. The per-device rejects (a ban, a
+    /// request already in flight, a device's own bucket empty) each need host-wide
+    /// pairing tokens or an owner's denials first, so an honest host never comes
+    /// near this; past it the lines per window stay bounded however many keys ask.
+    pub const MAX_DEVICE_BUCKETS: usize = 16;
+
+    /// Most distinct keys one host-wide bucket remembers (32 KiB): beyond it the
+    /// count goes on and `distinct` stays at this value, read as "at least".
+    pub const MAX_DISTINCT: usize = 1024;
+
+    /// Note one reject of `device`'s own doing; returns the lines whose windows
+    /// closed (to be logged now).
     pub fn note(
         &mut self,
         device: DeviceId,
@@ -1485,7 +1556,7 @@ impl RejectAggregator {
             .find(|b| b.device == device && b.reason == reason)
         {
             b.count = b.count.saturating_add(1);
-        } else {
+        } else if self.buckets.len() < Self::MAX_DEVICE_BUCKETS {
             self.buckets.push(Bucket {
                 device,
                 reason,
@@ -1493,8 +1564,53 @@ impl RejectAggregator {
                 first_mono: mono,
                 first_wall: wall,
             });
+        } else {
+            self.count_host_wide(device, reason, mono, wall);
         }
         closed
+    }
+
+    /// Note one reject that any key could have provoked (the host-wide pairing
+    /// bucket was empty): counted in the one host-wide bucket of `reason`, with
+    /// `device` only as one of its distinct keys. Returns the lines whose windows
+    /// closed.
+    pub fn note_host_wide(
+        &mut self,
+        device: DeviceId,
+        reason: u16,
+        mono: std::time::Duration,
+        wall: u64,
+    ) -> Vec<AggregatedReject> {
+        let closed = self.drain(mono);
+        self.count_host_wide(device, reason, mono, wall);
+        closed
+    }
+
+    fn count_host_wide(
+        &mut self,
+        device: DeviceId,
+        reason: u16,
+        mono: std::time::Duration,
+        wall: u64,
+    ) {
+        let bucket = match self.host_wide.iter().position(|b| b.reason == reason) {
+            Some(i) => &mut self.host_wide[i],
+            None => {
+                self.host_wide.push(HostWideBucket {
+                    reason,
+                    count: 0,
+                    keys: std::collections::HashSet::new(),
+                    first_mono: mono,
+                    first_wall: wall,
+                });
+                let last = self.host_wide.len() - 1;
+                &mut self.host_wide[last]
+            }
+        };
+        bucket.count = bucket.count.saturating_add(1);
+        if bucket.keys.len() < Self::MAX_DISTINCT {
+            bucket.keys.insert(device);
+        }
     }
 
     /// Emit every bucket whose window has closed at `mono`.
@@ -1502,12 +1618,15 @@ impl RejectAggregator {
         let mut out = Vec::new();
         self.buckets.retain(|b| {
             if mono.saturating_sub(b.first_mono) >= Self::WINDOW {
-                out.push(AggregatedReject {
-                    device: b.device,
-                    reason: b.reason,
-                    count: b.count,
-                    first_at: b.first_wall,
-                });
+                out.push(b.line());
+                false
+            } else {
+                true
+            }
+        });
+        self.host_wide.retain(|b| {
+            if mono.saturating_sub(b.first_mono) >= Self::WINDOW {
+                out.push(b.line());
                 false
             } else {
                 true
@@ -1518,21 +1637,15 @@ impl RejectAggregator {
 
     /// Emit every bucket regardless of its window (shutdown).
     pub fn flush_all(&mut self) -> Vec<AggregatedReject> {
-        self.buckets
-            .drain(..)
-            .map(|b| AggregatedReject {
-                device: b.device,
-                reason: b.reason,
-                count: b.count,
-                first_at: b.first_wall,
-            })
-            .collect()
+        let mut out: Vec<_> = self.buckets.drain(..).map(|b| b.line()).collect();
+        out.extend(self.host_wide.drain(..).map(|b| b.line()));
+        out
     }
 
-    /// Open buckets.
+    /// Open buckets, the host-wide ones included.
     #[must_use]
     pub fn pending(&self) -> usize {
-        self.buckets.len()
+        self.buckets.len() + self.host_wide.len()
     }
 }
 
@@ -2049,9 +2162,10 @@ mod tests {
         assert_eq!(
             out,
             vec![AggregatedReject {
-                device: dev,
+                device: Some(dev),
                 reason: 0x0010,
                 count: 2,
+                distinct: None,
                 first_at: 100
             }]
         );
@@ -2059,6 +2173,96 @@ mod tests {
         let out = agg.drain(Duration::from_secs(200));
         assert_eq!(out.len(), 2);
         assert!(agg.flush_all().is_empty());
+    }
+
+    /// core-storage-1: a stranger who signs every attempt with a fresh key must not
+    /// get a line per key, or it rotates the whole retained log away.
+    #[test]
+    fn fresh_keys_share_a_bounded_number_of_lines() {
+        use std::time::Duration;
+        let mut agg = RejectAggregator::default();
+        for i in 0..100u8 {
+            let mut key = [0x5Au8; 32];
+            key[0] = i;
+            assert!(
+                agg.note(
+                    DeviceId::from_bytes(key),
+                    0x0012,
+                    Duration::from_secs(1),
+                    100
+                )
+                .is_empty()
+            );
+        }
+        let out = agg.drain(Duration::from_secs(61));
+        assert!(
+            out.len() <= RejectAggregator::MAX_DEVICE_BUCKETS + 1,
+            "{} lines for 100 fresh keys",
+            out.len()
+        );
+        assert_eq!(out.iter().map(|a| a.count).sum::<u32>(), 100);
+        let overflow = out.iter().find(|a| a.device.is_none()).unwrap();
+        let keys = 100 - RejectAggregator::MAX_DEVICE_BUCKETS;
+        assert_eq!(overflow.count as usize, keys);
+        assert_eq!(overflow.distinct, Some(keys as u32));
+        assert_eq!(agg.pending(), 0);
+
+        // Rejects any key could provoke: one host-wide line per reason and window,
+        // whatever the number of keys; `distinct` stops at its cap.
+        for i in 0..10_000u32 {
+            let mut key = [0xA5u8; 32];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            assert!(
+                agg.note_host_wide(
+                    DeviceId::from_bytes(key),
+                    0x0012,
+                    Duration::from_secs(70),
+                    170
+                )
+                .is_empty()
+            );
+        }
+        let out = agg.flush_all();
+        assert_eq!(
+            out,
+            vec![AggregatedReject {
+                device: None,
+                reason: 0x0012,
+                count: 10_000,
+                distinct: Some(RejectAggregator::MAX_DISTINCT as u32),
+                first_at: 170,
+            }]
+        );
+    }
+
+    /// The host-wide line has no device and says how many keys it counted; a line
+    /// without the new field keeps its bytes, and both read back.
+    #[test]
+    fn a_host_wide_reject_line_reads_back_and_old_lines_keep_their_bytes() {
+        let host_wide = SessionRecord::at(0, SessionEvent::PairRejected)
+            .detail("RATE_LIMITED")
+            .count(500)
+            .distinct(480);
+        let line = serde_json::to_string(&host_wide).unwrap();
+        assert!(line.contains("\"distinct\":480"), "{line}");
+        assert!(!line.contains("peer_device"), "{line}");
+        let back: SessionRecord = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, host_wide);
+        let old = SessionRecord::at(0, SessionEvent::PairRejected)
+            .device(DeviceId::from_bytes([3u8; 32]))
+            .detail("BANNED")
+            .count(2);
+        let old_line = serde_json::to_string(&old).unwrap();
+        assert!(!old_line.contains("distinct"), "{old_line}");
+        let tmp = tempfile::tempdir().unwrap();
+        let log = SessionLog::new(tmp.path().join("sessions.log"));
+        log.append(&old).unwrap();
+        let head = log.append_chained(&host_wide).unwrap();
+        assert_eq!(log.read_all().unwrap(), vec![old, host_wide]);
+        assert_eq!(
+            log.verify_chain(Some(&head), None).unwrap().status,
+            ChainStatus::Valid
+        );
     }
 
     #[test]

@@ -284,6 +284,13 @@ pub enum AuditEvent {
         declared_name: String,
         /// A [`messages::pair_reject`] code.
         reason: u16,
+        /// The refusal is one any key gets ([`PairRefusal::HostRateLimited`]):
+        /// logged in the host-wide line of its reason, without the device, so a
+        /// key made fresh for every attempt cannot write a line each
+        /// (core-storage-1).
+        ///
+        /// [`PairRefusal::HostRateLimited`]: crate::pairing::PairRefusal::HostRateLimited
+        host_wide: bool,
     },
     /// A paired device asked for a session.
     SessionRequested {
@@ -439,9 +446,14 @@ impl HandshakeAudit for NoAudit {
 /// aggregates pre-PAKE rejects: one line per (device, reason) per
 /// [`RejectAggregator::WINDOW`], stamped with the first occurrence and
 /// carrying `count`, so one key cannot fill the log at the circuit rate. A
-/// bucket is written once its window closed, at the next recorded event, at
-/// [`HostAudit::flush`], or when the last handle is dropped — the CLI keeps
-/// one `Arc<HostAudit>` for the host's lifetime.
+/// refusal that any key gets (the host-wide pairing bucket empty) is counted
+/// in one host-wide line per reason and window instead, without a device and
+/// with the number of `distinct` keys, so fresh keys cannot either; and at
+/// most [`RejectAggregator::MAX_DEVICE_BUCKETS`] devices have a line of their
+/// own per window (core-storage-1). A bucket is written once its window
+/// closed, at the next recorded event, at [`HostAudit::flush`], or when the
+/// last handle is dropped — the CLI keeps one `Arc<HostAudit>` for the host's
+/// lifetime.
 pub struct HostAudit {
     log: Arc<SessionLog>,
     epoch: std::time::Instant,
@@ -512,12 +524,16 @@ impl HostAudit {
         name: fn(u16) -> &'static str,
     ) {
         for a in closed {
-            self.write(
-                SessionRecord::at(a.first_at, event)
-                    .device(a.device)
-                    .detail(name(a.reason))
-                    .count(a.count),
-            );
+            let mut record = SessionRecord::at(a.first_at, event)
+                .detail(name(a.reason))
+                .count(a.count);
+            if let Some(device) = a.device {
+                record = record.device(device);
+            }
+            if let Some(distinct) = a.distinct {
+                record = record.distinct(distinct);
+            }
+            self.write(record);
         }
     }
 
@@ -556,11 +572,20 @@ impl HandshakeAudit for HostAudit {
             AuditEvent::PairAccepted { device, label } => {
                 SessionRecord::now(SessionEvent::PairAccepted).peer(device, label)
             }
-            AuditEvent::PairRejected { device, reason, .. }
-                if Self::aggregates_pair_reject(reason) =>
-            {
-                let closed =
-                    lock(&self.pair_rejects).note(device, reason, self.mono(), trusted::unix_now());
+            AuditEvent::PairRejected {
+                device,
+                reason,
+                host_wide,
+                ..
+            } if Self::aggregates_pair_reject(reason) => {
+                let (mono, wall) = (self.mono(), trusted::unix_now());
+                let mut rejects = lock(&self.pair_rejects);
+                let closed = if host_wide {
+                    rejects.note_host_wide(device, reason, mono, wall)
+                } else {
+                    rejects.note(device, reason, mono, wall)
+                };
+                drop(rejects);
                 self.emit(
                     SessionEvent::PairRejected,
                     closed,

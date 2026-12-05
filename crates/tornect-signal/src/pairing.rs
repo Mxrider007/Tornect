@@ -399,8 +399,12 @@ impl PairingLimits {
 pub enum PairRefusal {
     /// Another request from this key is already at the popup.
     InFlight,
-    /// The per-peer or host-wide bucket is empty.
-    RateLimited,
+    /// This key's own bucket is empty: it spent host-wide tokens to get there.
+    PeerRateLimited,
+    /// The host-wide bucket is empty, or no more keys can be tracked: any key,
+    /// a freshly made one included, is refused this way, so its audit line is
+    /// host-wide (`RejectAggregator::note_host_wide`, core-storage-1).
+    HostRateLimited,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -497,7 +501,7 @@ impl PairingPolicy {
         }
         st.host.refill(limits.host_burst, limits.host_refill, now);
         if st.host.tokens == 0 {
-            return Err(PairRefusal::RateLimited);
+            return Err(PairRefusal::HostRateLimited);
         }
         if !st.per_peer.contains_key(&pk) && st.per_peer.len() >= limits.max_tracked_peers {
             // Evict buckets that carry no information (full again).
@@ -508,7 +512,7 @@ impl PairingPolicy {
                 b.tokens < burst
             });
             if st.per_peer.len() >= limits.max_tracked_peers {
-                return Err(PairRefusal::RateLimited);
+                return Err(PairRefusal::HostRateLimited);
             }
         }
         let peer = st
@@ -517,7 +521,7 @@ impl PairingPolicy {
             .or_insert_with(|| Bucket::full(limits.per_peer_burst, now));
         peer.refill(limits.per_peer_burst, limits.per_peer_refill, now);
         if peer.tokens == 0 {
-            return Err(PairRefusal::RateLimited);
+            return Err(PairRefusal::PeerRateLimited);
         }
         peer.take();
         st.host.take();
@@ -965,13 +969,16 @@ mod tests {
         drop(g2);
         assert_eq!(
             p.admit(a).unwrap_err(),
-            PairRefusal::RateLimited,
+            PairRefusal::PeerRateLimited,
             "peer bucket empty"
         );
         let g3 = p.admit(b).unwrap();
         drop(g3);
         // Host bucket (3) is now empty: a third peer is refused even with a fresh peer bucket.
-        assert_eq!(p.admit([3u8; 32]).unwrap_err(), PairRefusal::RateLimited);
+        assert_eq!(
+            p.admit([3u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited
+        );
         assert_eq!(p.limits().host_burst, 3);
     }
 
@@ -989,13 +996,22 @@ mod tests {
         drop(p.admit([1u8; 32]).unwrap());
         drop(p.admit([2u8; 32]).unwrap());
         // Two tracked, both empty: a third peer cannot be tracked ⇒ limited.
-        assert_eq!(p.admit([3u8; 32]).unwrap_err(), PairRefusal::RateLimited);
-        assert_eq!(p.admit([1u8; 32]).unwrap_err(), PairRefusal::RateLimited);
+        assert_eq!(
+            p.admit([3u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited
+        );
+        assert_eq!(
+            p.admit([1u8; 32]).unwrap_err(),
+            PairRefusal::PeerRateLimited
+        );
         tokio::time::advance(Duration::from_secs(10)).await;
         // Refilled buckets are evicted to make room, and peer 1 has a token again.
         drop(p.admit([3u8; 32]).unwrap());
         drop(p.admit([1u8; 32]).unwrap());
-        assert_eq!(p.admit([1u8; 32]).unwrap_err(), PairRefusal::RateLimited);
+        assert_eq!(
+            p.admit([1u8; 32]).unwrap_err(),
+            PairRefusal::PeerRateLimited
+        );
     }
 
     /// A pin whose file cannot be written is not kept in memory either
