@@ -160,8 +160,8 @@ pub const WINDOWS_EXE: &str = "tornect.exe";
 /// looks first (decision M1-88 (2), W4).
 pub const WINDOWS_LYREBIRD: &str = "lyrebird.exe";
 
-/// The largest lyrebird the Windows install reads (lyrebird 0.8.1 is about
-/// 10 MB).
+/// The largest lyrebird the Windows install reads (lyrebird 0.10.0 is about
+/// 19 MB).
 const LYREBIRD_MAX: u64 = 64 * 1024 * 1024;
 
 /// The installed lyrebird is not the pinned one, or not there, after the
@@ -752,7 +752,7 @@ fn lyrebird_matches(file: &mut dyn std::io::Read, path: &str, pin: &str) -> Resu
     }
     if data_encoding::HEXLOWER.encode(&hash) != pin {
         return Err(format!(
-            "{path} is not the pinned lyrebird 0.8.1 (SHA-256 mismatch)"
+            "{path} is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)"
         ));
     }
     Ok(())
@@ -4956,7 +4956,7 @@ mod windows_tests {
             ("link", "is a link to another place"),
             (
                 "other",
-                "is not the pinned lyrebird 0.8.1 (SHA-256 mismatch)",
+                "is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)",
             ),
             ("big", "is larger than 64 MiB"),
         ] {

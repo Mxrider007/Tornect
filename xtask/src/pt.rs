@@ -21,9 +21,9 @@ use anyhow::{Context as _, bail, ensure};
 use crate::sha256;
 
 /// The Tor Browser release whose tor-expert-bundle carries the pinned lyrebird.
-pub const TOR_BROWSER: &str = "15.0.23";
+pub const TOR_BROWSER: &str = "16.0.3";
 /// The lyrebird version inside it.
-pub const LYREBIRD_VERSION: &str = "0.8.1";
+pub const LYREBIRD_VERSION: &str = "0.10.0";
 const ARCHIVE: &str = "https://archive.torproject.org/tor-package-archive/torbrowser";
 /// Primary key fingerprint of "Tor Browser Developers (signing key)".
 pub const SIGNING_KEY: &str = "EF6E286DDA85EA2A4BA7DE684E2C6E8793298290";
@@ -31,7 +31,7 @@ pub const SIGNING_KEY: &str = "EF6E286DDA85EA2A4BA7DE684E2C6E8793298290";
 const SIGNING_KEY_FILE: &str = "packaging/pt/tor-browser-developers.asc";
 /// lyrebird's licence notice; the same file in both tarballs.
 pub const NOTICE: &str = "docs/lyrebird.txt";
-const NOTICE_SHA256: &str = "2331e6517a15ce87e2a1d2838c314ca1b8f3c7a347ac28d370a7fccdb5964f40";
+const NOTICE_SHA256: &str = "93cc0affdffdaed8abca7e19b74fe31c3268d8117ddc45506872a300f77d166b";
 /// Where a release enforces the member pins at run time (`LYREBIRD_SHA256`).
 const COMPILED_PINS: &str = "crates/tornect-signal/src/tor/bridges.rs";
 const SOURCES: &str = "packaging/pt/SOURCES.md";
@@ -50,17 +50,17 @@ pub struct Bundle {
 
 pub const LINUX: Bundle = Bundle {
     os: "linux-x86_64",
-    tarball_sha256: "08d49de27f542b8f73e2014e064d8320562b5d20019c03d4725c5a5249d97985",
+    tarball_sha256: "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7",
     member: "tor/pluggable_transports/lyrebird",
-    member_sha256: "ee13ec155cf9b131a3e1b87bd6d697a10c42d04f2eaaeab6b1590c9971d41421",
+    member_sha256: "129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711",
     notice_sha256: NOTICE_SHA256,
 };
 
 pub const WINDOWS: Bundle = Bundle {
     os: "windows-x86_64",
-    tarball_sha256: "231dad6b9cb401a54c260db7046965ef04e4f72ff071b140d423fb5da281ab1e",
+    tarball_sha256: "b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1",
     member: "tor/pluggable_transports/lyrebird.exe",
-    member_sha256: "6e218e85f9a7ae2481f5402ded822471a9a9d0c7e66b05db3842b93fa5c1f02e",
+    member_sha256: "a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c",
     notice_sha256: NOTICE_SHA256,
 };
 

@@ -2881,7 +2881,7 @@ mod tests {
             } else {
                 let line = none.expect("the install says why no lyrebird went");
                 assert!(
-                    line.contains("is not the pinned lyrebird 0.8.1 (SHA-256 mismatch)"),
+                    line.contains("is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)"),
                     "{line}"
                 );
                 assert!(line.contains("tornect uninstall"), "{line}");

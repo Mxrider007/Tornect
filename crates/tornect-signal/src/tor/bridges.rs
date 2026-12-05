@@ -31,18 +31,18 @@ pub const LYREBIRD: &str = if cfg!(windows) {
     "lyrebird"
 };
 
-/// SHA-256 of the `lyrebird` this build runs: lyrebird 0.8.1 from the
-/// GPG-verified tor-expert-bundle 15.0.23 (`packaging/pt/SOURCES.md`, decision
+/// SHA-256 of the `lyrebird` this build runs: lyrebird 0.10.0 from the
+/// GPG-verified tor-expert-bundle 16.0.3 (`packaging/pt/SOURCES.md`, decision
 /// M1-38). A bundled or `$TORNECT_PT_DIR` binary that does not match is refused,
 /// so a planted or swapped file is never launched; only an explicit
 /// `tor.pt_path` may run another build, and that is logged.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub const LYREBIRD_SHA256: Option<&str> =
-    Some("ee13ec155cf9b131a3e1b87bd6d697a10c42d04f2eaaeab6b1590c9971d41421");
+    Some("129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711");
 /// See the Linux x86_64 definition.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub const LYREBIRD_SHA256: Option<&str> =
-    Some("6e218e85f9a7ae2481f5402ded822471a9a9d0c7e66b05db3842b93fa5c1f02e");
+    Some("a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c");
 /// No `lyrebird` is pinned for this platform; only an explicit `tor.pt_path` runs one.
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -62,9 +62,10 @@ pub enum PtSource {
 }
 
 /// Tor Browser's built-in obfs4 bridges, verbatim from tor-browser-build
-/// `projects/tor-expert-bundle/pt_config.json` at tag `tbb-15.0.23-build1`
-/// (Tor Browser 15.0.23), cross-checked byte for byte against the
-/// `pt_config.json` inside the GPG-verified tor-expert-bundle 15.0.23.
+/// `projects/tor-expert-bundle/pt_config.json` at tag `tbb-16.0.3-build1`
+/// (Tor Browser 16.0.3), cross-checked byte for byte against the
+/// `pt_config.json` inside the GPG-verified tor-expert-bundle 16.0.3
+/// (unchanged since 15.0.23).
 /// They are public, so censors can list them; private bridges go in
 /// `tor.bridge_lines` and replace these (see [`Ladder`]).
 pub const BUILTIN_OBFS4: &[&str] = &[
@@ -583,8 +584,8 @@ fn lyrebird_not_found() -> String {
     )
 }
 
-/// The largest `lyrebird` [`bundled_lyrebird`] reads (lyrebird 0.8.1 is
-/// about 10 MB on either platform).
+/// The largest `lyrebird` [`bundled_lyrebird`] reads (lyrebird 0.10.0 is
+/// about 19 MB on either platform).
 const LYREBIRD_MAX: u64 = 64 * 1024 * 1024;
 
 /// The running copy's own bundled `lyrebird`, for `tornect install` to put
@@ -670,7 +671,7 @@ fn read_pinned(path: &Path, pin: &str) -> std::result::Result<Option<Vec<u8>>, S
     }
     if hex::encode(Sha256::digest(&bytes)) != pin {
         return Err(format!(
-            "`{LYREBIRD}` at {at} is not the pinned lyrebird 0.8.1 (SHA-256 mismatch)"
+            "`{LYREBIRD}` at {at} is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)"
         ));
     }
     Ok(Some(bytes))
@@ -731,7 +732,7 @@ fn check_lyrebird(
             Ok(())
         }
         (Some(_), _) => Err(format!(
-            "`{LYREBIRD}` at {} is not the pinned lyrebird 0.8.1 (SHA-256 mismatch); \
+            "`{LYREBIRD}` at {} is not the pinned lyrebird 0.10.0 (SHA-256 mismatch); \
              refusing to run it",
             path.display()
         )),

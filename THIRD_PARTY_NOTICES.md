@@ -40,11 +40,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## lyrebird (bundled pluggable transport, `packaging/pt/SOURCES.md`)
 
-`lyrebird` / `lyrebird.exe` 0.8.1 is shipped unmodified from the Tor Project's
-tor-expert-bundle 15.0.23. It is BSD-2-Clause and includes GPL-3.0-or-later code
+`lyrebird` / `lyrebird.exe` 0.10.0 is shipped unmodified from the Tor Project's
+tor-expert-bundle 16.0.3. It is BSD-2-Clause and includes GPL-3.0-or-later code
 (`meeklite/transport.go`); its own licence text travels next to the binary as
-`lyrebird.txt`. Source: tag `lyrebird-0.8.1`,
-https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird .
+`lyrebird.txt`. Source: tag `0.10.0`,
+https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird/-/tags/0.10.0 .
 The Snowflake client code inside it is BSD-3-Clause.
 
 ## OpenH264 (`openh264` / `openh264-sys2` crates, built from source)

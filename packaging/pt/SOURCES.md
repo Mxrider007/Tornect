@@ -17,20 +17,20 @@ relative path. Only an explicit `tor.pt_path` may run another build, and that is
 
 | field | value |
 |---|---|
-| upstream | Tor Browser **15.0.23** (stable, released 2026-09-15), lyrebird **0.8.1** |
-| linux tarball | `https://archive.torproject.org/tor-package-archive/torbrowser/15.0.23/tor-expert-bundle-linux-x86_64-15.0.23.tar.gz` |
-| linux sha256 | `08d49de27f542b8f73e2014e064d8320562b5d20019c03d4725c5a5249d97985` |
-| windows tarball | `https://archive.torproject.org/tor-package-archive/torbrowser/15.0.23/tor-expert-bundle-windows-x86_64-15.0.23.tar.gz` |
-| windows sha256 | `231dad6b9cb401a54c260db7046965ef04e4f72ff071b140d423fb5da281ab1e` |
-| member (linux) | `tor/pluggable_transports/lyrebird` — sha256 `ee13ec155cf9b131a3e1b87bd6d697a10c42d04f2eaaeab6b1590c9971d41421` |
-| member (windows) | `tor/pluggable_transports/lyrebird.exe` — sha256 `6e218e85f9a7ae2481f5402ded822471a9a9d0c7e66b05db3842b93fa5c1f02e` |
-| licence notice | `docs/lyrebird.txt` from the same tarball (shipped alongside the binary: `pt/lyrebird.txt` in the Linux zip, `lyrebird.txt` in the Windows zip; the same file in both tarballs) — sha256 `2331e6517a15ce87e2a1d2838c314ca1b8f3c7a347ac28d370a7fccdb5964f40` |
-| signing key | Tor Browser Developers, primary `EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290`; the key is `packaging/pt/tor-browser-developers.asc` (from the WKD on 2026-09-21, `--export-options export-minimal`) |
+| upstream | Tor Browser **16.0.3** (stable, released 2026-11-24), lyrebird **0.10.0** |
+| linux tarball | `https://archive.torproject.org/tor-package-archive/torbrowser/16.0.3/tor-expert-bundle-linux-x86_64-16.0.3.tar.gz` |
+| linux sha256 | `a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7` |
+| windows tarball | `https://archive.torproject.org/tor-package-archive/torbrowser/16.0.3/tor-expert-bundle-windows-x86_64-16.0.3.tar.gz` |
+| windows sha256 | `b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1` |
+| member (linux) | `tor/pluggable_transports/lyrebird` — sha256 `129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711` |
+| member (windows) | `tor/pluggable_transports/lyrebird.exe` — sha256 `a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c` |
+| licence notice | `docs/lyrebird.txt` from the same tarball (shipped alongside the binary: `pt/lyrebird.txt` in the Linux zip, `lyrebird.txt` in the Windows zip; the same file in both tarballs) — sha256 `93cc0affdffdaed8abca7e19b74fe31c3268d8117ddc45506872a300f77d166b` |
+| signing key | Tor Browser Developers, primary `EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290`; the key is `packaging/pt/tor-browser-developers.asc` (from the WKD on 2026-09-21, `--export-options export-minimal`; it already holds the subkey that signs 16.0.3, so it was not refreshed on 2026-12-05) |
 
-## How the pins were established (2026-09-21, the build VM)
+## How the pins were established (2026-12-05, the build VM; first done 2026-09-21 for 15.0.23)
 
 ```bash
-V=15.0.23; B=https://archive.torproject.org/tor-package-archive/torbrowser/$V
+V=16.0.3; B=https://archive.torproject.org/tor-package-archive/torbrowser/$V
 for os in linux-x86_64 windows-x86_64; do
   curl -fLO "$B/tor-expert-bundle-$os-$V.tar.gz"; curl -fLO "$B/tor-expert-bundle-$os-$V.tar.gz.asc"; done
 curl -fLO "$B/sha256sums-signed-build.txt"; curl -fLO "$B/sha256sums-signed-build.txt.asc"
@@ -39,13 +39,18 @@ gpg --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org
 gpg --fingerprint EF6E286DDA85EA2A4BA7DE684E2C6E8793298290      # must match exactly
 gpg --output tor.keyring --export EF6E286DDA85EA2A4BA7DE684E2C6E8793298290
 for f in tor-expert-bundle-{linux,windows}-x86_64-$V.tar.gz sha256sums-signed-build.txt; do
-  gpgv --keyring ./tor.keyring "$f.asc" "$f"; done              # "Good signature" ×3 (subkey CAAE408A…)
+  gpgv --keyring ./tor.keyring "$f.asc" "$f"; done              # "Good signature" ×3 (subkey 022DA248…)
 grep -E "tor-expert-bundle-(linux|windows)-x86_64-$V\.tar\.gz$" sha256sums-signed-build.txt | sha256sum -c -
 ```
 
-Result: three good signatures from the key above, both tarball hashes `OK` against the signed
-list, and the pins in the table. The 7 obfs4 + 2 Snowflake bridge lines inside the bundle's
-`pt_config.json` are byte-identical to `tornect-signal`'s `BUILTIN_OBFS4` / `BUILTIN_SNOWFLAKE`.
+Result (2026-12-05): three good signatures (`GOODSIG`, `VALIDSIG 022DA248…` with primary
+`EF6E…8290`), checked both with the committed key file and with the key fresh from the WKD;
+both tarball hashes `OK` against the signed list, and the pins in the table. The 7 obfs4 + 2
+Snowflake bridge lines inside the bundle's `pt_config.json` (Linux and Windows) and in
+tor-browser-build's `projects/tor-expert-bundle/pt_config.json` at `tbb-16.0.3-build1` are
+byte-identical, in the same order, to `tornect-signal`'s `BUILTIN_OBFS4` / `BUILTIN_SNOWFLAKE`;
+nothing was added or removed since 15.0.23. The research behind the move:
+`docs/research/update-2026-12-lyrebird.md`.
 
 ## `cargo xtask pt-fetch`
 
@@ -55,7 +60,7 @@ recipe below for one Tor Browser version, with every value above compiled into `
 1. It refuses to start unless its pins equal `LYREBIRD_SHA256` in
    `crates/tornect-signal/src/tor/bridges.rs` and the rows of this table (a gate test checks the
    same).
-2. The tarball comes from `target/pt-fetch/15.0.23/` when its SHA-256 is the pin; otherwise it is
+2. The tarball comes from `target/pt-fetch/16.0.3/` when its SHA-256 is the pin; otherwise it is
    downloaded with `curl --disable` (curl's default user agent, no `~/.curlrc`, https only) to a
    `.part` file and renamed into place only when it matches. A cached copy that does not match is
    deleted and fetched again.
@@ -74,18 +79,18 @@ recipe below for one Tor Browser version, with every value above compiled into `
    copy placed under `target/pt/<os>/` (at the member's path in the tarball, mode 0755 or 0644) is
    hashed again before it is renamed into place.
 
-Any mismatch stops the run before anything is installed. The subkey that signed 15.0.23
-(`CAAE 408A EBE2 288E 96FC 5D5E 1574 32CF 78A6 5729`) expires on 2026-10-26; from then gpgv says
-`EXPKEYSIG` and pt-fetch says so. The key file also holds a newer signing subkey, `022D A248 432D
-2A0E 0F54 E65E 316C 1FAC D62D 07D9` (created 2026-08-11, valid to 2028-11-28). Refresh the key file
-from the WKD whenever `V` changes.
+Any mismatch stops the run before anything is installed. 16.0.3 is signed by the subkey `022D A248
+432D 2A0E 0F54 E65E 316C 1FAC D62D 07D9` (created 2026-08-11, valid to 2028-11-28). The subkey
+that signed 15.0.23 (`CAAE 408A EBE2 288E 96FC 5D5E 1574 32CF 78A6 5729`) expired on 2026-10-26; the
+key file still carries it, and a fresh `export-minimal` from the WKD leaves it out. Check that the
+key file holds the signing subkey whenever `V` changes, and refresh it from the WKD when it does not.
 
 ## Licences
 
 lyrebird is BSD-2-Clause and includes GPL-3.0-or-later code (`meeklite/transport.go`), so a
-Tornect release that ships it also points to its source: tag `lyrebird-0.8.1` at
-https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird (and the Tor
-Browser 15.0.23 build that produced this binary). Snowflake's client code is BSD-3-Clause. Both
+Tornect release that ships it also points to its source: tag `0.10.0` (from 0.9.0 on, upstream tags carry no `lyrebird-` prefix) at
+https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird/-/tags/0.10.0 (and
+the Tor Browser 16.0.3 build that produced this binary). Snowflake's client code is BSD-3-Clause. Both
 are compatible with Tornect's GPL-3.0-or-later.
 
 ## Updating
@@ -93,5 +98,5 @@ are compatible with Tornect's GPL-3.0-or-later.
 Bump `V` and re-run the recipe; replace every hash in the table, the pins in `xtask/src/pt.rs`
 and `LYREBIRD_SHA256` in `crates/tornect-signal/src/tor/bridges.rs` together (a release whose
 bundled binary does not match it refuses to run it; `cargo xtask pt-fetch` refuses to run while
-they differ); re-export the key file; diff the bundle's `pt_config.json` bridge lines against
+they differ); make sure the key file holds the signing subkey (re-export it from the WKD if not); diff the bundle's `pt_config.json` bridge lines against
 `BUILTIN_OBFS4` / `BUILTIN_SNOWFLAKE`.

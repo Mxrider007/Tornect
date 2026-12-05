@@ -20,7 +20,7 @@ and where" below).
 | File | What it is |
 |---|---|
 | `tornect` (`tornect.exe` on Windows) | the program: the window, and the command line |
-| `pt/lyrebird` (`lyrebird.exe` beside `tornect.exe` on Windows) | lyrebird 0.8.1, the Tor Project's pluggable transport for obfs4 and Snowflake bridges, unmodified from Tor Browser 15.0.23 |
+| `pt/lyrebird` (`lyrebird.exe` beside `tornect.exe` on Windows) | lyrebird 0.10.0, the Tor Project's pluggable transport for obfs4 and Snowflake bridges, unmodified from Tor Browser 16.0.3 |
 | `pt/lyrebird.txt` (`lyrebird.txt` on Windows) | lyrebird's licences |
 | `polkit/org.tornect.policy` (Linux only) | polkit's policy file, which the password dialog on Linux needs ("The password dialog on Linux" below) |
 | `LICENSE` | Tornect's licence, GPL-3.0-or-later |
@@ -580,6 +580,6 @@ later (`LICENSE`); `BUILD-INFO.txt` names the commit this build came from.
 The program also contains other people's code under their own licences:
 `THIRD_PARTY_LICENSES.txt` names every part, with its version and licence, and
 holds their licence texts. lyrebird is BSD-2-Clause and contains
-GPL-3.0-or-later code; its source is the tag `lyrebird-0.8.1` at
-https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird
+GPL-3.0-or-later code; its source is the tag `0.10.0` at
+https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird/-/tags/0.10.0
 (`THIRD_PARTY_NOTICES.md`).
