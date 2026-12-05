@@ -995,7 +995,6 @@ mod tests {
                 "RUSTSEC-2026-0372",
                 "RUSTSEC-2026-0387",
                 "RUSTSEC-2026-0620",
-                "RUSTSEC-2026-0459",
                 "RUSTSEC-2026-0542"
             ]
         );

@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 default = ["tor-pow"]
 # Proof-of-work introduction defense (docs/PLAN.md §B.3). Pure Rust (equix/hashx),
-# marked experimental at the arti-client level, hence pinned to =0.45.0
+# marked experimental at the arti-client level, hence pinned to =0.49.0
 # (docs/research/arti.md §10). Both roles need it: a client without it cannot
 # solve a busy host's puzzles.
 tor-pow = ["arti-client/hs-pow-full", "tor-hsservice/hs-pow-full"]

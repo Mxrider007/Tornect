@@ -43,7 +43,7 @@ use crate::error::{Result, SignalError};
 const KEYSTORE_SUBDIR: &str = "keystore";
 
 /// Keystore directory (`ArtiPath` prefix) of onion-service keys
-/// (`tor-hsservice-0.45.0/src/keys.rs`: every specifier has `prefix = "hss"`).
+/// (`tor-hsservice-0.49.0/src/keys.rs`: every specifier has `prefix = "hss"`).
 const HSS_KEY_PREFIX: &str = "hss";
 
 /// Expand a seed into `scalar ‖ prefix` exactly as RFC 8032 §5.1.5 does:
@@ -137,7 +137,7 @@ fn state_dir_for(state_dir: &Path, nickname: &HsNickname) -> PathBuf {
 /// under the same nickname cannot happen through Tornect (the nickname embeds
 /// the ID) and is refused rather than overwritten: Arti reads blinded and
 /// descriptor-signing keys back from the keystore instead of re-deriving them
-/// (`tor-hsservice-0.45.0/src/publish/reactor.rs` `read_blind_id_keypair`), so
+/// (`tor-hsservice-0.49.0/src/publish/reactor.rs` `read_blind_id_keypair`), so
 /// keys derived from the old identity would publish a wrong descriptor.
 pub(crate) fn install_identity_key(
     tor_config: &TorClientConfig,
@@ -212,7 +212,7 @@ pub(crate) fn forget_identity_in(
     let keystore_err = |e: tor_keymgr::Error| SignalError::Keystore(e.to_string());
 
     // Lock first. A running host holds `hss/<nickname>.lock` for its lifetime
-    // (`tor-hsservice-0.45.0/src/lib.rs` 312, `acquire_instance`); the native
+    // (`tor-hsservice-0.49.0/src/lib.rs` 315, `acquire_instance`); the native
     // keystore has no lock of its own (docs/research/arti.md §11), so this is
     // the only way to know the keys are not in use. The lock is held across
     // the whole removal: a host launched meanwhile fails to start ("already

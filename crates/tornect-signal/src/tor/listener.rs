@@ -12,12 +12,12 @@
 //! * [`MAX_LIVE_CIRCUITS`] established rendezvous circuits. A circuit with no open
 //!   signaling stream for [`CIRCUIT_IDLE_TIMEOUT`] is dropped, which closes it:
 //!   the stream `RendRequest::accept` returns owns the rendezvous tunnel
-//!   (`tor-hsservice-0.45.0/src/req.rs` 233–241).
+//!   (`tor-hsservice-0.49.0/src/req.rs` 233–241).
 //! * A request that is not `BEGIN` on one of the three served ports —
 //!   [`SIGNALING_PORT`], [`MEDIA_PORT`] (a session's media stream) and
 //!   [`SERVICES_PORT`] (its services stream) — destroys its circuit
 //!   (`StreamRequest::shutdown_circuit`), exactly what Arti's own reverse proxy
-//!   does for an unmatched port (`tor-hsrproxy-0.45.0/src/proxy.rs` 225–250).
+//!   does for an unmatched port (`tor-hsrproxy-0.49.0/src/proxy.rs` 225–250).
 //!   Rejected streams never count toward `max_concurrent_streams_per_circuit`, so
 //!   without this one circuit could probe every virtual port. The media and
 //!   services ports are accepted like signaling (the listener has no peer
@@ -34,7 +34,7 @@
 //! * Writes on an [`OnionStream`], host or client side, fail with `TimedOut`
 //!   after [`STREAM_WRITE_TIMEOUT`] without progress. Arti sends stream data
 //!   only while the peer's flow-control window is open
-//!   (`tor-proto-0.45.0/src/stream/flow_ctrl/window/state.rs` `can_send`,
+//!   (`tor-proto-0.49.0/src/stream/flow_ctrl/window/state.rs` `can_send`,
 //!   `client/reactor/circuit/circhop.rs` 127–137), so a peer that withholds
 //!   `SENDME`s would otherwise pin the writing task — and, on the host, through
 //!   the stream's guard the circuit's slot — forever. Every protocol on the
@@ -47,18 +47,19 @@
 //! * **PoW on — [`Admission::Backpressure`]**: the accept loop reserves a slot
 //!   *before* it polls Arti's request stream, so the overflow stays in Arti's
 //!   own queue. That queue is effort-ordered (highest proof-of-work first,
-//!   oldest first among equals, `tor-hsservice-0.45.0/src/pow/v1.rs` 782–803),
-//!   bounded by `pow_rend_queue_depth` (the lowest-effort entry is dropped when
-//!   it is full, 1169–1177) and expired after `hs_pow_v1_service_intro_timeout`
-//!   (300 s, 1200–1248). Its occupancy is also the only load signal Arti's
+//!   oldest first among equals, `tor-hsservice-0.49.0/src/pow/v1.rs` 793–814),
+//!   bounded by `pow_rend_queue_depth` (a newcomer is inserted first, then the
+//!   lowest-effort entry is dropped when the queue is over its depth, 1183–1192)
+//!   and expired after `hs_pow_v1_service_intro_timeout`
+//!   (300 s, 1215–1263). Its occupancy is also the only load signal Arti's
 //!   control loop has: the suggested effort published in the descriptor can rise
 //!   only for periods in which the queue was non-empty (`update_suggested_effort`,
-//!   968–1036, every 300 s; a request leaves the queue exactly when the consumer
-//!   polls `next()`, 1254–1272). A loop that drained the queue eagerly and
+//!   979–1047, every 300 s; a request leaves the queue exactly when the consumer
+//!   polls `next()`, 1269–1287). A loop that drained the queue eagerly and
 //!   dropped the overflow itself would therefore keep the effort at zero and
 //!   hand admission to first-come budgets with no effort ordering (third
 //!   security review, high). An Arti client whose attempt *fails* retries with
-//!   a proof of work of at least effort 8 (`tor-hsclient-0.45.0/src/pow/v1.rs`
+//!   a proof of work of at least effort 8 (`tor-hsclient-0.49.0/src/pow/v1.rs`
 //!   30, 73–80, `connect.rs` 1093), which is dequeued before every request
 //!   without one — but only inside one connect attempt series: the
 //!   `HsPowClient` is created per series from the descriptor's suggested
@@ -67,7 +68,7 @@
 //!   rendezvous-completion timeout (`connect.rs` 1481–1518). What that means
 //!   for Tornect's own client is in the residual exposure below.
 //! * **PoW off — [`Admission::Drop`]**: Arti's queue is then an unbounded FIFO
-//!   (`queue_pow_disabled`, 853, 1189), so the loop drains it eagerly and drops
+//!   (`queue_pow_disabled`, 864, 1204), so the loop drains it eagerly and drops
 //!   what finds no slot. Rejecting a `RendRequest` is free (arti.md §8.3).
 //!
 //! What these bounds do **not** do: an unauthenticated peer that keeps talking
@@ -101,23 +102,23 @@
 //! Pareto estimator answers with the 60 s `cbtinitialtimeout` fallback scaled
 //! by circuit length — 3 × 150 s + ≈ 40 s, ≈ 8 min — until its persisted
 //! history holds `cbtmincircs` = 100 build times
-//! (`tor-circmgr-0.45.0/src/timeouts/pareto.rs` 524–533, 617–638; the nine
+//! (`tor-circmgr-0.49.0/src/timeouts/pareto.rs` 524–533, 617–638; the nine
 //! logged `tornect ping` runs of the evidence note left 55 in
 //! `target/tornect-test/h2`). `super::CONNECT_TIMEOUT` (60 s) bounds the whole
 //! `TorNode::connect`, the CLI does not retry a `Timeout`, and every `connect`
 //! uses a fresh isolation group, so Arti starts it from a blank per-service
 //! record and a new `HsPowClient` at the descriptor's suggested effort
-//! (`tor-hsclient-0.45.0/src/state.rs` 561, `connect.rs` 929): the effort
+//! (`tor-hsclient-0.49.0/src/state.rs` 550, `connect.rs` 929): the effort
 //! resets on every call. The effort ≥ 8 retry therefore fires only when an
 //! attempt fails *fast* inside one `connect` (a stale intro point's
 //! `NOT_RECOGNIZED`, seen live) or once the estimator is warm enough for the
 //! rendezvous wait to end inside the 60 s. Meanwhile an honest effort-0
 //! request is the youngest of its effort class — behind every older no-PoW
 //! request, and the first displaced when the 1024-deep queue overflows
-//! (`pop_first`, `pow/v1.rs` 1169–1177) — so a cold client sees `Timeout` for
+//! (`pop_first`, `pow/v1.rs` 1183–1192) — so a cold client sees `Timeout` for
 //! as long as the flood lasts, without ever solving (unless *other* clients'
 //! proofs lift the published effort above zero — only PoW-bearing arrivals
-//! count, `pow/v1.rs` 1150–1158 — which a fresh `connect` then solves at on
+//! count, `pow/v1.rs` 1163–1171 — which a fresh `connect` then solves at on
 //! its first attempt). The listener cannot fix this: it takes what Arti hands
 //! it, in effort order. The fix is client-side
 //! and tracked in decision M1-4 for the envelope track: retries under a longer
@@ -177,7 +178,7 @@ pub const MAX_CONCURRENT_HANDSHAKES: usize = 32;
 
 /// Upper bound on one rendezvous handshake (`RendRequest::accept`). Arti already
 /// bounds it by `hs_service_rendezvous_failures_max` (= 2) circuit-build
-/// attempts (`tor-hsservice-0.45.0/src/rend_handshake.rs` 322–345), but a
+/// attempts (`tor-hsservice-0.49.0/src/rend_handshake.rs` 322–345), but a
 /// build attempt can wait the circuit timeout estimator's full initial 60 s.
 /// A handshake still running after 30 s has a client at or past its own 60 s
 /// connect budget (`super::CONNECT_TIMEOUT`, which also covers its descriptor
@@ -736,11 +737,13 @@ const SERVED_PORTS: [u16; 3] = [SIGNALING_PORT, MEDIA_PORT, SERVICES_PORT];
 
 /// The port of a stream request the listener accepts: `BEGIN` on one of
 /// [`SERVED_PORTS`]. `None` for anything else (another port, `BEGIN_DIR`,
-/// `RESOLVE`), which destroys the circuit.
+/// `RESOLVE`), which destroys the circuit. A `BEGIN` for port 0 never gets
+/// here: Arti's cell decoder refuses it (`tor-cell-0.49.0/src/relaycell/msg.rs`
+/// 285–326, `Begin::port` is a `NonZero<u16>`).
 fn admitted_port(request: &IncomingStreamRequest) -> Option<u16> {
     match request {
-        IncomingStreamRequest::Begin(begin) if SERVED_PORTS.contains(&begin.port()) => {
-            Some(begin.port())
+        IncomingStreamRequest::Begin(begin) if SERVED_PORTS.contains(&begin.port().get()) => {
+            Some(begin.port().get())
         }
         _ => None,
     }
@@ -1133,8 +1136,10 @@ mod tests {
     }
 
     fn begin(port: u16) -> IncomingStreamRequest {
-        let flags = tor_cell::relaycell::msg::BeginFlags::from(0_u32);
-        IncomingStreamRequest::Begin(tor_cell::relaycell::msg::Begin::new("", port, flags).unwrap())
+        use tor_cell::relaycell::msg::{Begin, BeginAddr, BeginFlags};
+        let port = std::num::NonZero::new(port).expect("a BEGIN names a non-zero port");
+        let flags = BeginFlags::from(0_u32);
+        IncomingStreamRequest::Begin(Begin::new(BeginAddr::empty().encode(), port, flags))
     }
 
     #[test]
@@ -1148,7 +1153,8 @@ mod tests {
         }
         // Every other port destroys the circuit: one more served port would be
         // one more way to probe, and an old peer's port must stay refused.
-        for port in 0..=u16::MAX {
+        // Port 0 cannot be built since Arti 0.49 (its decoder refuses it).
+        for port in 1..=u16::MAX {
             assert_eq!(
                 admitted_port(&begin(port)).is_some(),
                 (4000..=4002).contains(&port),
