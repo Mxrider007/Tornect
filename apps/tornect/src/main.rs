@@ -1210,8 +1210,15 @@ fn cmd_config(paths: &Paths, action: ConfigAction) -> anyhow::Result<()> {
 /// memory as `config.toml` would hold them. Nothing is written: the text
 /// holds the private bridge lines, and a file under the shared temporary
 /// directory is one another account can read or take the name of first.
+/// Keys the file holds that no setting reads are named first, as comments
+/// (audit core-storage-5).
 fn config_show(paths: &Paths) -> anyhow::Result<String> {
-    Ok(Config::load(&paths.config_file())?.to_toml()?)
+    let cfg = Config::load(&paths.config_file())?.to_toml()?;
+    let unknown: String = unknown_key_lines(&paths.config_file())
+        .iter()
+        .map(|line| format!("# {line}\n"))
+        .collect();
+    Ok(format!("{unknown}{cfg}"))
 }
 
 /// `tornect doctor`'s lines for the retired keys `config.toml` sets to
@@ -1223,6 +1230,20 @@ fn retired_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
             tornect_core::config::retired_keys_set(&text)
                 .iter()
                 .map(tornect_core::config::RetiredKey::line)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `tornect doctor`'s lines for the keys `config.toml` holds that no setting
+/// reads (audit core-storage-5): misspelled or misplaced, named by their
+/// path, never their value.
+fn unknown_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(cfg_path)
+        .map(|text| {
+            tornect_core::config::unknown_keys_set(&text)
+                .iter()
+                .map(tornect_core::config::UnknownKey::line)
                 .collect()
         })
         .unwrap_or_default()
@@ -1273,7 +1294,10 @@ fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
         ),
         Err(e) => println!("config: {} [ERROR: {e}]", cfg_path.display()),
     }
-    for line in retired_key_lines(&cfg_path) {
+    for line in retired_key_lines(&cfg_path)
+        .into_iter()
+        .chain(unknown_key_lines(&cfg_path))
+    {
         println!("{line}");
     }
     let tor = Config::load(&cfg_path).map(|c| c.tor).unwrap_or_default();
@@ -1369,6 +1393,42 @@ mod tests {
         assert_eq!(shown, std::fs::read_to_string(paths.config_file()).unwrap());
         assert!(shown.contains("192.0.2.7:443"), "{shown}");
         assert_eq!(left.unwrap(), "not Tornect's");
+    }
+
+    /// Audit core-storage-5: `tornect doctor` and `tornect config show` name
+    /// a misspelled or misplaced key by its path, never its value; the show
+    /// stays TOML (the names are comments), and the settings still load.
+    #[test]
+    fn doctor_and_config_show_name_unknown_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = tornect_core::Paths::from_home(home.path());
+        std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            "paranoid = true\n[network]\nparnoid = \"secret-value\"\n",
+        )
+        .unwrap();
+        let lines = super::unknown_key_lines(&paths.config_file());
+        assert_eq!(
+            lines,
+            [
+                "config: unknown key network.parnoid (ignored)",
+                "config: unknown key paranoid (ignored; it belongs under [network])",
+            ]
+        );
+        let shown = super::config_show(&paths).unwrap();
+        assert!(
+            shown.starts_with(
+                "# config: unknown key network.parnoid (ignored)\n# config: unknown key \
+                 paranoid (ignored; it belongs under [network])\n"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("secret-value"), "{shown}");
+        assert!(shown.contains("paranoid = false"), "{shown}");
+        let again = home.path().join("shown.toml");
+        std::fs::write(&again, &shown).unwrap();
+        assert!(!tornect_core::Config::load(&again).unwrap().network.paranoid);
     }
 
     /// The monitors design §2: `tornect connect <id> --screen N` takes a

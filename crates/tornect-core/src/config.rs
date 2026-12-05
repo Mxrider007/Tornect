@@ -1,7 +1,10 @@
 //! User configuration (`config.toml`).
 //!
 //! Every field has a default so a missing file or a partial file is valid; unknown
-//! keys are ignored so newer configs still load in older builds. Security-relevant
+//! keys are ignored so newer configs still load in older builds, and named by
+//! their path in a warning, `tornect doctor` and `tornect config show`
+//! ([`unknown_keys_set`]): a misspelled or misplaced switch is not believed
+//! on while it is off. Security-relevant
 //! behaviour that `docs/PLAN.md` §B.6 makes mandatory (persistent sharing
 //! indicator, session logging of consent decisions) is deliberately *not*
 //! configurable here.
@@ -681,6 +684,147 @@ pub fn retired_keys_set(text: &str) -> Vec<RetiredKey> {
         .collect()
 }
 
+/// A key `config.toml` holds that no setting reads (audit core-storage-5):
+/// misspelled, or put in the wrong table. It loads and changes nothing, and
+/// the next save of the settings leaves it out, so a privacy switch put
+/// there (`paranoid`, `lan_only`, `direct_with_bridges`) would otherwise be
+/// believed on while it is off. Named by its path only, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownKey {
+    /// `table.key`, as `config.toml` names it; a part that is not a bare key
+    /// is quoted. An unknown table is named alone, not each key in it.
+    pub path: String,
+    /// Where a setting of that name belongs, when there is one elsewhere:
+    /// `under [network]`, or `at the top, before any table`.
+    pub belongs: Option<String>,
+}
+
+impl UnknownKey {
+    /// The line `tornect doctor` prints, and the warning a load logs.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match &self.belongs {
+            Some(place) => format!(
+                "config: unknown key {} (ignored; it belongs {place})",
+                self.path
+            ),
+            None => format!("config: unknown key {} (ignored)", self.path),
+        }
+    }
+}
+
+/// Every key [`Config`] reads, as a table: the defaults with the optional
+/// keys set (a `None` is not written), and the retired keys
+/// ([`RETIRED_KEYS`], named by [`retired_keys_set`] instead).
+fn known_keys() -> toml::Table {
+    let mut full = Config::default();
+    full.network.direct_port = Some(MIN_DIRECT_PORT);
+    full.tor.pt_path = Some(PathBuf::from("lyrebird"));
+    let mut known = toml::Value::try_from(&full)
+        .ok()
+        .and_then(|v| v.as_table().cloned())
+        .unwrap_or_default();
+    for key in RETIRED_KEYS {
+        if let Some((section, name)) = key.name.split_once('.')
+            && let Some(table) = known.get_mut(section).and_then(toml::Value::as_table_mut)
+        {
+            table.insert(name.to_owned(), toml::Value::Boolean(false));
+        }
+    }
+    known
+}
+
+/// `key` as a part of a path: bare when TOML allows it, else quoted.
+fn path_part(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        key.to_owned()
+    } else {
+        format!("{key:?}")
+    }
+}
+
+/// Where a key named `name` belongs in `known`, if anywhere.
+fn belongs(known: &toml::Table, name: &str) -> Option<String> {
+    let mut places = Vec::new();
+    if known.get(name).is_some_and(|v| !v.is_table()) {
+        places.push("at the top, before any table".to_owned());
+    }
+    for (section, value) in known {
+        if value.as_table().is_some_and(|t| t.contains_key(name)) {
+            places.push(format!("under [{section}]"));
+        }
+    }
+    (!places.is_empty()).then(|| places.join(" or "))
+}
+
+/// The keys of `actual` that `known` does not hold, below `prefix`.
+fn walk_unknown(
+    actual: &toml::Table,
+    known: &toml::Table,
+    top: &toml::Table,
+    prefix: &str,
+    out: &mut Vec<UnknownKey>,
+) {
+    for (key, value) in actual {
+        let path = if prefix.is_empty() {
+            path_part(key)
+        } else {
+            format!("{prefix}.{}", path_part(key))
+        };
+        match known.get(key) {
+            None => out.push(UnknownKey {
+                path,
+                belongs: belongs(top, key),
+            }),
+            Some(expected) => {
+                if let (Some(actual), Some(expected)) = (value.as_table(), expected.as_table()) {
+                    walk_unknown(actual, expected, top, &path, out);
+                }
+            }
+        }
+    }
+}
+
+/// The keys `text`, a `config.toml`, holds that no setting reads
+/// ([`UnknownKey`]), sorted by path. The retired keys are not among them
+/// ([`retired_keys_set`]). A file that does not parse names none; its load
+/// fails with its own message.
+#[must_use]
+pub fn unknown_keys_set(text: &str) -> Vec<UnknownKey> {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return Vec::new();
+    };
+    let known = known_keys();
+    let mut out = Vec::new();
+    walk_unknown(&table, &known, &known, "", &mut out);
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Log each unknown key `text` holds ([`unknown_keys_set`]) as a warning,
+/// once per file and process, by its path only.
+fn warn_unknown_keys(path: &Path, text: &str) {
+    static WARNED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let set = unknown_keys_set(text);
+    if set.is_empty() {
+        return;
+    }
+    let first = WARNED
+        .lock()
+        .map(|mut warned| warned.insert(path.to_path_buf()))
+        .unwrap_or(true);
+    if first {
+        for key in set {
+            tracing::warn!("{}", key.line());
+        }
+    }
+}
+
 /// Log each retired key `text` sets ([`retired_keys_set`]) as a warning,
 /// once per file and process: the window and a command load the file
 /// several times.
@@ -705,8 +849,9 @@ fn warn_retired_keys(path: &Path, text: &str) {
 impl Config {
     /// Load from `path`; a missing file yields the defaults. An earlier
     /// default the file still holds is read as today's
-    /// ([`Network::migrate_defaults`]); a retired key set to `true` is
-    /// logged as a warning ([`retired_keys_set`]).
+    /// ([`Network::migrate_defaults`]); a retired key set to `true` and an
+    /// unknown key are logged as warnings ([`retired_keys_set`],
+    /// [`unknown_keys_set`]).
     pub fn load(path: &Path) -> Result<Self> {
         let text = match fs_err::read_to_string(path) {
             Ok(t) => t,
@@ -718,6 +863,7 @@ impl Config {
             source: Box::new(crate::error::TomlError::new(&text, &source)),
         })?;
         warn_retired_keys(path, &text);
+        warn_unknown_keys(path, &text);
         cfg.network.migrate_defaults();
         cfg.validate()?;
         Ok(cfg)
@@ -1059,6 +1205,97 @@ crash_dumps = true
         );
         assert!(logged.contains("WARN"), "{logged}");
         assert!(logged.contains(&set[0].line()), "{logged}");
+    }
+
+    /// Audit core-storage-5: a misplaced or misspelled key, a privacy switch
+    /// above all, is named by its path (never its value), with where it
+    /// belongs when it is a known key in the wrong table; the file still
+    /// loads, and the switch keeps its default. Every key a save writes,
+    /// the optional ones and the retired ones are not unknown.
+    #[test]
+    fn unknown_keys_are_named_by_their_path() {
+        use std::sync::{Arc, Mutex};
+
+        let text = "paranoid = true\n\n[network]\nparnoid = true\n\n[tor]\nlan_only = true\n\
+                    \n[nested.deeper]\nx = 1\n\n[general]\nautostart = true\n";
+        let unknown = unknown_keys_set(text);
+        assert_eq!(
+            unknown.iter().map(|k| k.path.as_str()).collect::<Vec<_>>(),
+            ["nested", "network.parnoid", "paranoid", "tor.lan_only"]
+        );
+        assert_eq!(unknown[0].line(), "config: unknown key nested (ignored)");
+        assert_eq!(
+            unknown[1].line(),
+            "config: unknown key network.parnoid (ignored)"
+        );
+        assert_eq!(
+            unknown[2].line(),
+            "config: unknown key paranoid (ignored; it belongs under [network])"
+        );
+        assert_eq!(
+            unknown[3].line(),
+            "config: unknown key tor.lan_only (ignored; it belongs under [network])"
+        );
+        assert_eq!(
+            unknown_keys_set("[network]\nversion = 2\n")[0].line(),
+            "config: unknown key network.version (ignored; it belongs at the top, before any \
+             table)"
+        );
+        assert!(unknown_keys_set(&Config::default().to_toml().unwrap()).is_empty());
+        let mut full = Config::default();
+        full.network.direct_port = Some(40_000);
+        full.tor.pt_path = Some(PathBuf::from("/opt/lyrebird"));
+        assert!(unknown_keys_set(&full.to_toml().unwrap()).is_empty());
+        assert!(unknown_keys_set("not = [toml").is_empty());
+        assert_eq!(
+            unknown_keys_set("[network.paranoid]\nx = 1\n")
+                .iter()
+                .map(|k| k.path.as_str())
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new(),
+            "a table where a value goes fails to parse instead"
+        );
+        assert_eq!(
+            unknown_keys_set("[\"odd key\"]\n\"a.b\" = 1\n")[0].path,
+            "\"odd key\""
+        );
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let secret = "obfs4 192.0.2.7:443 SECRETVALUE";
+        std::fs::write(
+            &path,
+            format!("paranoid = true\n[tor]\nbridge_line = \"{secret}\"\n"),
+        )
+        .unwrap();
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let cfg = Config::load(&path).unwrap();
+            assert!(!cfg.network.paranoid);
+            Config::load(&path).unwrap();
+        });
+        let logged = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logged.matches("unknown key").count(), 2, "{logged}");
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(logged.contains("unknown key tor.bridge_line"), "{logged}");
+        assert!(!logged.contains("SECRETVALUE"), "{logged}");
+        assert!(!logged.contains("192.0.2.7"), "{logged}");
     }
 
     /// A8 (§B.8.15): policy never lives in `config.toml` — an `[unattended]` table is
