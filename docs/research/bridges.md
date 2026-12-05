@@ -6,6 +6,8 @@ Full report with every citation and verbatim evidence files:
 `/home/mx/kore_project_V3/agents/devops/reports/sub/2026-09-21_SUB_RESEARCH_VERIFIER_tor_bridges.md`
 (+ `…/2026-09-21_tor_bridges_evidence/`). Decision: `docs/notes/decisions.md` M1-38.
 Code: `crates/tornect-signal/src/tor/bridges.rs`, `TorNode::start_auto`.
+Update 2026-12-05: Tornect pins Arti 0.49.0. Bridge-line parsing (`tor-guardmgr` `bridge/`) and the `tor-ptmgr`
+transport configuration are unchanged from 0.45 (`update-2026-12-arti.md` §3.2, §8); the citations below stay 0.45's.
 
 ## 1. Arti 0.45 API
 

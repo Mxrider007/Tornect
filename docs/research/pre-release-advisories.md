@@ -137,6 +137,12 @@ directory, which already means code running as that user, or administrative acce
 file a peer wrote; the cache is filled by Arti's own parsing of directory documents, not by copying files. Residual
 effect: an uninitialized-memory read in the process that opened it, local only. The ignore holds until Tornect adopts Arti 0.49 or later (open task); re-check it at every Arti update.
 
+**Update 2026-12-05: closed.** Tornect moved to Arti 0.49.0 and an explicit `cargo update -p rusqlite` took rusqlite
+0.42.0 with libsqlite3-sys 0.40.0, which bundles SQLite 3.54.1 (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.h` line 149);
+`deny.toml`'s ignore is removed and `cargo deny --offline --locked check` passes without it. The same update took
+Arti off curve25519-dalek 4.1.3: it is now reached through opaque-ke 4.0.1 and voprf 0.5.0 only, so the
+RUSTSEC-2026-0620 ignore and its xtask guard stay for those two (`update-2026-12-arti.md` §5, §6).
+
 ## 3a. Review round 1 (2026-12-01): the guard after the build, and the fuzz lock
 
 - SR1-L1: `xtask/src/avx512.rs` `check` now also probes `$RUSTC_WRAPPER $RUSTC -vV` (as `rustc_version` does), refuses
@@ -149,6 +155,9 @@ effect: an uninitialized-memory read in the process that opened it, local only. 
   on `fuzz/` (`--manifest-path fuzz/Cargo.toml`, deny.toml of the root) still reports seven advisories there (ctutils,
   rustls-webpki, tokio, zstd, zstd-safe, zstd-sys: RUSTSEC-2026-0385, -0382, -0386, -0391, -0398, -0403, and -0410, the wasm32 shim of zstd-sys 2.0.16): the fuzz lock is stale beyond the
   three advisories of this round; nothing of it ships.
+  Update 2026-12-05: with the move to Arti 0.49 the fuzz lock was re-seeded from the workspace lock (every shared crate at
+  the workspace's version); cargo-deny on `fuzz/` now reports no advisory. The `--cfg curve25519_dalek_backend="serial"`
+  rule for nightly fuzz runs stays: opaque-ke and voprf still bring 4.1.3.
 
 ## 3b. Review round 2 (2026-12-01)
 

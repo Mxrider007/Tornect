@@ -5,12 +5,32 @@ Date: 2026-08-28. Verified against crates.io API, the extracted crate sources un
 Project release blog, and three compile probes plus one live-network run on this VM (`/tmp/probe-arti`, `/tmp/probe-arti-exp`, see §4, §17).
 Every claim below cites a URL or a path into the extracted crate source.
 
+> **Update 2026-12-05: Tornect now pins Arti 0.49.0** (Arti 2.9.0, 2026-12-01). This note
+> was written against 0.45.0 and its file:line citations stay as they were; what moved
+> between 0.45 and 0.49, and what Tornect changed for it, is in
+> [`update-2026-12-arti.md`](update-2026-12-arti.md). In short, where this note is no
+> longer true:
+> - every pin is `=0.49.0`, `safelog` is `0.10`, MSRV is 1.92 (§0, §1);
+> - the `flowctl-cc` and `counter-galois-onion` features no longer exist: congestion
+>   control and CGO are always on since 0.46 (§0, §2.1, §2.2);
+> - `tor_cell::relaycell::msg::Begin::port()` returns `NonZero<u16>` and `Begin::new`
+>   takes an `EncodedBeginAddr` and a `NonZero<u16>` and returns `Self`; a BEGIN for
+>   port 0 is refused by Arti's cell decoder (§8.3);
+> - the directory cache's bundled SQLite is 3.54.1 (`libsqlite3-sys` 0.40.0 under
+>   `rusqlite` 0.42.0), no longer 3.51.3 (§4.1);
+> - an onion service also creates `hss/<nickname>/bad_hsdescs/` at launch (§6);
+> - the keystore, state and cache formats did not change: a home written by 0.45 keeps its
+>   Tornect ID under 0.49 (checked live on 2026-12-05 with the slice.2 release binary,
+>   `update-2026-12-arti.md` §11).
+
 ---
 
 ## 0. TL;DR for implementers
 
 ```toml
 # crates/tornect-signal/Cargo.toml  (exact pins; all arti sub-crates share one version)
+# As written on 2026-08-28 (0.45.0). Since 2026-12-05 every pin is "=0.49.0",
+# safelog is "0.10", and "flowctl-cc" is gone from the list (always on since 0.46).
 [dependencies]
 arti-client   = { version = "=0.45.0", default-features = false, features = [
     "tokio", "rustls", "compression", "flowctl-cc", "static-sqlite",
@@ -100,7 +120,7 @@ explicitly plus `rustls`.
 | `tokio` | `tor-async-utils/tokio`, `tor-rtcompat/tokio`, `tor-proto/tokio` | stable | **on** |
 | `rustls` | `tor-rtcompat/rustls`, `__is_nonadditive` | stable, "not currently included in `full`" (README line 269) | **on** |
 | `compression` | `tor-dirmgr/compression` → `tor-dirclient/{xz,zstd}` → `async-compression/{xz,zstd}` | stable; "Requires a C compiler" (README line 250) | **on** (see §4: builds from source, no system libs) |
-| `flowctl-cc` | `tor-circmgr/flowctl-cc` | stable since 2.4.0, default since 2.5.0 | on |
+| `flowctl-cc` | `tor-circmgr/flowctl-cc` | stable since 2.4.0, default since 2.5.0; **removed in 0.46** (always on) | on until 0.45; not listed since the 0.49 update |
 | `static-sqlite` | `tor-dirmgr/static` → `rusqlite/bundled` | `__is_nonadditive` build flag | **on** — required here (no `libsqlite3-dev`) |
 | `onion-service-service` | `tor-hsservice`, `tor-hscrypto`, `tor-persist/state-dir`, `keymgr` | **stable** (non-experimental since Arti 1.2.0) | **on** |
 | `onion-service-client` | `tor-hsclient`, `tor-hscrypto` | **stable** | **on** |
@@ -458,6 +478,8 @@ life of the host.
   `shutdown_circuit(self)` (288) tears down the whole rendezvous circuit.
 - `IncomingStreamRequest::Begin(begin)` with `begin.port() -> u16`
   (`tor-proto/src/stream/incoming.rs` 179; `tor-cell/src/relaycell/msg.rs` 235).
+  Since 0.49: `begin.port() -> NonZero<u16>` (`tor-cell-0.49.0/src/relaycell/msg.rs` 248),
+  and the decoder refuses port 0 (285-326).
 - `Connected::new_empty()` (`tor-cell/src/relaycell/msg.rs` 594),
   `End::new_with_reason(EndReason::DONE)` (499).
 - `DataStream` (`tor-proto/src/client/stream/data.rs`) implements **both**

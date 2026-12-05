@@ -17,7 +17,7 @@ different crates):
 | stack | rand_core | digest / sha2 / hmac / hkdf | dalek | who forces it on us |
 |---|---|---|---|---|
 | **new** (use for everything we write) | **0.10** | digest **0.11**, sha2 **0.11**, hmac **0.13**, hkdf **0.13**, sha3 **0.12** | ed25519-dalek **3.0.0**, x25519-dalek **3.0.0**, curve25519-dalek **5.0.0** | our own code; argon2 0.6; blake3 1.8 (`digest` opt) |
-| **old** (transitive only) | 0.6 (+ rand 0.8) | digest 0.10, sha2 0.10, hmac 0.12, hkdf 0.12, sha3 0.10 | ed25519-dalek 2.2, x25519-dalek 2.0, curve25519-dalek 4.1 | **opaque-ke 4.0.1** (argon2 **0.5**, rand 0.8, voprf 0.5) and **Arti 0.45** (`tor-llcrypto`) |
+| **old** (transitive only) | 0.6 (+ rand 0.8) | digest 0.10, sha2 0.10, hmac 0.12, hkdf 0.12, sha3 0.10 | ed25519-dalek 2.2, x25519-dalek 2.0, curve25519-dalek 4.1 | **opaque-ke 4.0.1** (argon2 **0.5**, rand 0.8, voprf 0.5) and **Arti 0.45** (`tor-llcrypto`; since the move to Arti 0.49 on 2026-12-05 tor-llcrypto is on the new line, ed25519-dalek 3 / x25519-dalek 3 / curve25519-dalek 5.1, `update-2026-12-arti.md` §5) |
 
 Verified-to-resolve `Cargo.toml` (probe built and ran green on this VM, §14):
 
@@ -49,6 +49,7 @@ rand_core_06     = { package = "rand_core", version = "0.6" }  # for the RNG ada
 # ---- Arti types for onion addresses (already in the tree via arti-client) ----
 tor-hscrypto     = "=0.45.0"           # HsId: FromStr + DisplayRedacted for "<56 base32>.onion"
 safelog          = "0.9"               # DisplayRedacted trait (HsId has no plain Display)
+# Since 2026-12-05: tor-hscrypto "=0.49.0" and safelog "0.10" (update-2026-12-arti.md §2).
 ```
 
 Key facts (all verified below):

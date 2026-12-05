@@ -414,6 +414,11 @@ window? Read from the sources this build compiles (`Cargo.lock`: arti-client, to
 tor-hsservice, tor-hsclient, tor-cell all 0.45.0) and the features `cargo tree -p tornect-signal -e features`
 lists (2026-10-26). Not measured on the network (no Tor egress here); the live row of step 29 measures it.
 
+Re-read for Arti 0.49.0 (2026-12-05, source only): `flowctl-cc` is no longer a feature (always on since 0.46);
+`hsc-negotiate-extensions` / `hss-negotiate-extensions` still exist, still `__is_experimental` and still off in
+Tornect's build; `tor-hsclient` `caps.rs` is identical to 0.45 and `tor-hsservice` `caps.rs` differs by one lint
+attribute. The answer below therefore still holds for 0.49.
+
 ### R4.1 What the build enables
 
 - The workspace turns on arti-client `flowctl-cc` (`Cargo.toml`), which reaches `tor-proto/flowctl-cc` and
