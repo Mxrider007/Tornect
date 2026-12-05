@@ -74,7 +74,15 @@ struct Named {
     /// start of its ID when it has none).
     names: Vec<String>,
     cached: Option<(Words, Identicon)>,
+    /// The host device key its pin holds (`PAIR_ACCEPT.host_device_pk`,
+    /// pinned after a SAS-confirmed pairing): the key the computer answered
+    /// with as a host, and the key it asks with as a client.
+    host_device: Option<[u8; 32]>,
 }
+
+/// How many entries of [`Recognizer::saved_set`] are this computer's own,
+/// first: its device key's and its address's.
+const MY_ENTRIES: usize = 2;
 
 impl Recognizer {
     /// The words of the Tornect home `paths`, which is `me`.
@@ -142,7 +150,7 @@ impl Recognizer {
         if pinned {
             return self.pinned_sheet(key);
         }
-        self.unpinned_sheet(self.pacer.derive(key, Role::Device), declared)
+        self.unpinned_sheet(key, self.pacer.derive(key, Role::Device), declared)
     }
 
     /// What a pairing sheet shows about `device` (as `pairing_sheet` in the
@@ -162,7 +170,7 @@ impl Recognizer {
             return Some(self.pinned_sheet(key));
         }
         let h = self.pacer.derive_unless(gone, key, Role::Device)?;
-        Some(self.unpinned_sheet(h, declared))
+        Some(self.unpinned_sheet(key, h, declared))
     }
 
     /// The pacer every key nobody saved is derived through.
@@ -186,15 +194,30 @@ impl Recognizer {
     /// entry. When a file holding saved entries could not be read and none of
     /// the entries that could be read matches, the alarm could not compare,
     /// and it counts as fired (F-4): the sheet then takes only the typed code.
-    fn unpinned_sheet(&self, h: Stretched, declared: &str) -> Recognition {
+    ///
+    /// Audit core-storage-2: `key`, which the request's HELLO proved, is
+    /// not compared with the computer whose pin holds it as its host device
+    /// key: that is the same computer asking in its other role, not a
+    /// look-alike of it. And when this computer still carries its system's
+    /// default name and `declared` reads as that name, this computer's two
+    /// entries are compared without their name: a fresh install anywhere
+    /// declares it, so it tells nothing apart (their words still count, and
+    /// a saved device pinned under that name is still compared by name).
+    fn unpinned_sheet(&self, key: &[u8; 32], h: Stretched, declared: &str) -> Recognition {
         let candidate = Candidate {
             words: h.words(),
             identicon: h.identicon(),
             declared: Some(declared),
         };
-        let (saved, complete) = self.saved_set();
+        let (saved, complete) = self.saved_set_except(Some(key));
+        let mut compared = saved.clone();
+        if self.default_name_declared(declared) {
+            for mine in compared.iter_mut().take(MY_ENTRIES) {
+                mine.name.clear();
+            }
+        }
         let looks_like =
-            words::look_alike(&candidate, &saved).map(|(at, _)| saved[at].name.clone());
+            words::look_alike(&candidate, &compared).map(|(at, _)| saved[at].name.clone());
         Recognition {
             words: h.words(),
             identicon: None,
@@ -278,6 +301,24 @@ impl Recognizer {
     /// paired-device file left its entries out, F-4).
     #[must_use]
     pub fn saved_set(&self) -> (Vec<Saved>, bool) {
+        self.saved_set_except(None)
+    }
+
+    /// Whether this computer still carries its system's default name
+    /// ([`tornect_core::config::default_device_name`]) and `declared` reads
+    /// as it ([`words::skeleton`]).
+    fn default_name_declared(&self, declared: &str) -> bool {
+        self.me.as_ref().is_some_and(|me| {
+            me.name == tornect_core::config::default_device_name()
+                && words::skeleton(declared) == words::skeleton(&me.name)
+        })
+    }
+
+    /// [`Self::saved_set`] without the entries of the device key `asking`:
+    /// the computer whose pin holds it as its host device key, and a paired
+    /// device of that key. This computer's own entries come first
+    /// ([`MY_ENTRIES`]).
+    fn saved_set_except(&self, asking: Option<&[u8; 32]>) -> (Vec<Saved>, bool) {
         let mut saved = Vec::new();
         if let Some(me) = &self.me {
             for (key, role) in [
@@ -294,6 +335,9 @@ impl Recognizer {
         }
         let (named, mut complete) = self.named();
         for named in named {
+            if asking.is_some() && named.host_device.as_ref() == asking {
+                continue;
+            }
             let (words, identicon) = named.cached.unwrap_or_else(|| {
                 let h = self.known.get(named.id.public_key_bytes(), Role::Onion);
                 (h.words(), h.identicon())
@@ -313,6 +357,9 @@ impl Recognizer {
                     TrustedDevices::default()
                 });
             for device in devices.devices {
+                if asking == Some(device.device.public_key_bytes()) {
+                    continue;
+                }
                 let h = self
                     .known
                     .get(device.device.public_key_bytes(), Role::Device);
@@ -403,6 +450,7 @@ impl Recognizer {
                     id,
                     names,
                     cached: entry.and_then(|e| e.cached_words(id.public_key_bytes(), Role::Onion)),
+                    host_device: pin.map(|p| p.host_device_pk),
                 }
             })
             .collect();
@@ -461,14 +509,15 @@ mod tests {
     use super::*;
 
     /// A Tornect home at `dir` with one paired device, "Office PC" (the key
-    /// of seed 0x41), and the words of this computer (seeds 0x11, 0x12).
+    /// of seed 0x41), and the words of this computer (seeds 0x11, 0x12),
+    /// named "Study PC" (a chosen name: no system's default).
     fn home(dir: &std::path::Path) -> (Paths, Recognizer) {
         let paths = Paths::from_home(dir.join("home"));
         let mut devices = TrustedDevices::default();
         devices.pin(device(0x41), "Office PC", 1000);
         devices.save(&paths.trusted_devices_file()).unwrap();
         let me = Me {
-            name: "Linux PC".to_owned(),
+            name: "Study PC".to_owned(),
             onion: HostIdentity::from_seed(&[0x11; 32]).id(),
             device: device(0x12),
         };
@@ -556,8 +605,8 @@ mod tests {
         );
         let like = words.pairing_sheet(&device(0x77), "Office  PC", false);
         assert_eq!(like.looks_like.as_deref(), Some("Office PC"));
-        let me = words.pairing_sheet(&device(0x78), "linux pc", false);
-        assert_eq!(me.looks_like.as_deref(), Some("Linux PC"));
+        let me = words.pairing_sheet(&device(0x78), "study pc", false);
+        assert_eq!(me.looks_like.as_deref(), Some("Study PC"));
     }
 
     /// The alarm compares a saved computer under every name it is known by:
@@ -579,6 +628,70 @@ mod tests {
         assert_eq!(alias.looks_like.as_deref(), Some("Studio"));
         let calm = words.pairing_sheet(&device(0x79), "Kitchen", false);
         assert_eq!(calm.looks_like, None);
+    }
+
+    /// Audit core-storage-2: a computer this one connects to (its pin holds
+    /// that host's device key) later asks to pair in the other role, from
+    /// the same device key, which its HELLO proved, declaring the name it
+    /// is pinned under. It is that saved computer, not a look-alike of it:
+    /// no alarm under any of its names. Another key declaring the same name
+    /// still fires it.
+    #[test]
+    fn a_saved_computer_asking_in_its_other_role_is_no_look_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, words) = home(tmp.path());
+        let host = HostIdentity::from_seed(&[0x31; 32]).id();
+        let its_device = device(0x32);
+        let mut known = KnownHosts::default();
+        known.pin(host, "Workshop PC", *its_device.public_key_bytes(), 1000);
+        known.save(&known_hosts_file(&paths)).unwrap();
+        Store::new(&paths)
+            .name(host, Some(*its_device.public_key_bytes()), "Studio")
+            .unwrap();
+        for declared in ["Workshop PC", "Studio"] {
+            let itself = words.pairing_sheet(&its_device, declared, false);
+            assert_eq!(itself.looks_like, None, "{declared}");
+            assert!(!itself.unchecked, "{declared}");
+            let other = words.pairing_sheet(&device(0x33), declared, false);
+            assert_eq!(other.looks_like.as_deref(), Some(declared), "{declared}");
+        }
+        // The saved computer's key does not hide the other saved entries.
+        let paired = words.pairing_sheet(&its_device, "Office PC", false);
+        assert_eq!(paired.looks_like.as_deref(), Some("Office PC"));
+    }
+
+    /// Audit core-storage-2, the review's note (m2-state item (b)): two
+    /// computers that both still carry this system's default name. The name
+    /// this computer never chose tells nothing apart, so a device declaring
+    /// it is no look-alike of this computer; once this computer has a name
+    /// of its own, declaring that name fires the alarm, and a saved device
+    /// pinned under the default name is still compared by name.
+    #[test]
+    fn the_default_name_alone_is_no_look_alike_of_this_computer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, mut words) = home(tmp.path());
+        let default = tornect_core::config::default_device_name();
+        words.set_name(&default);
+        let fresh = words.pairing_sheet(&device(0x78), &default, false);
+        assert_eq!(fresh.looks_like, None);
+        let shouted = words.pairing_sheet(&device(0x79), &default.to_uppercase(), false);
+        assert_eq!(shouted.looks_like, None);
+        // More than the default name still reads as this computer's.
+        let added = format!("{default} 2");
+        let near = words.pairing_sheet(&device(0x7a), &added, false);
+        assert_eq!(near.looks_like.as_deref(), Some(default.as_str()));
+        // A paired device pinned under the default name is a saved device.
+        let mut devices = TrustedDevices::load(&paths.trusted_devices_file()).unwrap();
+        devices.pin(device(0x42), &default, 1000);
+        devices.save(&paths.trusted_devices_file()).unwrap();
+        let like = words.pairing_sheet(&device(0x7b), &default, false);
+        assert_eq!(like.looks_like.as_deref(), Some(default.as_str()));
+        // A name of its own is compared as before.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, mut words) = home(tmp.path());
+        words.set_name("Study PC");
+        let me = words.pairing_sheet(&device(0x78), "study pc", false);
+        assert_eq!(me.looks_like.as_deref(), Some("Study PC"));
     }
 
     /// W-B3, through the window's consent: a sheet whose alarm fired pairs
@@ -739,8 +852,8 @@ mod tests {
             assert_eq!(seen.looks_like, None, "{damaged}");
             assert!(seen.unchecked && seen.typed_only(), "{damaged}: {seen:?}");
             // A match among the entries that could be read still names it.
-            let like = words.pairing_sheet(&device(0x78), "linux pc", false);
-            assert_eq!(like.looks_like.as_deref(), Some("Linux PC"), "{damaged}");
+            let like = words.pairing_sheet(&device(0x78), "study pc", false);
+            assert_eq!(like.looks_like.as_deref(), Some("Study PC"), "{damaged}");
             assert!(!like.unchecked, "{damaged}");
             let id = HostIdentity::from_seed(&[0x6c; 32]).id();
             assert_eq!(
@@ -985,7 +1098,7 @@ mod tests {
         for said in ["device paired", "host paired", "session accepted"] {
             assert!(text.contains(said), "\"{said}\" not in the log:\n{text}");
         }
-        let mut secrets: Vec<String> = ["Front desk", "Office PC", "Linux PC", "Desk"]
+        let mut secrets: Vec<String> = ["Front desk", "Office PC", "Study PC", "Desk"]
             .map(str::to_owned)
             .to_vec();
         secrets.push(identity.id().short());
