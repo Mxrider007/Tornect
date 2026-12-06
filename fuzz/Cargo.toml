@@ -18,11 +18,11 @@ tornect-core = { path = "../crates/tornect-core" }
 tornect-proto = { path = "../crates/tornect-proto" }
 # The punch probe and the checklist of the direct path (`probe` target).
 tornect-net = { path = "../crates/tornect-net" }
-tokio = { version = "1.53.1", features = ["rt", "io-util", "test-util", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "io-util", "test-util", "time"] }
 # Structure-aware inputs for the F3 store / limiter loaders (pinned in the workspace table too).
-arbitrary = "=1.4.2"
-minicbor = "=2.3.0"
-zeroize = "1.9.0"
+arbitrary = "=1.5.0"
+minicbor = "=2.3.1"
+zeroize = "1.9.2"
 
 # Length-prefixed frames (`tornect_signal::framing::read_frame`), the first
 # wire-parsed input of the signaling crate. The CBOR envelope target extends it.
