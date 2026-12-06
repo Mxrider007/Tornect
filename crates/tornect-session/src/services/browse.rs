@@ -16,9 +16,11 @@
 //!    ([`windows_drive_root`]), which refuses Volume Shadow Copies
 //!    (`\\?\GLOBALROOT\…`), shares and mapped drives (`\\?\UNC\…`), volume
 //!    names (`\\?\Volume{…}\…`) and device paths (`\\.\…`); elsewhere an
-//!    absolute path;
+//!    absolute path (`NOT_SHARED`);
 //! 3. the allowlist: under the canonical root of a place (on Windows the
-//!    fixed drives, on Linux `/`, plus the user's folders);
+//!    fixed drives, on Linux `/`, plus the user's folders; `NOT_SHARED`,
+//!    checked after steps 4 and 6, so Tornect's own files outside every place
+//!    still read as its own);
 //! 4. the deny-list (`DENIED`): never under Tornect's own folders (both the
 //!    `TORNECT_HOME` ones and the platform's, [`tornect_denied`]) nor, on
 //!    Linux, `/proc`, `/sys`, `/dev` and `$XDG_RUNTIME_DIR`
@@ -28,12 +30,15 @@
 //!    (a link made there to elsewhere is caught by step 5's marker);
 //! 5. the marker: no folder from the path up to its place's root holds
 //!    `tornect_core::files::PRIVATE_MARKER`, so any Tornect home, another
-//!    `TORNECT_HOME` included, is `DENIED`;
+//!    `TORNECT_HOME` included, is `DENIED`; a folder that cannot be searched
+//!    (its marker cannot be ruled out) is `UNREADABLE`, as is a path the
+//!    account may not read;
 //! 6. part files (`*.tornect-part`) are `DENIED`, matched when asked, so
 //!    files made after the start are covered;
 //! 7. the canonical path that passed is the one opened, never the one asked.
 //!
-//! A listing omits what fails steps 4–6; for a folder entry the marker check
+//! A listing omits what fails steps 4–6, and a folder that cannot be
+//! searched (it could never be opened); for a folder entry the marker check
 //! costs one `stat`, since the folder listed passed already.
 //!
 //! **TOCTOU.** A local process that swaps a path between the check and the
@@ -97,6 +102,19 @@ enum Marker {
     Unknown,
 }
 
+impl Marker {
+    /// Whether a folder with this marker reading may be passed through:
+    /// `DENIED` for the marker, `UNREADABLE` for a folder that cannot be
+    /// searched.
+    fn refusal(self) -> Result<(), u16> {
+        match self {
+            Self::Absent => Ok(()),
+            Self::Present => Err(reason::DENIED),
+            Self::Unknown => Err(reason::UNREADABLE),
+        }
+    }
+}
+
 impl Access {
     /// Access to `places` (a name for display and a folder: the user's
     /// folders, and `/` on Linux or each fixed drive's root on Windows),
@@ -139,7 +157,8 @@ impl Access {
         }
     }
 
-    /// Access to nothing: every path is `DENIED`.
+    /// Access to nothing: every path is refused (`NOT_SHARED`, or `DENIED`
+    /// for a part file).
     #[must_use]
     pub fn none() -> Self {
         Self {
@@ -150,8 +169,12 @@ impl Access {
 
     /// Check `path` against every rule (the module docs): its canonical path,
     /// the one to open, or a `tornect_proto::services::reason` code:
-    /// `NOT_FOUND` when it does not resolve, `DENIED` when a rule refuses it
-    /// or it cannot be read, `IO` otherwise. Blocking.
+    /// `NOT_FOUND` when it does not resolve, `DENIED` when it is one of
+    /// Tornect's own (a denied folder, the private marker, a part file),
+    /// `NOT_SHARED` when it lies under no place or has a form never shared,
+    /// `UNREADABLE` when the account may not read it or search a folder on
+    /// its way, `IO` otherwise. Each is a refusal; the code only says why
+    /// (finding session-services-1). Blocking.
     pub fn check(&self, path: &Path) -> Result<PathBuf, u16> {
         if path.file_name().is_some_and(is_part_name) {
             return Err(reason::DENIED);
@@ -164,22 +187,22 @@ impl Access {
     /// Steps 2–6 for a path canonicalised already.
     fn check_canonical(&self, canonical: &Path) -> Result<(), u16> {
         if !form_ok(canonical) {
-            return Err(reason::DENIED);
+            return Err(reason::NOT_SHARED);
         }
-        let root = self.outermost(canonical).ok_or(reason::DENIED)?;
+        // Tornect's own before the places: its folders may lie outside
+        // every place, and are refused as its own wherever they are.
         if self.is_denied(canonical) || canonical.file_name().is_some_and(is_part_name) {
             return Err(reason::DENIED);
         }
+        let root = self.outermost(canonical).ok_or(reason::NOT_SHARED)?;
         // The path itself, when it is a folder, then every folder above it
-        // up to the place's root.
-        if fs::metadata(canonical).is_ok_and(|m| m.is_dir()) && marker(canonical) != Marker::Absent
-        {
-            return Err(reason::DENIED);
+        // up to the place's root. A folder that cannot be searched is
+        // refused as its marker might be there.
+        if fs::metadata(canonical).is_ok_and(|m| m.is_dir()) {
+            marker(canonical).refusal()?;
         }
         for dir in canonical.ancestors().skip(1) {
-            if marker(dir) != Marker::Absent {
-                return Err(reason::DENIED);
-            }
+            marker(dir).refusal()?;
             if dir == root {
                 break;
             }
@@ -223,11 +246,13 @@ impl Access {
         let meta = match file_type {
             Some(ft) if ft.is_symlink() => match self.check(&path) {
                 Ok(target) => fs::metadata(target).ok(),
-                Err(reason::DENIED) => return None,
+                Err(reason::DENIED | reason::NOT_SHARED | reason::UNREADABLE) => return None,
                 Err(_) => None,
             },
+            // A folder with the marker, and one that cannot be searched,
+            // which could never be opened (finding session-services-1).
             Some(ft) if ft.is_dir() => {
-                if marker(&path) == Marker::Present {
+                if marker(&path) != Marker::Absent {
                     return None;
                 }
                 own()
@@ -371,7 +396,7 @@ fn marker(dir: &Path) -> Marker {
 pub(crate) fn code_of(e: &io::Error) -> u16 {
     match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => reason::NOT_FOUND,
-        io::ErrorKind::PermissionDenied => reason::DENIED,
+        io::ErrorKind::PermissionDenied => reason::UNREADABLE,
         _ => reason::IO,
     }
 }
@@ -1052,9 +1077,9 @@ mod tests {
         for part in ["x.bin.tornect-part", "y.TORNECT-PART"] {
             assert_eq!(access.check(&tree.docs.join(part)), Err(reason::DENIED));
         }
-        // Outside every place.
+        // Outside every place: not shared, not one of Tornect's own.
         let outside = tree.home.parent().unwrap().to_path_buf();
-        assert_eq!(access.check(&outside), Err(reason::DENIED));
+        assert_eq!(access.check(&outside), Err(reason::NOT_SHARED));
         assert_eq!(
             access.check(&tree.docs.join("missing")),
             Err(reason::NOT_FOUND)
@@ -1063,7 +1088,7 @@ mod tests {
         fs::write(tree.docs.join(PRIVATE_MARKER), b"").unwrap();
         assert_eq!(access.check(&notes), Err(reason::DENIED));
         assert_eq!(access.check(&tree.docs), Err(reason::DENIED));
-        assert_eq!(Access::none().check(&tree.home), Err(reason::DENIED));
+        assert_eq!(Access::none().check(&tree.home), Err(reason::NOT_SHARED));
         assert_eq!(format!("{access:?}"), "Access { places: 1, denied: 1 }");
     }
 
@@ -1148,7 +1173,7 @@ mod tests {
         fs::write(out.path().join("o.txt"), b"o").unwrap();
         let away = tree.docs.join("away.txt");
         symlink(out.path().join("o.txt"), &away).unwrap();
-        assert_eq!(access.check(&away), Err(reason::DENIED));
+        assert_eq!(access.check(&away), Err(reason::NOT_SHARED));
     }
 
     /// Linux's system folders, and `/proc/self/fd/<n>` of an open key file
@@ -1231,6 +1256,50 @@ mod tests {
         handles.next = u32::MAX - 1;
         assert_eq!(handles.issue(Path::new("/x")), u32::MAX);
         assert_eq!(handles.issue(Path::new("/y")), 1);
+    }
+
+    /// Finding session-services-1: a folder the account may not search, and
+    /// a file it may not read, are refused as `UNREADABLE`, not as one of
+    /// Tornect's own (`DENIED`); a folder that can never be opened is not
+    /// listed. A folder with the marker is still `DENIED`. (Skipped where the
+    /// permission does not hold, as for root.)
+    #[cfg(unix)]
+    #[test]
+    fn what_the_account_cannot_read_is_unreadable_and_not_listed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tree = tree();
+        let access = access(&tree);
+        let shut = tree.docs.join("shut");
+        fs::create_dir(&shut).unwrap();
+        fs::write(shut.join("inside.txt"), b"x").unwrap();
+        let secret = tree.docs.join("secret.txt");
+        fs::write(&secret, b"s").unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = fs::read_dir(&shut).is_err();
+        let cancel = AtomicBool::new(false);
+        let checked = access.check(&shut);
+        let opened = open_file(&access, &secret).map(|_| ()).err();
+        let listed = read_folder(&access, Some(&tree.docs), 100, &cancel)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|found| found.shown_name().0)
+            .collect::<Vec<_>>();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+        if !enforced {
+            return;
+        }
+        assert_eq!(checked, Err(reason::UNREADABLE));
+        assert_eq!(opened, Some(reason::UNREADABLE));
+        assert_eq!(
+            listed,
+            ["notes.txt", "secret.txt"],
+            "the shut folder is left out"
+        );
+        assert_eq!(access.check(&tree.state), Err(reason::DENIED));
     }
 
     /// The worker lists what may be shown, folders first and then by name
