@@ -364,6 +364,50 @@ pub struct PathSummary {
     /// Milliseconds from the accept to the direct claim or to `TOR_FALLBACK`.
     #[serde(default)]
     pub ms: u32,
+    /// The direct link's counters, when a link ran (finding net-direct-5):
+    /// the evidence a failed direct path leaves without debug logging.
+    /// Optional, so a line without it reads as before and a reader that
+    /// does not know it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<PathCounts>,
+}
+
+/// A direct link's counters as `sessions.log` keeps them ([`PathSummary`]):
+/// counts and flags only, never an address, a port or an identifier.
+/// Every field defaults, so a later build may add more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PathCounts {
+    /// Sends the OS refused, other than as too large.
+    pub os_errors: u64,
+    /// Sends the OS refused as too large for the path.
+    pub os_too_large: u64,
+    /// Sends the session socket's inner layer refused.
+    pub inner_errors: u64,
+    /// Datagrams sent to an IPv4 peer in v4-mapped form.
+    pub v4_mapped_sends: u64,
+    /// Datagrams dropped for want of an offered IPv6 source.
+    pub no_source: u64,
+    /// QUIC sends dropped: their destination was not validated.
+    pub send_gated: u64,
+    /// Received datagrams hidden from QUIC: their source was not validated.
+    pub gated: u64,
+    /// QUIC datagrams received from a validated source.
+    pub quic_received: u64,
+    /// Probe requests sent.
+    pub requests_sent: u64,
+    /// The peer's authenticated probe requests received.
+    pub requests_received: u64,
+    /// Addresses a round trip of this side's validated.
+    pub validated: u64,
+    /// The controlling side nominated an address.
+    pub nominated: bool,
+    /// The controlling side dialled.
+    pub dialled: bool,
+    /// Handshakes this side accepted that ended with a TLS alert.
+    pub handshakes_refused: u64,
+    /// A QUIC connection passed the peer check.
+    pub established: bool,
 }
 
 /// Who performed a local change (§B.8.9 `created_by`, §B.8.13 `by`).
@@ -1781,6 +1825,7 @@ mod tests {
             winner: Some("host".into()),
             ipv6: false,
             ms: 412,
+            counts: None,
         };
         let full = ended
             .clone()
@@ -1804,6 +1849,7 @@ mod tests {
             winner: None,
             ipv6: false,
             ms: 4000,
+            counts: None,
         };
         assert_eq!(
             serde_json::to_string(&fallback).unwrap(),
@@ -1817,8 +1863,63 @@ mod tests {
                 winner: None,
                 ipv6: false,
                 ms: 0,
+                counts: None,
             }
         );
+    }
+
+    /// Finding net-direct-5: a summary may carry the direct link's counters
+    /// (counts and flags only); it reads back as written, a line without
+    /// them reads back with none, a reader built before them (the summary's
+    /// first four fields) still reads the line, and a counter a later build
+    /// adds is ignored.
+    #[test]
+    fn a_path_summary_carries_the_links_counts_and_old_readers_ignore_them() {
+        let counts = PathCounts {
+            os_errors: 3,
+            v4_mapped_sends: 17,
+            gated: 2,
+            requests_sent: 6,
+            requests_received: 4,
+            validated: 1,
+            ..PathCounts::default()
+        };
+        let summary = PathSummary {
+            outcome: "no-path".into(),
+            winner: None,
+            ipv6: false,
+            ms: 8000,
+            counts: Some(counts),
+        };
+        let line = serde_json::to_string(&summary).unwrap();
+        assert!(line.contains(r#""counts":{"os_errors":3,"#), "{line}");
+        assert!(
+            line.contains(r#""validated":1,"nominated":false"#),
+            "{line}"
+        );
+        assert_eq!(serde_json::from_str::<PathSummary>(&line).unwrap(), summary);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct OldPathSummary {
+            outcome: String,
+            #[serde(default)]
+            winner: Option<String>,
+            #[serde(default)]
+            ipv6: bool,
+            #[serde(default)]
+            ms: u32,
+        }
+        let old: OldPathSummary = serde_json::from_str(&line).unwrap();
+        assert_eq!((old.outcome.as_str(), old.ms), ("no-path", 8000));
+
+        let later = line.replace(r#""os_errors":3,"#, r#""os_errors":3,"a_later_counter":9,"#);
+        assert_ne!(later, line);
+        assert_eq!(
+            serde_json::from_str::<PathSummary>(&later).unwrap(),
+            summary
+        );
+        let partial: PathCounts = serde_json::from_str(r#"{"validated":2}"#).unwrap();
+        assert_eq!(partial.validated, 2);
     }
 
     /// Design `direct` §3.6, §8.1: a router port line is named

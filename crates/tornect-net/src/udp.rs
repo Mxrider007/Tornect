@@ -70,6 +70,17 @@ pub const PROBE_TEE: usize = 64;
 /// The capacity of the STUN side channel; overflow is dropped and counted.
 pub const STUN_TEE: usize = 8;
 
+/// Whether quinn's IPv4 sends on a dual-stack socket leave with the
+/// kernel's source rather than the address the peer reached (finding
+/// net-direct-5): on Windows only. quinn-udp 0.5.16's Windows `send`
+/// (`src/windows.rs`) turns an IPv4 `src_ip` into an `IPPROTO_IP`
+/// `IP_PKTINFO` control message on a `WSASendMsg` whose destination is a
+/// v4-mapped `AF_INET6` address, which no real Windows machine has run;
+/// a refusal there would be counted and the path would fall back silently.
+/// The probes, which validated the path, already leave with the kernel's
+/// source, so quinn's packets keep that path.
+pub const KERNEL_V4_SOURCE_ON_DUAL_STACK: bool = cfg!(windows);
+
 /// Whether `datagram` is shaped like a punch probe. Its tag is checked by
 /// the checklist, not here.
 #[must_use]
@@ -364,6 +375,10 @@ pub struct PunchCounters {
     pub os_too_large: u64,
     /// Every other send the OS refused.
     pub os_errors: u64,
+    /// Datagrams handed to quinn from a validated source that are neither
+    /// probes nor STUN: on the accepting side, the evidence that the
+    /// dialler's QUIC packets reached it.
+    pub quic_received: u64,
 }
 
 #[derive(Default)]
@@ -377,6 +392,7 @@ struct Counters {
     v4_mapped_sends: AtomicU64,
     raw_blocked: AtomicU64,
     inner_errors: AtomicU64,
+    quic_received: AtomicU64,
 }
 
 fn bump(counter: &AtomicU64) {
@@ -482,6 +498,7 @@ impl PunchSocket {
             inner_errors: read(&c.inner_errors),
             os_too_large: self.os.too_large(),
             os_errors: self.os.other(),
+            quic_received: read(&c.quic_received),
         }
     }
 
@@ -530,7 +547,8 @@ impl PunchSocket {
     /// to `dst` (canonical); `None` (counted) when no offered source can
     /// carry it. `raw`: a probe or STUN request, whose IPv4 source is the
     /// kernel's; quinn's own IPv4 source (the address a peer reached) is
-    /// passed through.
+    /// passed through, except on a Windows dual-stack socket
+    /// ([`KERNEL_V4_SOURCE_ON_DUAL_STACK`]).
     fn route(
         &self,
         dst: SocketAddr,
@@ -540,7 +558,11 @@ impl PunchSocket {
         match dst.ip() {
             IpAddr::V4(_) => Some((
                 to_socket_family(dst, self.dual_stack),
-                if raw { None } else { src },
+                if raw || (self.dual_stack && KERNEL_V4_SOURCE_ON_DUAL_STACK) {
+                    None
+                } else {
+                    src
+                },
             )),
             IpAddr::V6(v6) => {
                 let source = if self.dual_stack {
@@ -567,8 +589,9 @@ impl PunchSocket {
         }
     }
 
-    /// Copies a probe- or STUN-shaped datagram into its side channel.
-    fn tee(&self, from: SocketAddr, dst_ip: Option<IpAddr>, datagram: &[u8]) {
+    /// Copies a probe- or STUN-shaped datagram into its side channel;
+    /// whether it was one (teed, or dropped for a full channel).
+    fn tee(&self, from: SocketAddr, dst_ip: Option<IpAddr>, datagram: &[u8]) -> bool {
         let full = if is_probe(datagram) {
             let mut bytes = [0; PROBE_LEN];
             bytes.copy_from_slice(datagram);
@@ -587,11 +610,12 @@ impl PunchSocket {
                 })
                 .is_err()
         } else {
-            false
+            return false;
         };
         if full {
             bump(&self.counts.teed_dropped);
         }
+        true
     }
 }
 
@@ -660,13 +684,20 @@ impl AsyncUdpSocket for PunchSocket {
             let from = canon(m.addr);
             let data = &buf[..m.len.min(buf.len())];
             let stride = if m.stride == 0 { data.len() } else { m.stride }.max(1);
+            let mut other = 0;
             for segment in data.chunks(stride) {
-                self.tee(from, m.dst_ip, segment);
+                if !self.tee(from, m.dst_ip, segment) {
+                    other += 1;
+                }
             }
             if !self.gate.admits(from) {
                 let hidden = data.len().div_ceil(stride) as u64;
                 self.counts.gated.fetch_add(hidden, Ordering::Relaxed);
                 m.len = 0;
+            } else if other > 0 {
+                self.counts
+                    .quic_received
+                    .fetch_add(other, Ordering::Relaxed);
             }
         }
         Poll::Ready(Ok(n))

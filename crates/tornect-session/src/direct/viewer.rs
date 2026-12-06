@@ -63,7 +63,7 @@ use zeroize::Zeroizing;
 use super::decide::{Decision, FallbackWhy, Mine, PathEnd, TorWhy, decide_with};
 use super::{
     AfterBind, DirectSettings, INTERNET_DIRECT, MEDIA_PRIORITY, SERVICES_PRIORITY,
-    after_bind_close, from_wire, to_wire,
+    after_bind_close, from_wire, log_given_up, path_counts, to_wire,
 };
 use crate::services::ServicesBinding;
 use crate::{Binding, MediaViewer, ViewerError};
@@ -782,12 +782,25 @@ where
 
 /// Why a direct attempt ended without a connection at its hard cap (the
 /// direct design §8.5 "Timeout reason"): nothing heard from the host (no
-/// path frame, no probe) is [`FallbackWhy::HostSilent`]; else a validated
-/// address is [`FallbackWhy::Quic`]; else [`FallbackWhy::NoPath`].
+/// path frame, no probe) is [`FallbackWhy::HostSilent`]; else a QUIC
+/// handshake that began is [`FallbackWhy::Quic`]; else
+/// [`FallbackWhy::NoPath`].
+///
+/// A handshake began when this side nominated or dialled, a handshake it
+/// accepted was refused by a TLS alert, a connection passed the peer
+/// check, or QUIC datagrams reached it from a validated address (the
+/// dialler's). An address this side validated alone is not one: the host
+/// may never have validated this side (a one-sided punch across two NATs,
+/// finding net-direct-1), which is a NAT outcome, not a QUIC or TLS one.
 fn timeout_reason(heard_frame: bool, stats: &LinkStats) -> FallbackWhy {
+    let handshake = stats.nominated
+        || stats.dialled
+        || stats.handshakes_refused > 0
+        || stats.established
+        || stats.socket.quic_received > 0;
     if !heard_frame && !stats.heard {
         FallbackWhy::HostSilent
-    } else if stats.validated > 0 {
+    } else if handshake {
         FallbackWhy::Quic
     } else {
         FallbackWhy::NoPath { heard: stats.heard }
@@ -810,11 +823,19 @@ where
     F: Future<Output = ()>,
 {
     if let Some(link) = link {
-        tracing::debug!(stats = ?link.link.stats(), reason = why.cli_name(), "direct path failed");
+        let stats = link.link.stats();
+        tracing::debug!(?stats, reason = why.cli_name(), "direct path failed");
+        log_given_up("viewer", why.cli_name(), &path_counts(&stats));
         // Dropped on a stop, the close has shut the link already.
         if race(stop, link.close()).await.is_none() {
             return PathChoice::Interrupted;
         }
+    } else {
+        tracing::info!(
+            side = "viewer",
+            reason = why.cli_name(),
+            "direct path given up before its link started"
+        );
     }
     if at.lan_only {
         tracing::debug!(reason = why.cli_name(), "no same-site path");
@@ -864,8 +885,10 @@ mod tests {
     use super::*;
 
     /// The timeout reason of the direct design §8.5: nothing heard is
-    /// `host-silent`, a validated address `quic`, else `no-path` with
-    /// whether the host's probes arrived.
+    /// `host-silent`, a QUIC handshake that began `quic`, else `no-path`
+    /// with whether the host's probes arrived. An address validated here
+    /// with no handshake begun (a one-sided punch, finding net-direct-1) is
+    /// `no-path`, not `quic` (finding net-direct-5).
     #[test]
     fn the_timeout_reason_says_what_was_heard() {
         let stats = |heard, validated| LinkStats {
@@ -885,8 +908,28 @@ mod tests {
             timeout_reason(false, &stats(true, 0)),
             FallbackWhy::NoPath { heard: true }
         );
-        assert_eq!(timeout_reason(true, &stats(true, 1)), FallbackWhy::Quic);
-        assert_eq!(timeout_reason(false, &stats(true, 2)), FallbackWhy::Quic);
+        assert_eq!(
+            timeout_reason(true, &stats(false, 1)),
+            FallbackWhy::NoPath { heard: false },
+            "validated here only"
+        );
+        assert_eq!(
+            timeout_reason(false, &stats(true, 2)),
+            FallbackWhy::NoPath { heard: true },
+            "validated here only"
+        );
+        let began: [fn(&mut LinkStats); 5] = [
+            |s| s.nominated = true,
+            |s| s.dialled = true,
+            |s| s.handshakes_refused = 1,
+            |s| s.established = true,
+            |s| s.socket.quic_received = 3,
+        ];
+        for (k, begin) in began.into_iter().enumerate() {
+            let mut s = stats(true, 1);
+            begin(&mut s);
+            assert_eq!(timeout_reason(true, &s), FallbackWhy::Quic, "{k}");
+        }
     }
 
     /// `path_end` is the window's and the CLI's reading of a choice: the

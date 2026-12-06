@@ -17,8 +17,10 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tornect_core::DeviceId;
 use tornect_core::config::Network;
-use tornect_core::session_log::TransportKind;
-use tornect_net::{BoxFuture, Established, GatherConfig, MapProtocols, QuicStream, TornectRole};
+use tornect_core::session_log::{PathCounts, TransportKind};
+use tornect_net::{
+    BoxFuture, Established, GatherConfig, LinkStats, MapProtocols, QuicStream, TornectRole,
+};
 use zeroize::Zeroizing;
 
 mod decide;
@@ -285,6 +287,57 @@ fn after_close(closed_by_crypto: bool, host_bytes: u64) -> AfterBind {
     }
 }
 
+/// A direct link's counters as `sessions.log` and the give-up line keep
+/// them ([`PathCounts`]): counts and flags only (finding net-direct-5).
+#[must_use]
+pub(crate) fn path_counts(stats: &LinkStats) -> PathCounts {
+    let socket = &stats.socket;
+    PathCounts {
+        os_errors: socket.os_errors,
+        os_too_large: socket.os_too_large,
+        inner_errors: socket.inner_errors,
+        v4_mapped_sends: socket.v4_mapped_sends,
+        no_source: socket.no_source,
+        send_gated: socket.send_gated,
+        gated: socket.gated,
+        quic_received: socket.quic_received,
+        requests_sent: stats.punch.requests_sent,
+        requests_received: stats.punch.requests_received,
+        validated: u64::try_from(stats.validated).unwrap_or(u64::MAX),
+        nominated: stats.nominated,
+        dialled: stats.dialled,
+        handshakes_refused: stats.handshakes_refused,
+        established: stats.established,
+    }
+}
+
+/// The one INFO line a side writes when it gives its direct path up
+/// (finding net-direct-5): `side` (`viewer` or `host`), the reason's fixed
+/// name and the link's counts. No address, port or identifier, so it is
+/// in the default log a tester sends back.
+pub(crate) fn log_given_up(side: &'static str, reason: &'static str, c: &PathCounts) {
+    tracing::info!(
+        side,
+        reason,
+        os_errors = c.os_errors,
+        os_too_large = c.os_too_large,
+        inner_errors = c.inner_errors,
+        v4_mapped_sends = c.v4_mapped_sends,
+        no_source = c.no_source,
+        send_gated = c.send_gated,
+        gated = c.gated,
+        quic_received = c.quic_received,
+        requests_sent = c.requests_sent,
+        requests_received = c.requests_received,
+        validated = c.validated,
+        nominated = c.nominated,
+        dialled = c.dialled,
+        handshakes_refused = c.handshakes_refused,
+        established = c.established,
+        "direct path given up"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +531,117 @@ mod tests {
         assert_eq!(after_close(true, 37), AfterBind::End);
         assert_eq!(after_close(false, 0), AfterBind::End);
         assert_eq!(after_close(false, 37), AfterBind::End);
+    }
+
+    /// Every field of an event, as `name=value`, and its level.
+    struct Fields(std::sync::Mutex<Vec<(tracing::Level, Vec<String>)>>);
+
+    struct Collect<'a>(&'a mut Vec<String>);
+
+    impl tracing::field::Visit for Collect<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl tracing::Subscriber for Fields {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Vec::new();
+            event.record(&mut Collect(&mut fields));
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), fields));
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Finding net-direct-5: a side that gives its direct path up writes one
+    /// INFO line with the link's counts (the socket's error counters,
+    /// v4-mapped sends, gated datagrams, the punch's validation, the
+    /// nomination, the dial, refused handshakes, the connection) and the
+    /// reason, taken from the link's stats; it has no other field, so no
+    /// address, port or identifier can ride it.
+    #[test]
+    fn the_give_up_line_carries_the_links_counts_only() {
+        let mut stats = LinkStats::default();
+        stats.socket.os_errors = 3;
+        stats.socket.os_too_large = 1;
+        stats.socket.v4_mapped_sends = 17;
+        stats.socket.send_gated = 2;
+        stats.socket.gated = 5;
+        stats.punch.requests_sent = 6;
+        stats.validated = 1;
+        stats.dialled = true;
+        let counts = path_counts(&stats);
+        assert_eq!(
+            (counts.os_errors, counts.v4_mapped_sends, counts.validated),
+            (3, 17, 1)
+        );
+        assert!(counts.dialled && !counts.nominated && !counts.established);
+        let seen = Arc::new(Fields(std::sync::Mutex::default()));
+        tracing::subscriber::with_default(Arc::clone(&seen), || {
+            log_given_up("viewer", "no-path", &counts);
+        });
+        let lines = seen.0.lock().unwrap();
+        assert_eq!(lines.len(), 1);
+        let (level, fields) = &lines[0];
+        assert_eq!(*level, tracing::Level::INFO);
+        let mut names: Vec<&str> = fields
+            .iter()
+            .map(|f| f.split('=').next().unwrap())
+            .collect();
+        names.sort_unstable();
+        let mut expected = [
+            "message",
+            "side",
+            "reason",
+            "os_errors",
+            "os_too_large",
+            "inner_errors",
+            "v4_mapped_sends",
+            "no_source",
+            "send_gated",
+            "gated",
+            "quic_received",
+            "requests_sent",
+            "requests_received",
+            "validated",
+            "nominated",
+            "dialled",
+            "handshakes_refused",
+            "established",
+        ];
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        for expected in [
+            "side=\"viewer\"",
+            "reason=\"no-path\"",
+            "os_errors=3",
+            "v4_mapped_sends=17",
+            "gated=5",
+            "validated=1",
+            "dialled=true",
+        ] {
+            assert!(
+                fields.iter().any(|f| f == expected),
+                "{expected}: {fields:?}"
+            );
+        }
     }
 }

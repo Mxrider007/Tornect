@@ -742,6 +742,9 @@ async fn home_and_home_go_direct_when_the_host_probes_first_by_seconds() {
         assert_eq!(winner, CandidateKind::Srflx, "{viewer} {host}");
         assert_eq!(ran.transport, Some(TransportKind::Direct));
         assert_eq!(ran.says(), ("direct", Some("srflx"), false));
+        let counts = ran.summary.counts.expect("the host's link counts");
+        assert!(counts.established && counts.validated >= 1, "{counts:?}");
+        assert_eq!((counts.os_errors, counts.inner_errors), (0, 0));
     }
 }
 
@@ -885,6 +888,12 @@ async fn a_symmetric_viewer_and_a_filtering_host_fall_back_at_the_cap() {
                 "{row}: {:?}",
                 ran.summary
             );
+            // Finding net-direct-5: the end line keeps the host's link
+            // counts, so a fallback leaves evidence without debug logging.
+            let counts = ran.summary.counts.expect("the host's link counts");
+            assert!(counts.requests_sent > 0, "{row}: {counts:?}");
+            assert_eq!(counts.validated, 0, "{row}");
+            assert!(!counts.dialled && !counts.established, "{row}");
             assert_eq!(ran.asked, (GATHERED, GATHERED), "{row}");
             assert!(
                 lab.net.wire().iter().all(|w| w.kind != WireKind::Other),

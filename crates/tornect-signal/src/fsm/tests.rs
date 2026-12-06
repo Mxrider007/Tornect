@@ -3395,6 +3395,7 @@ fn audit_events_land_in_the_session_log_without_secrets_or_declared_names() {
             winner: Some("host".into()),
             ipv6: false,
             ms: 412,
+            counts: None,
         }),
     });
     audit.record(AuditEvent::PopupSuppressed {
@@ -12137,6 +12138,7 @@ fn lan_record() -> PathRecord {
             winner: Some("host".into()),
             ipv6: false,
             ms: 412,
+            counts: None,
         }),
     }
 }

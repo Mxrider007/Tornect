@@ -46,7 +46,7 @@ use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -341,6 +341,29 @@ pub struct DirectLink {
     local_over: bool,
     /// A final connection result was given ([`DirectLink::next_news`]).
     connection_over: bool,
+}
+
+/// Reads a link's counters while the link is open, without keeping it
+/// open ([`DirectLink::counters`]): a session's record reads the latest
+/// counts when its end line is written, whichever of the link's close and
+/// that line comes first (finding net-direct-5).
+#[derive(Clone)]
+pub struct LinkCounters(Weak<LinkInner>);
+
+impl LinkCounters {
+    /// The link's counters; `None` once every holder of the link let go.
+    #[must_use]
+    pub fn read(&self) -> Option<LinkStats> {
+        self.0.upgrade().map(|inner| inner.stats())
+    }
+}
+
+impl fmt::Debug for LinkCounters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkCounters")
+            .field("open", &(self.0.strong_count() > 0))
+            .finish()
+    }
 }
 
 /// What a direct link has next for its owner ([`DirectLink::next_news`]).
@@ -685,6 +708,13 @@ impl DirectLink {
     #[must_use]
     pub fn stats(&self) -> LinkStats {
         self.inner.stats()
+    }
+
+    /// A reader of the link's counters that does not keep the link open
+    /// ([`LinkCounters`]).
+    #[must_use]
+    pub fn counters(&self) -> LinkCounters {
+        LinkCounters(Arc::downgrade(&self.inner))
     }
 
     /// Closes the link: the driver stops and the endpoint closes with every
