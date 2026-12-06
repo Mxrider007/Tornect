@@ -181,18 +181,18 @@ egui-winit = { version = "=0.36.2", default-features = false, features = ["clipb
 # `default-features = false`: the defaults turn on every wgpu backend + webgl.
 egui-wgpu = { version = "=0.36.2", default-features = false, features = ["winit", "wayland", "x11"] }
 # Backends are added per target in the member crate (Linux vulkan+gles, Windows dx12).
-wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "parking_lot"] }
-pollster = "=1.0.1"
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl", "parking_lot"] }
+pollster = "=1.0.3"
 # The QR code of this computer's Tornect ID on Home (the redesign's §4).
 # `default-features = false` drops the `image`, `svg` and `pic` renderers (the
 # window draws the modules itself), which leaves the crate no dependency at all.
-qrcode = { version = "=0.14.1", default-features = false }
+qrcode = { version = "=0.15.0", default-features = false }
 # The host's clipboard on X11 and Windows (session services, design `services`
 # §4.2, decision M1-76): one thread per session owns one `arboard::Clipboard`.
 # Already in the tree through egui-winit's `clipboard` feature (which turns on
 # `image-data` in the app build); without default features tornect-input alone
 # pulls no image code. docs/research/services.md R2.3.
-arboard = { version = "=3.6.1", default-features = false }
+arboard = { version = "=3.7.0", default-features = false }
 # The stream window's screenshot (a PNG in Pictures/Tornect): its encoder, the
 # version already in the tree through egui-winit's clipboard (arboard -> image ->
 # png), so the crate adds an edge and no package. It has no default features.
