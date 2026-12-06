@@ -5092,6 +5092,10 @@ mod tests {
         let after = env.grant(&target);
         let mut expected = before.clone();
         expected.elevation = tornect_core::levels::Elevation::None;
+        // Not something the command sent: the store's flush time is kept to
+        // the second, and a write in a later second moves it, forward only.
+        assert!(after.fail.flushed_at >= before.fail.flushed_at);
+        expected.fail.flushed_at = after.fail.flushed_at;
         assert!(after == expected, "only the level changed:\n{after:?}");
     }
 
