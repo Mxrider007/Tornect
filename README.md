@@ -10,10 +10,14 @@ accepts, **the two computers connect directly when they can reach each other**, 
 local network or across the internet (QUIC, both keys pinned), which is much faster. When they
 cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 
-> **Status: pre-release, and no one has audited it.** Do not rely on it to protect anything yet.
-> Much of it has not yet run on a real desktop, between two real networks or on Windows at all:
-> the [release notes](packaging/release/NOTES-v0.1.0-slice.2.md) and
-> [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
+> **Status: pre-release, with no external audit.** Do not rely on it to protect anything yet.
+> Much of it has not yet run on a real desktop, between two real networks or on a Windows
+> desktop: the [release notes](packaging/release/NOTES-v0.1.0-slice.2.md) of the published
+> pre-release and [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
+> `main` is ahead of that pre-release: it holds the dependency updates and the first fixes of an
+> internal audit made before the next one, `v0.1.0-slice.3`, the first meant for a test between
+> two machines ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists every finding
+> and where it stands).
 
 ## Features
 
@@ -44,6 +48,9 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 - **Optional install and start at sign-in**, and a command line that hosts, connects (without a
   picture) and sets Tornect up.
 - **No telemetry.** Every pairing and session is written to a log on your own computer only.
+- **A log file for bug reports** (on `main`, not yet in a release): the window, `tornect host`
+  and `tornect connect` keep one a day for 7 days beside the session log, with names, IDs, keys
+  and addresses redacted in its fields; `--no-log-file` keeps none.
 
 ## Quick start
 
@@ -70,7 +77,7 @@ file (in the Linux zip) for the password dialog on Linux, the Windows command li
 | | |
 |---|---|
 | **Linux** | x86_64 with glibc 2.43 or newer (Ubuntu 26.04; not Ubuntu 24.04 or Debian 13). Wayland with xdg-desktop-portal 1.17+ and PipeWire (GNOME tested), or X11 |
-| **Windows** | Windows 10 20H1 or newer, or 11, 64-bit. Not yet run on a real Windows machine, only under Wine |
+| **Windows** | Windows 10 20H1 or newer, or 11, 64-bit. Its tests and its command line (`--version`, `id`, `doctor`) run on GitHub's Windows Server runners, and the program runs under Wine; the window and a session have not yet run on a real Windows desktop |
 | **macOS, Android, iOS** | not yet (macOS is planned; Android is on the roadmap) |
 
 This version has no sound, software H.264 only (no GPU encoding; over Tor about 16 pictures a
@@ -101,7 +108,9 @@ The threat model, the consent rules and the unattended-access design are in
 [`docs/PLAN.md`](docs/PLAN.md) §B.6 and §B.8. To report a vulnerability, use GitHub's private
 vulnerability reporting, never a public issue: [`SECURITY.md`](SECURITY.md) says how, and what is
 in scope. There is no bug bounty. The release notes name the security reviews each part has had;
-no external audit has been done.
+no external audit has been done. The project's own audit of 2026-12-05, made before the first
+beta, is kept in [`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) with the state of
+each of its findings: fixed, planned or put off, and why.
 
 ## Download
 
@@ -109,9 +118,11 @@ Download Tornect only from https://github.com/Mxrider007/Tornect/releases, the o
 its release zips and their `SHA256SUMS` are published. A copy offered anywhere else, or a
 download link someone sends with a Tornect ID, may not be Tornect.
 
-Each release has its notes on that page; the notes of the next pre-release are
+Each release has its notes on that page; the notes of the published pre-release are
 [`packaging/release/NOTES-v0.1.0-slice.2.md`](packaging/release/NOTES-v0.1.0-slice.2.md), and
 the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
+The next pre-release, `v0.1.0-slice.3`, is being prepared:
+[`docs/notes/CONTINUATION.md`](docs/notes/CONTINUATION.md) says where that work stands.
 
 ## How it works
 
@@ -207,7 +218,10 @@ protocol and the milestones. [`docs/VERIFICATION.md`](docs/VERIFICATION.md) is t
 ledger: each item there is verified (naming the tests or the live run that showed it), waiting for
 a device (with the exact recipe to run on it) or open. Decisions are recorded in
 [`docs/notes/decisions.md`](docs/notes/decisions.md), and `docs/notes/` keeps each milestone's
-hand-off notes. Every change passes `cargo xtask verify` before it is committed (formatting,
+hand-off notes; [`docs/notes/CONTINUATION.md`](docs/notes/CONTINUATION.md) is the report a new
+session starts from. [`tests/live/`](tests/live/README.md) holds the scripted checks that run
+real `tornect` processes over Tor, among them the upgrade and mixed-version check against the
+published release. Every change passes `cargo xtask verify` before it is committed (formatting,
 clippy with warnings as errors, the tests, the docs and the dependency check). Enable the
 pre-commit gate (formatting and clippy) once per clone:
 

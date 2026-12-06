@@ -1,246 +1,320 @@
-# Tornect — continuation report (2026-09-24, the pre-release prepared)
+# Tornect — continuation report (2026-12-06, the work moves to another build machine)
 
-Paste the block under **HAND-OFF** into a new session.
+Paste the block under **HAND-OFF** into a new session, in a fresh clone on the new machine.
 
 ---
 
 ## HAND-OFF
 
-Continue building Tornect from this repository (branch `main`; the remote `origin` is the private GitHub
-repository). **Push state when this was written:** `origin/main` = `da92fa2`; the 33 commits `7f32009` …
-`b356095` and the documentation commits of 2026-09-24 (this file's among them) were local, due for a push
-**without a tag**. Check `git status -sb` and `git log --oneline origin/main..` first.
+Continue building Tornect from this repository (https://github.com/Mxrider007/Tornect, public; branch
+`main`). On 2026-12-06 the work moved from the old build VM to this machine in the middle of preparing the
+pre-release `v0.1.0-slice.3`, the first beta meant for a test between two machines. **Everything the old
+machine knew is in git; nothing else carries over:** no build directory, no session memory, no local branch,
+no test homes. **Push state when this was written:** `origin/main` is the commit that brought this version
+of the file: the merge `f338c112` with documentation commits on top, landed as a fast-forward of the pull
+request 2 (`release/v0.1.0-slice.3`); nothing was left unpushed. Check `git status -sb` and `git log
+--oneline -5` first.
 
-The operator's goal for this run:
-- **A functional app on Linux and Windows.** The operator will test with one Linux and one Windows machine.
-- **Tor with automatic obfs4 bridges when Tor is blocked, and Snowflake when obfs4 fails.**
-- **The code cross-compiling for Windows.**
+The owner's goal for this run (2026-12-05, in the owner's words): "please compile and do a beta release on
+github so I can start testing with you we will use this linux vm and another remote machine on a different
+location running windows, you will guide me through the testing, make sure to push the release with compiled
+binaries so I can use it for downloading the binaries for testing [...] if there is things to fix or
+improvments to make lets do it too, update the dependecies fix cves, do a full audit, improvements and fixes
+as needed", then "keep the latest and best code on main and up to date too please". On 2026-12-06: "when
+agents finish running, push all code to main, update readme, also on the docs folder add a continuation
+report of the next work to and save the findings there, we will use another vm to continue the work and we
+will grab everything from git".
 
-Scope ruling (operator, 2026-09-21): **"vertical slice first"**: a real Linux↔Windows session end to end
-before QUIC. It is built: Tor transport with the bridge ladder, software H.264, one capture and one input
-backend per OS, the window with the consent cards, the sharing banner and indicator and Stop, a Windows build,
-packaged zips, and start at login. **The pre-release `v0.1.0-slice.1` is prepared and not tagged:** the tag and
-the GitHub pre-release wait for the operator's go (decision M1-54). m1–m6 stay untagged until their full
-acceptance runs.
+### Rules that lived outside the repository
 
-Read in this order before doing anything:
+The old machine kept these in its session memory; they bind here too.
+
+- **Commits:** conventional (`fix(net): …`, `docs: …`), small, each one compiling, `git add` by path. **No
+  trailer of any kind** (no `Co-Authored-By`, no `Signed-off-by`, no "Generated with") and no tool, vendor or
+  model name, in commit messages, pull-request texts and documents alike.
+- **The author of every commit is `Mxrider007 <34582896+Mxrider007@users.noreply.github.com>`.** Set
+  `user.name` and `user.email` in this clone before the first commit, and check `git log -1 --format='%an
+  <%ae>'` after it. The owner's personal e-mail must never reach a commit. (The old machine held a local
+  branch `dev` with the history from before that rule; it is not on GitHub and must never be.)
+- **Privacy:** never write this machine's host name, the owner's name or the owner's e-mail into a file, a
+  commit, a test or a request (the documents say "the build VM"; test data uses `build-vm`). Requests to
+  outside services carry a generic client name (`curl -A 'dependency-version-check/1.0'`).
+- **How the owner works:** long autonomous sessions, decisions taken from `docs/PLAN.md` rather than asked;
+  ask only for what only the owner can decide or do. Report like hostile QA: what was verified, what is
+  NEEDS-DEVICE, never a failure as a pass.
+- **How the work is run:** substantive work goes through multi-agent workflows: an implementer, then
+  reviewers whose task is to refute it; one writer per tree at a time; the roster is `.claude/agents/`. The
+  owner's instruction for this run: the strongest model orchestrates and hands tasks to Opus and Sonnet
+  agents, choosing their effort.
+- **How a session ends (the owner's routine):** let running agents finish, start no new phase, commit and
+  push what is verified, bring the ledger, the decisions, the plan and the notes up to date, and rewrite this
+  file with a paste-ready HAND-OFF.
+
+### Set this machine up first
+
+`CLAUDE.md`'s section "Dev machine facts" describes the **old** VM (4 cores, 15 GiB by the end, no `sudo`,
+GNOME on Wayland, a virtual GPU): find out the same facts here and replace that section in the first commit.
+
+1. `git config core.hooksPath .githooks`, the git identity above, `gh auth login` and `gh auth setup-git`.
+2. Rust through rustup: `rust-toolchain.toml` pins 1.96.1 with its components and three targets, and rustup
+   installs them on the first `cargo` call. A C and C++ compiler, `cmake`, `pkg-config`, `nasm`, `zip`,
+   `unzip`, binutils, `gpg` with `gpgv`, `curl`, `python3`; Wine for the Windows smoke test; Xvfb for the X11
+   tests.
+3. cargo-deny **0.20.2** into `target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/`, and llvm-mingw
+   **20260908** into `~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64` (or `$LLVM_MINGW`): the
+   jobs `gate` and `windows-lint` of `.github/workflows/ci.yml` hold the exact download commands with their
+   SHA-256. Then `target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny --locked fetch`.
+4. The gate: `cargo xtask verify`. On the old VM, at the merge of the fix branch: **3007 passed, 0 failed, 23 ignored**, `verify: all gates green`. The 23
+   ignored tests need a person, the network or the user's systemd. If this machine is small, run heavy cargo
+   commands one at a time, each in its own scope: `flock target/.build.lock systemd-run --user --scope --quiet
+   -- env CARGO_BUILD_JOBS=<n> TMPDIR=$PWD/target/tmp cargo …` (systemd-oomd killed whole terminal sessions on
+   the old VM otherwise).
+5. The Windows lint: `cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D
+   warnings` with llvm-mingw's `bin` first on `PATH`.
+6. `cargo xtask dist` refuses a Linux build whose newest `GLIBC_` version is not the floor the READMEs state
+   (glibc 2.43, the old VM's Ubuntu 26.04). On another distribution release it stops until those texts are
+   corrected by hand (`docs/RELEASING.md`, step 2): find out early which glibc this machine has.
+
+### Read in this order before changing anything
+
 1. `CLAUDE.md`
 2. this file
-3. `docs/notes/m1-state.md` (§ *Sessions 2026-09-23/24*, then *(8)*)
-4. `docs/notes/decisions.md` M1-50 (the window), M1-51 (the Windows build), M1-52 (packaging and the release),
-   M1-53 (start at login) and M1-54 (the operator's rulings of 2026-09-23 and 2026-09-24)
-5. `docs/RELEASING.md` and `packaging/release/NOTES-v0.1.0-slice.1.md` (the notes, with the fields the final
-   `dist` run fills)
-6. `docs/VERIFICATION.md`: the closing section *The pre-release `v0.1.0-slice.1`*, the window's rows (*The
-   window*, *The sharing indicator window*), and *The slice-E review fixes*
-7. the review syntheses, in the project's review archive outside this repository: the slice-E and slice-F
-   reviews (2026-09-23), the fix-closure check (phases 2a and 2b) and the release-preparation review (phase 2c,
-   parts 1–4) of 2026-09-24. Their "open and disclosed" lists are what the notes disclose.
+3. `docs/audit/2026-12-05/README.md` (every audit finding and where it stands) and
+   `docs/audit/2026-12-05/next/README.md` (the briefs and scripts of the work not done)
+4. `docs/VERIFICATION.md`: its last section, "The pre-beta work of December 2026"
+5. `docs/notes/decisions.md`: M1-97 onward (this run's decisions), and M1-95 and M1-96 (the waivers that held
+   for `v0.1.0-slice.2` only)
+6. `docs/RELEASING.md` and `packaging/release/NOTES-v0.1.0-slice.2.md` (the model for the next notes)
+7. `docs/notes/m2-state.md`, section *Blockers*
 
-Then run the gate, in its own scope (systemd-oomd kills the terminal's builds otherwise):
-`systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo xtask verify`.
-Expect **634 passed, 0 failed, 5 ignored** and `cargo deny check (offline; advisory DB 1931a145168d of
-2026-09-23 21:20:53 UTC)` ok (a later `cargo deny fetch` moves the date; `dist` refuses a database more than 7
-days old).
+### STATE (2026-12-06)
 
-### STATE (2026-09-24)
-
-**Gate: green at 634 passed, 0 failed, 5 ignored** at `b356095`, cargo-deny ok. The 5 ignored tests need a
-person, the network or the user's systemd: the live portal check, the polkit round trip, the systemd round trip
-and the two live Tor tests.
-
-- **The window (M1-50):** `tornect` with no subcommand; inline cards whose accepts answer only a mouse click, are
-  never focusable and arm after 1 s (the operator's "pointer-only Allow" for review finding E1-1); the first-run
-  Wayland grant as a setup step; input by physical scancode, sent only for a control grant; SIGINT and SIGTERM
-  end every session with a goodbye, the hosted ones first. The sharing banner plus an always-on-top window
-  "Tornect: sharing" in the same process, whose line puts the label last (it departs from §B.8.7.3's word order).
-- **The Windows build (M1-51):** `x86_64-pc-windows-gnullvm` with llvm-mingw; static libc++, the stack
-  protector, run-time DLL loads from System32 only, CredUI loaded at run time. Under Wine only; never run on
-  Windows.
-- **Packaging (M1-52):** `cargo xtask pt-fetch` and `cargo xtask dist`; `THIRD_PARTY_LICENSES.txt` in each zip;
-  the advisory database named in the gate and in `BUILD-INFO.txt`, with its ignores and a 7-day limit;
-  RUSTSEC-2026-0285 fixed by rustls 0.23.45.
-- **Start at login (M1-53):** `tornect service install`, `uninstall` and `status` (a systemd user unit; a Task
-  Scheduler task from XML); the Linux start-at-login host answers pings only; the operator's three defaults and
-  the `--elevated` refusal for standard accounts.
-- **Reviews:** slice E (`0c79e86..dbfd6f1`), slice F (`dbfd6f1..902bce8`), the fix-closure check and the
-  release-preparation review, up to `69ba7be`: no Critical or High, every Medium fixed. **Unreviewed:**
-  `122fa93..0c79e86` (the Wayland backend with `pipewire.rs`'s unsafe FFI), and everything after `69ba7be`
-  (`b356095`, a test, and the documentation).
-- **Release verification** at `69ba7be`: all PASS; its one finding, T-1, is fixed in `b356095`.
-- **Not verified, honestly:** the window over real Tor with a person at the screen (**NOT PERFORMED three
-  times**: 2026-09-23 02:27 and 22:53, 2026-09-24 01:14, each time the windows up, both hosts `REACHABLE`,
-  nobody at the VM screen); keys over Tor, and any input over Tor in a live run; the polkit path live; anything on
-  a Windows machine; a Linux ↔ Windows session.
+- **Published:** `v0.1.0-slice.2` (2026-12-01, tag on `4ea8a837`). Nothing newer is released or tagged.
+- **`main`** (the merge `f338c112` and the documentation commits after it) holds, on top of that release:
+  - **The dependency updates** (decisions M1-97 to M1-99 and the later rows): Arti 0.45.0 → 0.49.0 (the
+    bundled SQLite fix closes RUSTSEC-2026-0459), lyrebird 0.8.1 → 0.10.0 (Tor Browser 16.0.3), Rust 1.96.0 →
+    1.96.1, ashpd 0.14.3 with zbus 6.6.0 (three advisory ignores gone), wgpu 30.0.2, netdev 0.48.1, the other
+    pins and a refreshed lock. **The lock holds `polling` at 3.11.0 and ten `windows-sys` edges were set back
+    to 0.61.2 by hand**, to keep a fifth `windows-sys` line (0.101) out of the Windows build: a plain `cargo
+    update` undoes that. Put off until after the beta, each with its reason in `docs/DEPENDENCIES.md`: Rust
+    1.100.1 (it changes how the Windows gnullvm build links; `docs/research/update-2026-12-toolchain.md`),
+    egui 0.38, windows-sys 0.101, parking_lot 0.13, x11rb 0.14, libloading 0.9.
+  - **The first round of audit fixes** (19 commits, `a141b29d..021e52e9`, merged with `f338c112`, the first
+    merge commit of this history; decisions M1-100 to M1-102 and the later rows): a daily log file for the
+    window, `host`, `connect` and `open-link`; a warning for configuration keys no setting reads; the
+    look-alike alarm in the second pairing direction; one identity under a first-start race; the pairing
+    limiter and the ban check before `HELLO_ACK` for keys the host does not pin (a stop-gap: the complete fix
+    is a wire change for protocol v2); refusals any key can provoke aggregated in the session log; the pin
+    read again at the session request; the unattended limiter's owed write; the registration record parsed
+    before it is stored; the stop token out of `Debug`; a triggered re-check for a spent hole-punch target;
+    counts left behind when the direct path is given up; a VPN-mode diagnosis; the viewer's bind wait (90 s)
+    paired with the Wayland dialog (75 s); honest reasons when a file or folder is refused.
+  - **The records:** the audit and what its agents returned (`docs/audit/2026-12-05/`), the ledger's December
+    section, decisions M1-97 onward, the plan's corrections, the zipped README's new texts, and
+    `tests/live/` (a pseudo-terminal driver and the upgrade and mixed-version check).
+- **Gate on the merge:** green on `f338c112` at the first run, with no change needed: `verify: all gates green`, 3007 passed, 0 failed,
+  23 ignored; cargo-deny `advisories ok, bans ok, licenses ok, sources ok` (advisory database `7720381ba964` of
+  2026-12-04 23:15 UTC); the Windows gnullvm lint without a warning; `cargo fetch --locked` and a clean tree.
+  The known flaky clipboard test did not fail (0 of 6 runs, none of them under load).
+- **CI on the pull request 2:** @@CI@@ The macOS job may fail without failing the run (it is not a target
+  yet); its known band is 43 to 46 failing tests, all loopback addresses, timing or the missing GPU backend.
+- **Security review:** the two Tor tracks were reviewed (Arti: one blocking finding, answered in part by the
+  upgrade check; lyrebird: pass). The first round of fixes was reviewed on the merge on 2026-12-06, statically, by a hostile
+  reviewer: **changes requested: three medium findings, no critical or high, none of them fixed** (NEXT 2).
+  No reviewer has read the portal update (`7493329c`, `3d7c721d`), the dependency refresh (`99ef27ad` to
+  `48811fac`, with the lock edges set by hand) or the compiler patch.
+- **The live upgrade and mixed-version check** between the published slice.2 binary and a debug build after
+  the Arti move: 19 PASS, 2 SKIPPED (unattended access: no polkit policy on the old VM), 0 FAIL
+  (`docs/audit/2026-12-05/results/upgrade-check-2026-12-05.md`). It ran before the fix branch was merged:
+  **run it again with the release build** (`tests/live/upgrade-check.sh`), since the fixes changed the
+  pairing handshake's refusals.
 
 ### NEXT, in order
 
-1. **The GUI console check, behind a presence gate.**
-   - Presence first: ask the operator for one visible action on the VM's screen and watch for its effect
-     within about 5 minutes. The cleanest one is the first step itself: **Grant screen sharing** in the Wayland
-     host's window writes `<home>/state/portal-restore-token`. A remote answer does not prove presence at the VM
-     screen; three attempts ended with nobody at the screen. Run the check early in a session, while the operator is
-     available.
-   - Rebuild first (`cargo build -p tornect` in a scope, about 2–3 min): the relaunch kit
-     (`target/tornect-test/phase_b3/relaunch.sh`) runs the `da92fa2` build, which predates the signal handling,
-     N-1, N-4, P2-I4 and T-1. No other build beside the check.
-   - The windows: a Wayland host, a `--no-host` client, and a second host whose capture and XTEST run on a
-     private Xvfb `:99` holding a zenity entry box (two windows are titled "Tornect": tell them apart by the ID
-     they show). The steps: grant (turn **Allow Remote Interaction** on); wait for `REACHABLE` (0.5–4 min); Copy,
-     paste, Connect; compare the codes and mouse-click the accepts after their second; **Allow control** → the
-     banner and the indicator; move the pointer over the picture (the inputs count grows); **Stop sharing**;
-     connect again → **View only** (inputs stay 0); connect again → click an empty spot of the host window, Tab,
-     Enter → must end **denied**; the X11 host: Allow control, type `hello tornect` and two Backspaces into the
-     zenity field through the viewer.
-   - Part 3 needs the operator's `sudo`: install `packaging/polkit/org.tornect.policy` and restart polkit, then
-     `TORNECT_TEST_POLKIT_ACTION=org.tornect.autostart cargo test --workspace -- --ignored --nocapture
-     live_polkit_round_trip` and a real `tornect service install` through polkit's dialog; uninstall it and
-     confirm `systemctl --user is-enabled tornect-host.service` says `not-found`.
-   - Record the results in the NOT PERFORMED rows of `docs/VERIFICATION.md` (the window's rows, the polkit grant
-     row, the service row, the E1-1 row).
-2. **The operator's two-machine test from the release zips** (Linux ↔ Windows; the Linux machine needs glibc
-   2.43 or newer): the `serve_host` table's Linux ↔ Windows row, *The Windows zip on a Windows machine*, the 13
-   test binaries, and the Windows recipes of the slice-E and slice-F rows (E1-1, N-1, E2-2, E2-4, `--elevated`,
-   F1-1, F1-2, F1-5).
-3. **The dependent-load flag** (M1-51), which needs the operator's own yes: the edit of `.cargo/config.toml` waits
-   for the operator's explicit approval. With the yes: add
-   `"-C", "link-arg=-Wl,--dependent-load-flag=0x800"` to `[target.x86_64-pc-windows-gnullvm] rustflags`; then
-   `llvm-readobj --coff-load-config tornect.exe` must show `DependentLoadFlags: 0x800` and `--coff-imports` only
-   System32 DLLs and `api-ms-win-*` sets; the Wine smoke test (`docs/RELEASING.md` step 4); then the E2-4 row of
-   `docs/VERIFICATION.md` and the E2-4 item of the notes, and a new `dist`. Without it, the notes already carry the
-   disclosure.
-4. **The tag and the GitHub pre-release** (`docs/RELEASING.md` steps 5–7), on the operator's go only: the final
-   `dist` at the commit the tag names, its filled copy of the notes (outside the repository), `gh release create
-   v0.1.0-slice.1 --prerelease …`, then download the three assets and run `sha256sum -c SHA256SUMS` again. It
-   stays blocked on (1), or on the operator's decision to publish with the console check NOT PERFORMED.
-5. **The §B.8.7.3 indicator extras:** the manager badge "N devices can connect without asking" (review finding
-   **E1-5**'s badge; it reads the guard's store), re-assertion every 500 ms (on Windows `SetWindowPos`: winit's
-   `set_window_level` acts only on a change), one indicator per captured monitor, a window Windows cannot minimize
-   (E2-5), a remembered position, the tray state; and the operator's word on the indicator's word order (M1-50).
-6. **Carried to M6:** E2-2's DACL (an owner + SYSTEM DACL in `create_private_dir`/`write_private_file`) with the
-   Windows named pipe (M1-46); E2-5; E2-6 (the Windows console's close, logoff and shutdown events); E2-8 (a notice
-   for an elevated host); F1-6 (a per-user task name and a principal compare); F2-5 (a per-home unit name); F2-6's
-   readiness (`systemctl --user show -p LoadState` and the target's state); slice-F P-1 (a cool-down read from
-   `sessions.log`); F1-2's residuals (a DACL and a held handle, or COM registration with no file); N-2 (ACLs and
-   junctions in the location checks); N-3's extras (the trigger's `<UserId>`; only a SID or a qualified name as the
-   principal); slice-E P-1 (CFG and CET); E3-2; E3-4 (bounded 2026-10-24 by the signature's date: `EXPKEYSIG`
-   counts only for a signature dated before the expiry; the backdating limitation remains, since that date is
-   the signer's claim; refresh the key file with the next Tor Browser bump); E3-5; P3-I1 … P3-I3.
-7. **The unattended client CLI** (`tornect connect --unattended`: a password prompt and a `hosts.toml`-backed
-   `ServerKeyPin`); the §B.8.14 M1 acceptance needs it. Before unattended connects are wired on Wayland (Security
-   §10, M1-48): the §B.8.8 budget (a 5 s dialog, and no dialog at all without a valid token: `HOST_NOT_READY`),
-   and at M4 the block window and the indicator closing their gaps.
-8. **A hostile review of `122fa93..0c79e86`** (the Wayland backend, `pipewire.rs`'s unsafe FFI, the portal and
-   token handling, the idle ping, the slice-D fixes). Freeze the range on a worktree and start the review first; ask
-   the operator what size to run, and when.
-9. **M5 items:** a ScreenCast-only portal session for view-only sessions (ruled for M5), and downscaling before
-   the encode for large desktops.
+1. **Set the machine up and get the gate green here** (above). Record this machine's facts in `CLAUDE.md`.
+2. **The security review of the first round asks for changes: do them first.** The brief is
+   `docs/audit/2026-12-05/next/review-round1-followups.md`; the review's full text is in
+   `docs/audit/2026-12-05/results/integration.json`. Three medium findings block a beta, each a side effect
+   of a fix: (A) since `7da5c32e`, bare HELLOs from fresh keys drain the host-wide pairing budget with no
+   popup and no log line, so a stranger can stop every first pairing unseen; (B) since `32f113d2`, an
+   unattended attempt whose session-log append fails never gets its outcome line; (C) the log file of
+   `b403efa4` is bounded in files, not in bytes, and a banned or unknown peer can write a line per stream.
+   Seven lows come with them. Then the reviewer reads the follow-ups.
+3. **The fix groups that never ran.** Their briefs are in `docs/audit/2026-12-05/next/`; read its README for
+   what to adapt (paths, one branch now, the build lock). Suggested order, one writer at a time or one
+   worktree each with its own `CARGO_TARGET_DIR`:
+   - `round2-r2-windows.md`: a message box when the Windows window cannot start, Remote Desktop detection and
+     the right notice, a second path for the panic key (`RegisterHotKey`), the indicator's corners.
+   - `round2-r2-host-cli.md`: the STUN-name cache, the punch window (default 4 s → 8 s), a vanished viewer's
+     reconnect, "nobody was asked" told apart from "refused", the ban's wording and a command to lift it, the
+     terminal host's signals, prints and exit status, the remaining signaling-slot exhaustion, three small
+     items.
+   - `round2-r2-ui.md`: the escape chord on non-Latin layouts, host-declared names on the viewer's side,
+     padded file extensions, the window's "republishing" state.
+   - `main-tree-groups.workflow.js` (briefs inside): `tor` (a rendezvous slot a stranger can hold for ever; a
+     bridge made sticky by one transient failure, which silently turns direct connections off),
+     `portal-token` (the Wayland desktop grant deleted by a session that ends during a restored start),
+     `release-tooling` (dist refuses an unchecked lyrebird signature and release-profile overrides in any
+     cargo configuration; a scheduled advisory check).
+   - `round2-linux-host.md`: a locked GNOME host reported only as "capture failed", the polkit revocation
+     aimed at the wrong session, the panic key's bind without a time limit, a cut error message, a test that
+     fails under load. After `portal-token` (same file).
+   Then one hostile security review over everything not yet reviewed, its follow-ups, and the full gate.
+   Several of these briefs carry calls the orchestrator made and the owner has not seen (*Pending owner
+   actions* below): they stand unless the owner says otherwise.
+4. **The release documents for `v0.1.0-slice.3`.**
+   - `packaging/release/NOTES-v0.1.0-slice.3.md`: the template with its `@@` markers, modelled on slice.2's;
+     add it to the xtask tests that list the notes files (`xtask/src/main.rs` and `xtask/src/dist.rs`: grep
+     for `NOTES-v0.1.0-slice.2.md`), and move the "next pre-release" pointers in `README.md` and
+     `docs/RELEASING.md`.
+   - `packaging/release/README-release.md` still owes the tester: SmartScreen and Smart App Control on an
+     unsigned program (premortem-windows-5), a Windows host that sleeps or locks (premortem-windows-6), the
+     Remote Desktop rules once `r2-windows` is in (the host must sit in the console session, or the Remote
+     Desktop window must stay connected and visible; Ctrl+Alt+End belongs to the Remote Desktop client), a
+     console window titled `lyrebird.exe` when bridges are used on Windows (premortem-windows-3, not fixed), a
+     GNOME host that must stay unlocked (until `linux-host` item 1), and that granting unattended access on
+     Linux needs polkit's policy file, which only root can install.
+   - Known limitations the notes must carry: the pairing-code stop-gap (decision M1-101), unattended-auth-2,
+     GHSA-qpgj-64qg-5m4r in lyrebird 0.10.0's DTLS library (fixed in 0.10.1, which no Tor Browser ships yet),
+     onion use through the public obfs4 bridges NOT PROVEN on 2026-12-05 (Snowflake works end to end), every
+     audit finding marked "to disclose" or "put off" in `docs/audit/2026-12-05/README.md`, and the commits no
+     security review has read.
+   - The blockers of `docs/RELEASING.md`, item 9: the live STUN check (`cargo test -p tornect-net --test
+     live_stun -- --ignored --nocapture`, four lines `srflx` or `no-nat`, pasted into the ledger) must run on
+     this machine; the two-machine Accept demo is what this beta is published for, so it needs the owner's
+     waiver for this one release, as a decision the notes repeat. The owner's instruction of 2026-12-05,
+     quoted above, asks for exactly that publication: record it as the waiver, and tell the owner that it was
+     read that way.
+5. **The release** (`docs/RELEASING.md`): fetch the advisory database, the gate, `cargo xtask dist`, the smoke
+   tests on both zips (Linux, and Windows under Wine), `tests/live/upgrade-check.sh` with the published
+   slice.2 binary (download the zip from the release page and check it against its `SHA256SUMS`) against the
+   new Linux binary, the notes filled outside the repository, the tag `v0.1.0-slice.3`, `gh release create …
+   --prerelease` with both zips and `SHA256SUMS` (say "beta" in the title; the tag keeps its form), the three
+   assets downloaded again and checked, and the `release-smoke` run read. While testing the built binaries,
+   time a host's exit after Ctrl-C a few times against slice.2: one of four runs on the old VM took 18 s, with
+   no baseline.
+6. **The two-machine test with the owner**, who asked to be guided through it. The order that was planned:
+   - at the Linux machine's screen first: `tornect host --capture desktop` on one home and a viewer on a
+     second home of the same machine; the owner answers the desktop's sharing dialog once. This is the live
+     check that the portal update (ashpd 0.14.3) still shares a GNOME desktop: nobody has run it;
+   - `tornect doctor` on both machines: `last-worked=none` or `direct`, and `direct connections: on`. A
+     machine whose Tor needed a bridge once stays on bridges until the `tor` group's fix is in, and a session
+     over a bridge never goes direct;
+   - reachability (`ping`), then the first pairing with the codes compared by voice, then a session with the
+     test card, then the real desktop, in both directions; the route line (`direct` or `tor`, and why) and
+     the Windows firewall's question on the first direct session;
+   - control, clipboard, chat and files from the window (the command-line viewer opens none of them); Stop,
+     the panic key and View only; unattended access last, with the Windows machine as host (a Linux host
+     needs the polkit policy);
+   - on Windows, start Tornect at the machine itself or keep the Remote Desktop window open and visible; three
+     refusals by a person ban that device for an hour (it doubles, to 24 h), and a device gets 3 pairing
+     attempts in 5 minutes; the log file is in `%LOCALAPPDATA%\Tornect\logs\` and in
+     `~/.local/share/tornect/logs/` (`tornect doctor` prints the folder).
+7. **After the beta:** Rust 1.100.1, egui 0.38, protocol v2's host commitment in `HELLO_ACK`, and the audit's
+   "put off" rows.
 
 ### STILL OPEN / UNTESTED (do not mark these done)
 
-- **The window:** never used by a person over real Tor (NEXT 1). Open questions of its first build: a withdrawn
-  pairing card counts toward that device's temp-ban like a refusal, and a withdrawn session card answers `DENIED`,
-  not `BUSY` (the `Consent` seam has no "withdrawn"); winit's key repeats are not forwarded, so a held key on a
-  Windows host types once; quitting while Tor still bootstraps leaves the ladder task to the runtime's 5 s bound.
-- **Windows at run time, NEEDS-DEVICE:** GDI capture, `SendInput`, the DX12 window, winit's Set-1 scancodes, Arti
-  and the onion service, the state directory's ACL, the indicator's `HWND_TOPMOST`, `lyrebird.exe`'s console
-  behaviour, the restricted DLL search with a real GPU driver, CredUI's run-time load on the secure desktop,
-  `is_administrator` on a real split token, what `schtasks /Query /XML` prints (the principal's form, the XML
-  declaration), `AllowStartOnDemand`, the window's Ctrl-C and Ctrl-Break, whether a background `SW_RESTORE` raises
-  the window (E1-1, N-1), and `%ERRORLEVEL%` after `tornect.exe --version` (under Wine, started straight from a
-  Linux shell, it sometimes ends with status 137 after printing: a Wine oddity).
-- **E2-4's load-time residual** until the flag lands (NEXT 3).
-- **Linux:** the polkit path live; a real login starting the unit; capture under the unit; X11 capture and XTEST
-  on a real Xorg desktop; the bridge fallback on a network that really blocks Tor.
-- **The glibc floor:** the Linux zip needs glibc 2.43 or newer (ruled: it ships as built). A build against an
-  older glibc needs a container or cargo-zigbuild, neither installed.
-- **Cosmetic:** a long IPC refusal is cut at 256 characters mid-word (seen under Wine); the pings-only host still
-  prints its "sharing: this desktop …" line.
-- **Earlier lists that stay valid** (the eighth session's hand-off, in git history at `2f83aaf`): the open
-  slice-C infos (C1-4, C1-5 (b), C1-7, C2-3 to C2-7, C3-7); the slice-B lows; the Wayland UNVERIFIED items
-  (GNOME dismissing the dialog on `Session.Close`, "Remember This Selection", the token's app-id binding, zbus
-  trace logging, the first picture of a static screen, `pipewire.rs`'s unsafe code); O1 and the cross-process
-  `sessions.log` race; the contracts for later milestones (`ends_at`, per-device kills, same-device replacement);
-  the carried items (the §B.8.15 A14 core-dump sweep, the §B.8.5.2 caps, plan r7 (M1-31/M1-32), the EFF word list,
-  `mlock`/`VirtualLock`, the keyring canary, `tests/integration`); the review items A1-8, A2-1, F5, F9/F10.
-- **CI has never run**, and `m1` is not tagged.
+- **Nothing of this run has been on a Windows desktop.** The Windows lint and GitHub's native Windows tests
+  pass; the moved libraries' run time there (Arti 0.49, netdev 0.48.1's interface listing, arboard, wgpu 30.0.2
+  on DX12, keyring-core), the dual-stack socket's IPv4 source change (`3858db49`), `lyrebird.exe` 0.10.0 and
+  the log file in `%LOCALAPPDATA%` are NEEDS-DEVICE(windows).
+- **The GNOME portal session on ashpd 0.14.3** has only run against the fake portal. The first-run dialog with
+  the new 75 s wait, the 5 s slow-open warning and a restored grant are unchecked live.
+- **obfs4:** Tor starts through it, but a host never became reachable and a client could not fetch a
+  descriptor in 15 to 20 minutes on 2026-12-05, the same with lyrebird 0.8.1 and with the published binary.
+- **Unattended access across versions**, and anything unattended on a Linux host without the polkit policy.
+- **The services stream** (clipboard, chat, files) between versions: it opens only from the window.
+- **The Arti review's blocking finding** asked for more than the upgrade check could show: no version wrote
+  `hosts.toml` or `address-book.toml`, and no grant existed. Its requested checks that did not run: fuzz
+  campaigns on the re-seeded fuzz lock (the `probe` target was edited and never built), stop-hosting and the
+  panic key with a viewer connected on Arti 0.49, a port-0 probe live, a downgrade of a home with Arti 0.49's
+  directory cache.
+- **The host's shutdown drain** (`edfd25f2`, 500 ms): unit tests and pings only; no attended session was ended
+  by the host on a build that has it.
+- **Tests that fail under load:** `wayland::clip::tests::text_of_exactly_the_cap_crosses` (2 of 5 runs), two
+  services tests once (`a_session_takes_a_thousand_files_at_most`,
+  `an_open_past_its_timeout_holds_its_place`); several window-test helpers still take the first accessibility
+  node in hash order (the refresh result lists them).
+- **Left as they are by decision or for lack of time:** `net-direct-3` (the UPnP release), `unattended-auth-2`,
+  a `tornect devices remove` from another process does not reach a running terminal host's memory, the ROUTE
+  line's VPN hint is missing when the viewer's link cannot start, a viewer's `sessions.log` holds only its
+  router-port records.
+- **macOS:** not a target; its CI job reports and does not fail the run.
+- Earlier lists that stay valid: `docs/notes/m2-state.md` (blockers and items), and the STILL OPEN list of
+  this file's previous version (2026-09-24, in git history).
 
 ### GOTCHAS
 
-- **Every heavy cargo command in its own scope, 2 jobs:** `systemd-run --user --scope --quiet -- env
-  CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo …`. systemd-oomd kills the terminal's whole process group
-  under memory pressure (twice on 2026-09-23).
-- **`cargo test -p <crate>` (or `--lib`) rebuilds the Tor stack.** Run filtered tests as `cargo test
-  --workspace -- <filter>`, and ignored ones as `cargo test --workspace -- --ignored <filter>`.
-- **Gate order:** plan-sync → forbidden deps → cargo-deny → fmt → clippy → test → doc; it stops at the first
-  failure. The advisory check is offline: `target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
-  fetch` (network) refreshes the RustSec database; the gate and `dist` refuse two copies, and `dist` one older
-  than 7 days (`--allow-old-advisory-db`, then say so in the notes).
-- **The Windows lint:** `cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D
-  warnings` with llvm-mingw's `bin` on `PATH` (`~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64/bin`);
-  `-p tornect` alone fails (`start_paused` needs tokio's `test-util`).
-- **Under Wine the `--home` goes inside the Wine profile** (E2-2): `wine cmd /v:on /c 'tornect.exe --home
-  %USERPROFILE%\<dir> id & echo exit !ERRORLEVEL!'`; `%ERRORLEVEL%` would be read before the command runs.
-- **The GNOME dialog's "Allow Remote Interaction" switch starts off.** To revoke the remembered grant, delete
-  `<state>/portal-restore-token` (`tornect doctor` names it) or press Revoke in the window.
-- **The portal and the window need the console session's environment:** `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`,
-  `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE=wayland`.
-- **Never run an injection test against `DISPLAY=:0`** (the live Xwayland); the X11 tests run only under Xvfb:
-  `xvfb-run -a -s "-screen 0 1280x720x24" env XDG_SESSION_TYPE=x11 cargo test --workspace -- x11::tests ui::`.
-  The window's tests need no display.
-- **Stopping the console-check processes:** SIGTERM the windows, then zenity **before** its `dbus-run-session`,
-  then Xvfb; afterwards look for orphaned `dbus-daemon --nofork --print-address` processes too.
-- **The pre-commit hook lints the working tree, not the staged snapshot**; `TORNECT_SKIP_HOOKS=1` for docs-only
-  commits. Commit messages carry no trailers.
-- **Never type the build machine's host name** into a command, a file or a test: the docs call it "the build
-  VM", and the test data uses `build-vm`.
-- **Disk: 89 % used, 11 G free** (2026-09-24). `target/debug/incremental` is safe to delete and regrows;
-  `target/dist/cargo` (5.6 G, dist's build cache) makes the next `dist` take seconds and is safe to delete;
-  never prune `target/debug/deps` by atime.
-- **rustdoc fails on an intra-doc link to a per-OS module**: write per-OS module names as plain code spans.
+- **Disk.** Five hours of builds grew `target/debug/incremental` to 34 GB and a second target directory to
+  another 34 GB; test executables are about 1 GB each and every rebuild leaves the old one behind. Delete
+  `incremental` only while no cargo runs (take the build lock), or build with `CARGO_INCREMENTAL=0`.
+- **Power loss or a crash.** `/tmp` is a tmpfs on Ubuntu: keep anything worth keeping under `target/`
+  (`target/tmp/logs/`, test homes under `target/tornect-test/<name>`). After an unclean stop, run `git fsck`,
+  then delete the build artifacts written in the last minutes before it (a truncated `.rmeta` breaks the next
+  build in confusing ways) before resuming.
+- **`cargo test -p <crate>` rebuilds the Tor stack with other features.** Run filtered tests as `cargo test
+  --workspace -- <filter>` and ignored ones with `-- --ignored <filter>`.
+- **The live Tor tests by name:** `cargo test --workspace -- --ignored live_tor_roundtrip live_session_ports
+  live_rendezvous_backpressure --nocapture --test-threads=1`. The bare filter `live` also matches tests that
+  open portal and polkit dialogs, and the three share one pair of homes.
+- **X11 tests only under Xvfb, never against the live display:** `xvfb-run -a -s "-screen 0 2304x768x24" env
+  XDG_SESSION_TYPE=x11 cargo test --workspace -- x11::` (the RandR test needs that size).
+- **A worktree that shares `target/` makes `target/debug/xtask` verify the wrong tree:** give each worktree
+  its own `CARGO_TARGET_DIR`.
+- **The pre-commit hook** runs fmt and clippy when a `.rs` or `.toml` file is staged, on the working tree, not
+  the staged snapshot.
+- **`tornect host` asks on its terminal** and ignores an answer typed less than a second after its question;
+  with stdin or stderr redirected it cannot ask and refuses everything (until `r2-host-cli` item 4).
+  `tests/live/ptydrive.py` gives it a terminal; `--evidence` prints the lines scripts read.
+- **A `cargo update` must hold `polling` at 3.11.0 again** and leave the `windows-sys` edges where they are
+  (`docs/DEPENDENCIES.md`, the lock refresh note).
+- **The audit files quote line numbers of `a141b29d`.** The code has moved: read it as it is.
+- **GitHub:** Dependabot alerts and secret scanning are switched off on the repository; `gh pr checks <n>`
+  shows the macOS job as failed while the run is green.
 
-### PENDING USER ACTIONS
+### PENDING OWNER ACTIONS
 
-- **Be at the VM's screen for the console check** (NEXT 1), and install the polkit policy with `sudo` there.
-- **The dependent-load flag:** yes or no (NEXT 3).
-- **The go for the tag and the GitHub pre-release** (NEXT 4), after the final `dist`.
-- **The two-machine test** (NEXT 2).
-- The indicator's word order against §B.8.7.3: confirm or amend (M1-50).
-- The withdrawn-card semantics (temp-ban; `DENIED` rather than `BUSY`): confirm or change.
-- Carried: grant the `gh` token the `workflow` scope, then push CI; create `.claude/settings.json`; decide on the
-  `framing` fuzz corpus; a second machine; keep or remove the frozen review worktree; optionally `systemctl
-  disable --now systemd-oomd` (sudo).
-- Already ruled, not to be asked again (M1-54): B3-6 (the gate fails without cargo-deny), A1-7 (Snowflake
-  hosting warns), the first-run grant as a setup step, ScreenCast-only sessions at M5, the worktree kept, the pushed
-  history not rewritten, glibc 2.43, the licence texts, the advisory refresh, E2-4 and E2-2 fixed
-  now, the pointer-only accepts, pings only when headless, the three defaults, the `--elevated` refusal.
+- **Calls the orchestrator made in this run, which stand unless the owner says otherwise:** Rust 1.96.1 now
+  and 1.100.1 after the beta; egui 0.38, windows-sys 0.101 and parking_lot 0.13 after the beta; `open-link`
+  keeps a log file too; the two branches joined by a merge commit; and, in the briefs of work not yet done:
+  the punch window's default from 4 s to 8 s, a same-device request replacing its own vanished session, a
+  command that lifts temporary bans, a square sharing indicator on Windows, `RegisterHotKey` beside the
+  keyboard hook.
+- **A decision only the owner can take:** unattended-auth-2 (a per-device share of the host-wide challenge
+  budget changes the plan's §B.8.5.2).
+- **The waiver** for the two-machine blocker of `docs/RELEASING.md`, for `v0.1.0-slice.3` only: the
+  instruction of 2026-12-05 is read as that waiver (NEXT 4); say so if it is not.
+- **The audit is public.** At the owner's request the findings are in this public repository, the unfixed
+  ones included (`docs/audit/2026-12-05/`).
+- **On GitHub:** switch on Dependabot alerts and secret scanning (Settings › Code security).
+- **For the test:** be at the Linux machine's screen for the sharing dialog; decide whether the Windows
+  machine is reached over Remote Desktop (then its window must stay open and visible) or someone sits at it;
+  `sudo` on a Linux host if unattended access is to be tried there (the polkit policy file).
 
-Work autonomously per the CLAUDE.md ground rules. End the session with this same kind of report, plus Part G
-and `docs/notes/m1-state.md` updates.
+Work autonomously per the `CLAUDE.md` ground rules. End the session with this same kind of report.
 
 ---
 
-## What the sessions of 2026-09-23 and 2026-09-24 did
+## What the session of 2026-12-05/06 did
 
-- **2026-09-23:** the window (`0ad2171` … `cd45f6d`) and its first console attempt (02:27, NOT PERFORMED); the
-  sharing indicator (`87d4c58`, `c47bb46`); the Windows build of the whole app (`d6196a8` … `91c89a1`); `pt-fetch`,
-  `dist` and B3-6 (`2118518` … `dbfd6f1`); start at login (`f08645f`, `68063dd`, `902bce8`); the slice-E review;
-  its fixes (`8232e13` … `d2eebf3`); the second console attempt (22:53, NOT PERFORMED); the slice-F review and its
-  two Mediums fixed (`826381c`, `6fffefa`) with F1-3 and F2-2 (`61fc001`, `da92fa2`). Push 5: `origin/main` =
-  `da92fa2`.
-- **2026-09-24:** the third console attempt (01:14, NOT PERFORMED, behind a presence gate); the fix-closure check
-  (phase 2a: 13 of 13 closed); the remaining fixes (`7f32009` … `556e6e9`: E2-2, E2-4, the `--elevated` refusal,
-  F2-3, F2-4, F1-2, F1-5, default 3, N-1, E2-7, the window's signals); phase 2b; the release preparation
-  (`e22a22d` … `1b311de`: RUSTSEC-2026-0285, the advisory database in the gate and `BUILD-INFO.txt`, the licence
-  texts); phase 2c and its fixes (`37b224d` … `69ba7be`: N-3, N-4, L-1, L-2, I-2, I-3, P2-I1 … P2-I4, the host name
-  out of the code); the release verification and T-1 (`b356095`); these documentation commits (decisions M1-50 …
-  M1-54, Part G, the ledger, the release notes, `CLAUDE.md`, the host name out of every doc).
+- **A baseline** of the published slice.2 on the old VM: two homes, pairing, a session on the direct path.
+- **The audit:** fifteen areas, 87 findings, each checked by a second reviewer (0 critical, 0 high, 17 medium).
+- **The dependency updates,** one track at a time with research against live sources first: Arti, lyrebird,
+  the compiler patch, the portal stack, then everything else in one pass ending in a green gate; security
+  reviews of the two Tor tracks and their follow-ups.
+- **The first round of fixes** in a side worktree (three groups, 19 commits), merged at the end.
+- **The live upgrade and mixed-version check,** and the scripts for it.
+- **Two documentation passes,** each checked by two independent readers against the agents' results before
+  its corrections went in.
+- **Two power losses** (15:33 and 19:47 on 2026-12-05) cost about three hours; nothing committed was lost.
+  The move to another machine came before the second round of fixes, their review and the release.
 
 **Honest limits:**
-- No person has used the window over real Tor, no input has crossed Tor in a live run, and no key has been
-  injected live.
-- Nothing has run on a Windows machine: Wine only.
-- The polkit path has not run live; the start-at-login run used the debug build's re-authentication escape.
-- `122fa93..0c79e86` has had no hostile review.
-- The pre-release is not tagged; its notes' fields stay unfilled until the final `dist`. `m1` is not tagged,
-  and CI has never run.
+- The beta is not built, not tagged and not published. The two-machine test has not happened.
+- The security review of the first round of fixes asked for changes: three medium findings stand unfixed on
+  `main`. The portal update, the dependency refresh and the compiler patch have had no security review.
+- Nothing of this run has been on a Windows desktop, and nobody has clicked the GNOME sharing dialog since the
+  portal update.
+- 38 of the audit's 87 findings are still planned work, 16 are put off, and 2 that were tried are not fixed
+  (`docs/audit/2026-12-05/README.md`).
