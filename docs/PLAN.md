@@ -407,7 +407,9 @@ CANDIDATES{[candidates…], scope echoed} ──►    CANDIDATES_DONE both ways
 punch: 40-byte HMAC probes *outside QUIC* on the one session socket, both sides at once, no constant magic
        (lead byte 0x04–0x3F: neither QUIC with the grease bit off nor STUN); Ta = 20 ms, ≤ 8 targets in
        flight, same-site schedule 0/200/400/800 ms (failed at 1 200 ms), peer-reflexive learning, triggered
-       checks, ≤ 480 B to an unvalidated address and ≤ 5 760 B per session; a source gate hides from quinn
+       checks (a signalled target whose four requests are spent gets ≤ 2 re-checks, each triggered by an
+       authenticated, answered request from it; decision M1-106), ≤ 560 B to an unvalidated address and
+       ≤ 7 040 B per session; a source gate hides from quinn
        every datagram not from a validated address; then exactly one QUIC dial, to a validated address:
        the side with the numerically lower device public key is the QUIC client
        (`connect_with`, per-peer pin) and the other only accepts — no concurrent Initials,
@@ -714,10 +716,11 @@ type, body; a larger prefix is refused before anything is allocated) with its ow
 first frame is the 49-byte `Bind` (type, `session_id` 16 ASCII hex, `mac` 32), with
 `mac = HMAC-SHA256(HKDF-SHA256(session_token, "tornect/v1/tor-services-bind-key"), "tornect/v1/tor-services-bind\0"
 ‖ th_final)` compared in constant time; the host answers `Welcome` (caps, the limits, `bulk_window`, the inbox's
-name) or `Refused{reason}`. Caps: `CHAT` 0x01, `CLIP` 0x02, `UPLOAD` 0x04, `BROWSE` 0x08. Reasons 1–22: `BAD_BIND`
+name) or `Refused{reason}`. Caps: `CHAT` 0x01, `CLIP` 0x02, `UPLOAD` 0x04, `BROWSE` 0x08. Reasons 1–24: `BAD_BIND`
 1, `NOT_OFFERED` 2, `TOO_LARGE` 3, `QUOTA` 4, `NO_SPACE` 5, `BUSY` 6, `BAD_NAME` 7, `NOT_FOUND` 8, `DENIED` 9,
 `NOT_A_FILE` 10, `IO` 11, `CORRUPT` 12, `CHANGED` 13, `BY_HOST` 14, `BY_VIEWER` 15, `SESSION_OVER` 16, `PROTOCOL`
-17, `TURNED_OFF` 18, `ENDED_BY_HOST` 19, `LOCKED` 20, `CAPTURE_STOPPED` 21, `NOT_LIVE` 22. **The gate:** a reader
+17, `TURNED_OFF` 18, `ENDED_BY_HOST` 19, `LOCKED` 20, `CAPTURE_STOPPED` 21, `NOT_LIVE` 22, `UNREADABLE` 23, `NOT_SHARED` 24 (decision M1-108;
+an older peer shows its generic text for an unknown reason). **The gate:** a reader
 judges each frame on its 5-byte head, before a body byte is read: a type unknown or not the sender's to send ends
 the stream with `Close{PROTOCOL}`; a frame of a service the session was never granted ends it with
 `Close{NOT_OFFERED}`; one of a service turned off or paused is skipped undecoded. A host that offers nothing (caps
@@ -969,15 +972,15 @@ scancode for games, keysym for typing (per-app heuristic toggle in HUD).
   for `tor_only`, an onion one for `lan_only`; the `Bind` is single-use across the paths. **Authentication:** raw
   public keys pinned both ways (no CA, no resumption, no 0-RTT), plus `Bind` and `BindProof` MACs over `th_final` and
   the TLS exporter keyed from `session_token`; a stolen device key without the token binds nothing. **No reflector:**
-  40-byte probes answered only to admitted, authenticated sources; at most 480 B to any unvalidated address, 5 760 B
-  of probes per session, 2 bytes out per spoofed byte in; nothing reaches quinn from, and quinn sends nothing to, an
+  40-byte probes answered only to admitted, authenticated sources; at most 560 B to any unvalidated address, 7 040 B
+  of probes per session (four requests and at most two re-checks per address, decision M1-106), 2 bytes out per spoofed byte in; nothing reaches quinn from, and quinn sends nothing to, an
   unvalidated address. **A malicious accepted peer** may list any address as a candidate and spoof sources with a valid
   probe key, and still cannot make this side exceed those budgets, answer toward a port below 1024, SSDP, PCP, mDNS or
   LLMNR or a refused address class, send QUIC to an address without a validated round trip, learn whether a host on
   this computer's network exists (every failure reads `no-path`, ICMP errors are ignored), go direct against this
   side's signed policy, or skip consent. **Third parties** (internet scope only: never under `lan_only`, a Tor-only
   policy or a bridge; decision M1-81): one public STUN server per side learns this computer's IP address and when a
-  session starts, and may lie about it (one bad candidate, at most 480 B of the peer's probes toward the address it
+  session starts, and may lie about it (one bad candidate, at most 560 B of the peer's probes toward the address it
   names); the list is split by operator between the viewer and the host, so that no operator sees both ends **only
   when both computers use the same list**, as with the default (an entry added, removed or moved on one computer can
   put one operator in both parts, and a one-operator list is used by both; Settings, `doctor` and the release README say so);
@@ -2878,7 +2881,7 @@ tag."* — `/milestone <n>` (created in M0) expands to exactly this.
 | The repository owner name changes, or a stale one is taken over, so invitations point at someone else's downloads (M1-73) | L×H | One source, the workspace `repository` field, from which the invitation's download URL is derived and pinned by a test (`DOWNLOAD_URL`); never rename the repository; if it is renamed, keep the old name registered so nobody else can take it |
 | Unattended-access abuse or lockout DoS (stolen/cloned device keys, coached relatives, a hostile Control session, the owner locking themselves out, keychain unusable at autostart, lock-screen dead ends) | M×H | §B.8: two factors + per-grant OPAQUE; count-based ladder with lifetime budget, per-grant scope, no global breaker; remote revoke/unlock from another *My machines* Control device + emergency stop code; OS re-authentication for every access-increasing change through Tornect's own surfaces (endpoint-level rewrites by a Control session are out of scope, T9); file-keystore fallback with a stricter password policy; honest per-OS readiness (§B.8.8); the adversarial A-suite is cumulative — each milestone's rows are listed in §B.8.14 and gate it |
 | Tor fallback transport contradicts the research: §B.2/§B.8.4.2/M2 tunnel the same QUIC connection through the onion stream for a uniform `BIND` check, while quic.md §0/§9 argues for the session protocol directly over the onion stream (double congestion control, wasted Initial padding/DPLPMTUD probes, extra handshake RTTs) | M×M | **Decided** (decision M1-79, §B.8.17 item 7): the session protocol directly over the onion media stream, whose onion `Bind` MAC (an HMAC over `th_final` keyed from `session_token`, decisions M1-39, M1-41) keeps the token check on both paths; no QUIC over Tor; the M2 accept row is re-worded (Part C M2, decision M1-82), not dropped |
-| Direct connections (M2, decisions M1-78 … M1-87): the accepted peer learns this computer's addresses, one public STUN server per side and the router take part, and an on-path observer may recognise Tornect's UDP pattern | M×M | Disclosed where the person decides (the consent sheet, the CLI prompt, the grant sheet, a one-time notice that holds unattended sessions on Tor until answered) and in Settings and Privacy; the STUN list split by operator between the two roles (disjoint when both computers use the same list), names looked up on a timer, not per session; the router used only when it is the default gateway, one port for 600 s, released and swept; one switch (Paranoid) and a grant's `require_tor_only` turn it off; nothing before `SESSION_ACCEPT`, the client reveals first, and a Tor-only side touches no interface; off while Tor uses a bridge (M1-86); no address or device key in any log (M1-83); amplification bounded (≤ 480 B per unvalidated address, ≤ 2:1); the security review at `m2a` and again at the M2 close (M1-77; done 2026-10-28, no defect) |
+| Direct connections (M2, decisions M1-78 … M1-87): the accepted peer learns this computer's addresses, one public STUN server per side and the router take part, and an on-path observer may recognise Tornect's UDP pattern | M×M | Disclosed where the person decides (the consent sheet, the CLI prompt, the grant sheet, a one-time notice that holds unattended sessions on Tor until answered) and in Settings and Privacy; the STUN list split by operator between the two roles (disjoint when both computers use the same list), names looked up on a timer, not per session; the router used only when it is the default gateway, one port for 600 s, released and swept; one switch (Paranoid) and a grant's `require_tor_only` turn it off; nothing before `SESSION_ACCEPT`, the client reveals first, and a Tor-only side touches no interface; off while Tor uses a bridge (M1-86); no address or device key in any log (M1-83); amplification bounded (≤ 560 B per unvalidated address since decision M1-106, whose change has no security review yet; ≤ 2:1); the security review at `m2a` and again at the M2 close (M1-77; done 2026-10-28, no defect) |
 
 ## Part F — Open product decisions (answer before/at M0)
 
