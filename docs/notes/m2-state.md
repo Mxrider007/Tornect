@@ -563,3 +563,10 @@ Rust 1.96.0, Arti 0.45; unit tests on the dev VM, no security review yet):
 - OPEN: net-direct-3 (the UPnP release walk inside the 1 s cap) is not fixed; `fuzz/fuzz_targets/probe.rs`
   asserts the new budget but was not built; the direct design document's §7.6 and §7.7 budgets are not
   in this repository and still say 480 B / 5 760 B and triggered checks to learned addresses only.
+
+**After the lines above were written (2026-12-06):** the gate on the merge `f338c112` ended green at its first
+run (`verify: all gates green`, 3007 passed, 0 failed, 23 ignored; the Windows lint clean), and the security
+review of the fix commits asked for changes: three medium findings, none fixed, each a side effect of a fix
+(`7da5c32e`: HELLOs that never ask empty the pairing budget unseen; `32f113d2`: an unattended attempt can lose
+its outcome line; `b403efa4`: the log file has no byte cap). They are the first work on the other machine:
+`docs/audit/2026-12-05/next/review-round1-followups.md`, and `docs/notes/CONTINUATION.md` for the order.
