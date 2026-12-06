@@ -29,7 +29,13 @@ pre-release's advisory check"). Seen in the live runs, not yet explained and not
 onion service went from `Running` back to `Bootstrapping` after it was reachable (52 s after
 `REACHABLE` in A22's first run; for 23 minutes in a window started from a fresh home); (b) the
 look-alike alarm fires for two fresh homes that keep the default name "Linux PC" (the host shows
-"LOOKS LIKE YOUR SAVED DEVICE" for its own name), and fired again for "C2 viewer" against "C2 host";
+"LOOKS LIKE YOUR SAVED DEVICE" for its own name), and fired again for "C2 viewer" against "C2 host"
+(explained and fixed in `9201c347`, audit core-storage-2, 2026-12-05, not yet security-reviewed:
+the alarm compared a declared default name with this computer's own default name, and, in a
+two-way test, with the other computer's pinned host label; both are now left out (this computer's
+entries are compared without their name when it still carries the default and the request declares
+it; the saved computer whose pinned host device key is the asking key is not compared). The
+"C2 viewer" against "C2 host" case is not explained by this);
 (c) on GNOME the panic key is not bound (the global-shortcuts portal answers "An app id is
 required"), as the window's "Panic key: unavailable" and the host's warning say.
 
@@ -514,3 +520,14 @@ and the crates below ring check here).
   of the crate and of what sits below it beside the workspace's: on this container's disk each
   such run costs about 1 GB. Run the workspace's tests for the record, and delete a per-package
   test binary (`target/debug/deps/<crate>-<hash>`) once its run is pasted.
+
+## 2026-12-06: the pre-beta work, handed to another build machine
+
+Towards `v0.1.0-slice.3` (not cut): Arti 0.49.0, lyrebird 0.10.0, Rust 1.96.1, ashpd 0.14.3 with
+zbus 6.6.0 on `release/v0.1.0-slice.3` (decisions M1-97 to M1-99), the 500 ms shutdown drain
+(M1-103); a static audit of `a141b29d`, 87 findings, 26 fix-before-beta (`docs/audit/2026-12-05/`,
+M1-104); two fix groups on `fix/audit-slice3` (log file, config keys, look-alike alarm, identity
+race; pairing admission before `HELLO_ACK`, host-wide refusal lines and more: M1-100 to M1-102),
+with no security review yet; the upgrade check against slice.2 (19 PASS, 2 SKIPPED, 0 FAIL). Still
+running at this writing, not recorded: the pin refresh and the third fix group. Evidence and what
+stays open: `docs/VERIFICATION.md`, the last section. Next steps: `docs/notes/CONTINUATION.md`.
