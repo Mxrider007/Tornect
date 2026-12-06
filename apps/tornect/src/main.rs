@@ -66,7 +66,7 @@ struct Cli {
 
     /// Log filter, e.g. `debug` or `tornect_signal=trace` (env: TORNECT_LOG).
     /// Without one, a release build writes warnings and errors only, and the
-    /// log file (see --no-log-file) Tornect's own info lines and every
+    /// log file (see --no-log-file) keeps Tornect's own info lines and every
     /// warning; for a bug report, run with `--log debug`, which the file
     /// follows too. Under every filter the fields of
     /// a log line that name a device, a person or a computer read
@@ -2000,9 +2000,11 @@ mod tests {
              left out unless --log-identifiers is given; warnings and errors are written in full",
             "--log-identifiers",
             "TORNECT_LOG_IDENTIFIERS=1",
-            // The final audit before the release: a release build's default.
-            "Without one, a release build writes warnings and errors only; for a bug report, \
-             run with `--log debug`",
+            // The final audit before the release: a release build's default,
+            // the log file's, and how to get a log for a bug report.
+            "Without one, a release build writes warnings and errors only, and the log file \
+             (see --no-log-file) keeps Tornect's own info lines and every warning",
+            "for a bug report, run with `--log debug`, which the file follows too",
         ] {
             assert!(help.contains(said), "\"{said}\" missing:\n{help}");
         }
