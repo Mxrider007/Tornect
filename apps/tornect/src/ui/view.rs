@@ -2578,12 +2578,20 @@ mod tests {
             (b.x0, b.y0, b.x1, b.y1)
         }
 
-        /// The text of the label node whose text starts with `start`.
+        /// The text of the label node whose text starts with `start`: the
+        /// label's whole text, not one of its `TextRun` children, which hold
+        /// what is drawn (a truncated line, one wrapped row) under the same
+        /// start. The update's node order follows egui's id hashes, so a
+        /// first match alone could be either.
         fn text(&self, start: &str) -> String {
+            let starts =
+                |n: &&egui::accesskit::Node| n.value().is_some_and(|v| v.starts_with(start));
             self.nodes
                 .iter()
-                .filter_map(|n| n.value())
-                .find(|v| v.starts_with(start))
+                .filter(starts)
+                .find(|n| n.role() != egui::accesskit::Role::TextRun)
+                .or_else(|| self.nodes.iter().find(starts))
+                .and_then(egui::accesskit::Node::value)
                 .unwrap_or_else(|| panic!("no text starting with \"{start}\""))
                 .to_owned()
         }

@@ -5931,14 +5931,18 @@ mod tests {
             }
             window
         };
+        // Top to bottom, the cards' order (the book's): the update's node
+        // order follows egui's id hashes, not the screen.
         let remove_buttons = |window: &Window| -> Vec<egui::Pos2> {
-            window
+            let mut at: Vec<egui::Pos2> = window
                 .nodes
                 .iter()
                 .filter(|n| n.label() == Some(address_book::REMOVE_DEVICE))
                 .filter_map(Node::bounds)
                 .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
-                .collect()
+                .collect();
+            at.sort_by(|a, b| a.y.total_cmp(&b.y));
+            at
         };
         let mut model = with_book(false);
         model.manager = Some(Manager::default());
