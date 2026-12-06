@@ -41,11 +41,11 @@ tornect-input = { path = "crates/tornect-input" }
 tornect-session = { path = "crates/tornect-session" }
 tornect-platform = { path = "crates/tornect-platform" }
 
-anyhow = "1.0.104"
-thiserror = "2.0.20"
+anyhow = "1.0.105"
+thiserror = "2.0.21"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-toml = "1.1.4"
+serde_json = "1.0.154"
+toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
 tracing-appender = "0.2.5"
@@ -55,23 +55,23 @@ tracing-appender = "0.2.5"
 tracing-log = { version = "0.2.0", default-features = false, features = ["log-tracer", "std"] }
 directories = "6.0.0"
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
-sha2 = "0.11.0"
-sha3 = "0.11"
+sha2 = "0.11.3"
+sha3 = "0.12.0"
 hmac = "0.13.0"
 hkdf = "0.13.0"
 data-encoding = "2.11.1"
-zeroize = { version = "1.9.0", features = ["derive"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
 getrandom = { version = "0.4.3", features = ["std", "sys_rng"] }
 subtle = "2.6.1"
 hex = "0.4.3"
-fs-err = "3.3.1"
-clap = { version = "4.6.6", features = ["derive", "env"] }
+fs-err = "3.3.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "signal"] }
-bytes = "1.12.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "signal"] }
+bytes = "1.12.2"
 parking_lot = "0.12.5"
 tempfile = "3.27.0"
-proptest = "1.11.0"
+proptest = "1.12.0"
 
 # Milestone 1 — Arti (Tor) embedding. Every tor-* crate must share one exact
 # version (docs/research/arti.md §1); never enable arti-client `full`,
@@ -105,7 +105,7 @@ futures = "0.3.34"
 # §B.8; pins per docs/research/crypto.md §0/§8 and docs/research/SUMMARY.md §1.2).
 # CBOR: minicbor with derive (integer keys, unknown keys skipped — schema-evolvable);
 # signatures cover the exact wire bytes, so no canonical encoding is needed.
-minicbor = { version = "=2.3.0", features = ["std", "derive"] }
+minicbor = { version = "=2.3.1", features = ["std", "derive"] }
 # AEAD for the encrypted unattended store (XChaCha20-Poly1305, RustCrypto 2026 line).
 chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 # OPAQUE-3DH (ristretto255 / SHA-512 / Argon2id KSF). Still on the old crypto stack
@@ -120,8 +120,8 @@ rand_core_06 = { package = "rand_core", version = "0.6" }
 rand = "=0.10.4"
 rand_core = "=0.10.1"
 # Password policy (§B.8.7.2): NFC normalization + zxcvbn scoring on the client/CLI side.
-unicode-normalization = "=0.1.25"
-zxcvbn = "=3.1.1"
+unicode-normalization = "=0.1.26"
+zxcvbn = "=3.1.2"
 # OS keychain for K_master (§B.8.9), behind the `keyring` feature; file keystore is the fallback.
 keyring-core = "=1.1.0"
 linux-keyutils-keyring-store = "=1.0.0"
@@ -169,7 +169,7 @@ igd-next = { version = "=0.18.0", default-features = false, features = ["aio_tok
 crab_nat = { version = "=0.8.1", default-features = false }
 
 # Fuzzing helpers (fuzz/ crate is workspace-excluded; `arbitrary` derives shared with it).
-arbitrary = { version = "=1.4.2", features = ["derive"] }
+arbitrary = { version = "=1.5.0", features = ["derive"] }
 
 # Vertical slice (operator ruling 2026-09-21; decisions M1-39 and M3-1): pins
 # verified by research_verifier against crates.io and the crate sources
@@ -198,7 +198,7 @@ arboard = { version = "=3.7.0", default-features = false }
 # png), so the crate adds an edge and no package. It has no default features.
 png = "=0.18.1"
 # Cisco OpenH264 built from source with `cc` (C++; nasm optional, no cmake) — M0-5.
-openh264 = { version = "=0.9.8", default-features = false, features = ["source"] }
+openh264 = { version = "=0.9.10", default-features = false, features = ["source"] }
 # Linux host: RemoteDesktop/ScreenCast portals (pure Rust over zbus/tokio),
 # PipeWire through dlopen (no headers on the dev VM), X11 fallback.
 ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "screencast", "remote_desktop", "global_shortcuts", "clipboard"] }

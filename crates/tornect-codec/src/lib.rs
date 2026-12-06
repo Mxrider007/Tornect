@@ -25,7 +25,7 @@ mod rgba;
 pub mod scale;
 
 /// The longest side OpenH264 encodes: 3840 wide, or 3840 tall when the
-/// picture stands upright (level 5.2, `openh264` 0.9.8 `Encoder::reinit`).
+/// picture stands upright (level 5.2, `openh264` 0.9.10 `Encoder::reinit`).
 pub const MAX_LONG_SIDE: u32 = 3840;
 /// The shortest side OpenH264 encodes: 2160, across either axis.
 pub const MAX_SHORT_SIDE: u32 = 2160;
@@ -35,7 +35,7 @@ pub const MAX_SHORT_SIDE: u32 = 2160;
 pub const MAX_ENCODER_THREADS: u16 = 4;
 
 /// The largest slice when the encoder runs threads, in bytes: far above
-/// OpenH264's floor of 420 (`encoder_ext.cpp:626`), and with its 35 slices a
+/// OpenH264's floor of 420 (`encoder_ext.cpp:628`), and with its 35 slices a
 /// picture at most 8.75 MiB.
 const SLICE_BYTES: u32 = 256 * 1024;
 
@@ -141,7 +141,7 @@ impl std::fmt::Debug for H264Encoder {
 
 /// `(min, max)` held to the range OpenH264 keeps as given: `max` to 12..=51,
 /// then `min` to 12..=`max`. `QpRange::new` asserts `max ≤ 51` and
-/// `min ≤ max` (`openh264` 0.9.8 `encoder.rs:366-367`), which this always
+/// `min ≤ max` (`openh264` 0.9.10 `encoder.rs:366-367`), which this always
 /// meets; and since OpenH264 replaces a minimum of 0 or less with its
 /// screen-content range (`encoder_ext.cpp:375-381`) and raises one below 12
 /// (`:389`), a held range reaches it unchanged.
@@ -186,15 +186,15 @@ fn config(settings: &EncoderSettings) -> EncoderConfig {
     match encoder_threads(settings.threads) {
         1 => cfg.num_threads(1),
         // `num_threads` alone is a no-op. Without `max_slice_len` the crate
-        // sets `SM_SINGLE_SLICE`/`uiSliceNum = 1` (`openh264` 0.9.8
+        // sets `SM_SINGLE_SLICE`/`uiSliceNum = 1` (`openh264` 0.9.10
         // `encoder.rs:1024`), and OpenH264 sets `iMultipleThreadIdc =
-        // min(cores, slices) = 1` (`encoder_ext.cpp:2058`). Size-limited
-        // slices give one partition per thread (`:2417-2418`, at most
+        // min(cores, slices) = 1` (`encoder_ext.cpp:2060`). Size-limited
+        // slices give one partition per thread (`:2419-2420`, at most
         // `MAX_THREADS_NUM` = 4) and at most `MAX_SLICES_NUM` = 35 slices
         // (`svc_enc_slice_segment.h:62`); `uiMaxNalSize` must be at least 420
-        // (`:626`). With threads the loop filter skips slice edges (idc 2,
-        // `:2059-2061`), and rate control drops GOM (macroblock-row) QP for
-        // more than one slice (`ratectl.cpp:1199-1202`): QP becomes per
+        // (`:628`). With threads the loop filter skips slice edges (idc 2,
+        // `:2061-2063`), and rate control drops GOM (macroblock-row) QP for
+        // more than one slice (`ratectl.cpp:1200-1203`): QP becomes per
         // picture.
         n => cfg.num_threads(n).max_slice_len(SLICE_BYTES),
     }

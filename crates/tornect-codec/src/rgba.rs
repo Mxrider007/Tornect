@@ -119,7 +119,7 @@ fn channel(v: i32) -> u32 {
 mod tests {
     use super::*;
 
-    /// `openh264` 0.9.8's scalar conversion of one pixel, verbatim
+    /// `openh264` 0.9.10's scalar conversion of one pixel, verbatim
     /// (`formats/yuv2rgb.rs`, `write_yuv420_float`).
     fn reference(y: u8, u: u8, v: u8) -> [u8; 4] {
         const Y_MUL: f32 = 255.0 / 219.0;

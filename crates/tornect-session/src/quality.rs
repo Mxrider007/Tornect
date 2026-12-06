@@ -64,7 +64,7 @@ pub const WINDOW_MIN_FRAMES: usize = 20;
 pub const WINDOW_MIN_BYTES: usize = 256 * 1024;
 
 /// The highest bitrate any preset is given, kbit/s: 1e9 bit/s stays below
-/// `i32::MAX`, which OpenH264's bitrate must fit (`openh264` 0.9.8
+/// `i32::MAX`, which OpenH264's bitrate must fit (`openh264` 0.9.10
 /// `encoder.rs:972`).
 const MAX_KBPS: u32 = 1_000_000;
 
