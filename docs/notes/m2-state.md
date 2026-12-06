@@ -30,7 +30,7 @@ onion service went from `Running` back to `Bootstrapping` after it was reachable
 `REACHABLE` in A22's first run; for 23 minutes in a window started from a fresh home); (b) the
 look-alike alarm fires for two fresh homes that keep the default name "Linux PC" (the host shows
 "LOOKS LIKE YOUR SAVED DEVICE" for its own name), and fired again for "C2 viewer" against "C2 host"
-(explained and fixed in `9201c347`, audit core-storage-2, 2026-12-05, not yet security-reviewed:
+(the first case explained and fixed in `9201c347`, audit core-storage-2, 2026-12-05, not yet security-reviewed:
 the alarm compared a declared default name with this computer's own default name, and, in a
 two-way test, with the other computer's pinned host label; both are now left out (this computer's
 entries are compared without their name when it still carries the default and the request declares
