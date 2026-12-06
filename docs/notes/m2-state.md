@@ -543,17 +543,19 @@ Next steps: `docs/notes/CONTINUATION.md`.
 **The direct path after the audit** (the third fix group, 2026-12-05/06, on the fix branch's base:
 Rust 1.96.0, Arti 0.45; unit tests on the dev VM, no security review yet):
 
-- `86011898` (net-direct-1, M1-106): a signalled target whose four scheduled requests are spent gets
-  at most 2 re-checks (`MAX_RETRIGGERS_PER_TARGET`), each triggered by an authenticated, answered
-  request from it; `MAX_UNVALIDATED_BYTES` 480 → 560 B, `MAX_PROBE_BYTES` 5 760 → 7 040 B. Two
-  home NATs where the host probes seconds first now go direct
+- `86011898` (net-direct-1, M1-106): a signalled target whose four scheduled requests are spent (or
+  whose schedule failed) gets at most 2 re-checks (`MAX_RETRIGGERS_PER_TARGET`), each triggered by
+  an authenticated, answered request from it; `MAX_UNVALIDATED_BYTES` 480 → 560 B,
+  `MAX_PROBE_BYTES` 5 760 → 7 040 B. Two home NATs where the host probes seconds first now go direct
   (`direct_nat::home_and_home_go_direct_when_the_host_probes_first_by_seconds`).
 - `3858db49` (net-direct-5, M1-106): the give-up INFO line `direct path given up` (counts only), the
   host's `PathSummary.counts` in `sessions.log`, the `quic` reason only once a handshake began, and
   on Windows quinn's IPv4 sends on the dual-stack socket left to the kernel's source
   (NEEDS-DEVICE(windows)); `021e52e9` reads the new fields into the INFO-line audit test.
-- `a2803f89` (net-direct-4): the VPN cause (`tunnel`, `split-families`) in the viewer's `ROUTE`
-  line and in doctor's `network:` line; no hint when the viewer's link could not start (OPEN).
+- `a2803f89` (net-direct-4): the VPN cause (`VpnCause` `tunnel` or `split-families`, said in words:
+  "a route goes through a tunnel or virtual adapter" or "IPv4 and IPv6 leave by different network
+  adapters") in the viewer's `ROUTE` line and in doctor's `network:` line; no hint when the
+  viewer's link could not start (OPEN).
 - `85a34918` (session-media-1, M1-107): the viewer's bind wait 90 s and the Wayland dialog 75 s, a
   derived pair; a host warning when the source has not opened after 5 s.
 - `bef4e254` (session-services-1, M1-108): the services refusal reasons `UNREADABLE` (23) and
