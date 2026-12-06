@@ -11,7 +11,7 @@ changed files you will touch (the file panels' texts in `pages/viewer/panels.rs`
 decisions in `ui/consent.rs` and in tornect-signal's `fsm/`): read `git log --oneline
 a141b29d..HEAD -- <file>` before you change a file.
 
-The ids are in `target/audit/audit2.json` except session-services-3 (`audit1.json`).
+The ids are in `docs/audit/2026-12-05/audit2.json` except session-services-3 (`docs/audit/2026-12-05/audit1.json`).
 
 ## 1. app-ui-consent-4: the keyboard escape chord with a non-Latin layout
 

@@ -11,7 +11,7 @@ recipe the owner can follow during the test (what to click or press, what must a
 
 Findings, in this order: premortem-windows-1, premortem-windows-2 (with
 platform-windows-elevation-3), premortem-windows-4 (with platform-windows-elevation-2),
-premortem-windows-7. All are in `target/audit/audit2.json`.
+premortem-windows-7. All are in `docs/audit/2026-12-05/audit2.json`.
 
 Manifests: you may add features to the existing `windows-sys` dependency lines (workspace
 `Cargo.toml` and the crates' own `Cargo.toml`) when an API needs one. Change nothing else in any

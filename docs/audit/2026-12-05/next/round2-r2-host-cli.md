@@ -7,7 +7,7 @@ item (closely related items may share one), each with a test that fails before t
 run out of room, stop after a finished item and list the rest in `open_items`: an item half done
 is worse than an item not started.
 
-The ids are in `target/audit/audit2.json` except core-storage-3 (`audit1.json`). The first-round
+The ids are in `docs/audit/2026-12-05/audit2.json` except core-storage-3 (`docs/audit/2026-12-05/audit1.json`). The first-round
 groups already changed code near several of these (the pairing limiter and the reject
 aggregation in tornect-signal `fsm/host.rs`, the direct path's fallback evidence in
 tornect-session and tornect-net, the session log): read `git log --oneline a141b29d..HEAD` and
