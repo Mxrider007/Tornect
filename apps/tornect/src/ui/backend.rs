@@ -6663,15 +6663,20 @@ mod tests {
         assert_eq!(shared.read(|m| m.sharing.len()), 1, "the banner stays");
 
         // The session over, the same two requests bring their sheets up,
-        // and the window's user denies each.
+        // and the window's user denies each, once the watch saw it: a sheet
+        // is up only until it is answered, and a watch that a loaded machine
+        // did not schedule in that time used to miss both and fail the
+        // check below that it works at all.
         serving.1.sessions.on_end("s1", None);
         assert!(shared.read(|m| m.sharing.is_empty()));
         let answering = {
             let popups = Arc::clone(&popups);
+            let shown = Arc::clone(&shown);
             tokio::spawn(async move {
                 let mut answered = Vec::new();
                 for _ in 0..4000 {
-                    if let Some(sheet) = popups.shared().read(|m| m.popups.first().cloned()) {
+                    let sheet = popups.shared().read(|m| m.popups.first().cloned());
+                    if let Some(sheet) = sheet.filter(|_| shown.load(Ordering::SeqCst)) {
                         match sheet.kind {
                             PopupKind::Pairing { .. } => {
                                 if popups.answer_pairing(sheet.id, PairDecision::Reject) {
