@@ -85,27 +85,44 @@ Accept demo → VERIFICATION.md → security review → `docs/notes/m<n>-state.m
 
 ## Dev machine facts (the build VM)
 
-Ubuntu 26.04 LTS, GNOME on **Wayland** (`XDG_SESSION_TYPE=wayland`), VMware virtual GPU
-(no hardware encoder; lavapipe Vulkan + Mesa GL available for wgpu), 4 vCPU, 7 GiB, Rust
-stable 1.96.1, gcc/g++ 15, cmake, pkg-config, nasm 3.01, llvm-mingw 20260908 (the Windows
-cross-build) and Wine 10.0, **no sudo**. Missing dev headers:
-FFmpeg (libav*), PipeWire, ALSA, libei, libclang-dev, GTK. Consequences:
+The second build VM (since 2026-12-06): Ubuntu 26.04.1 LTS with glibc 2.43, GNOME 50 on **Wayland**
+(`XDG_SESSION_TYPE=wayland`), a VMware guest with a virtual GPU (no hardware encoder; lavapipe
+Vulkan + Mesa GL available for wgpu), 16 vCPU, 15 GiB of memory with 4 GiB of swap, about 70 GB of
+free disk, Rust stable 1.96.1 through rustup, gcc/g++ 15.2, cmake 4.2, pkg-config, nasm 3.01,
+llvm-mingw 20260908 (the Windows cross-build, in `~/.local/opt/`), cargo-deny 0.20.2 (in
+`target/tools/`), gpg + gpgv, zip/unzip, binutils, Wine 10.0 and Xvfb. **`sudo` asks for a
+password, so a session cannot install a system package.** Missing dev headers: FFmpeg (libav*),
+PipeWire, ALSA, libei, GTK, X11, xkbcommon, Wayland. Consequences:
 
 - FFmpeg / cpal / tray backends live behind cargo features and are compiled + tested in the
   **Linux CI job** (which apt-installs everything). Locally they are `NEEDS-DEVICE`. PipeWire needs
   no headers: `tornect-capture` `dlopen`s `libpipewire-0.3.so.0` at run time (decision M1-48), so
-  the Wayland backend builds, is tested and was verified live here.
+  the Wayland backend builds and is tested here.
 - The pure-Rust stack (Arti, quinn, ashpd, reis, egui/wgpu, the `openh264` software codec
   built from source with `cc`) builds and runs here — that is the default feature set.
-- No root ⇒ no netns/tc netem locally; `tests/netem/run.sh` runs in CI.
-- Outbound Tor works from this VM (directory authorities reachable); M1 can be verified live
-  (cold bootstrap ≈ 10 s, onion service reachable ≈ 70 s after launch, ping RTT ≈ 0.5–1 s).
-- `/tmp` is a small quota-limited tmpfs: build with `TMPDIR=$PWD/target/tmp` (otherwise `cc`
-  fails on zstd with "Disk quota exceeded") and keep Tor state under `target/tornect-test/<name>`,
-  never `/tmp`. systemd-oomd kills the terminal's whole process group under memory pressure, so
-  run every heavy cargo command in its own scope with 2 jobs:
-  `systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo …`.
-- The GitHub remote uses HTTPS with the `gh` credential helper (`gh auth setup-git`).
+- No root ⇒ no netns/tc netem locally; `tests/netem/run.sh` runs in CI. No root ⇒ polkit's
+  `org.tornect.policy` is not installed, so a host on this VM cannot grant unattended access until
+  the owner installs it (`NEEDS-DEVICE`).
+- Wine and Xvfb without root: the distribution's packages (`apt-get download wine wine64 libwine
+  wine-common libz-mingw-w64 xvfb`) unpacked with `dpkg-deb -x` into `~/.local/opt/userspace-debs`,
+  with launchers in `~/.local/bin` (`wine`, `wineserver`, `Xvfb`, `xvfb-run`). Wine needed two
+  things beyond the unpacking: a link `usr/share/wine/wine -> .` (the data folder its loader
+  computes), and `zlib1.dll` from `usr/x86_64-w64-mingw32/lib` copied into the prefix's
+  `windows/system32`. The prefix is `~/.local/share/wine-tornect`; it is created without a display
+  (`env -u DISPLAY -u WAYLAND_DISPLAY wine cmd /c ver`).
+- `/tmp` is a tmpfs with a user quota (7.6 GiB): build with `TMPDIR=$PWD/target/tmp` and keep Tor
+  state under `target/tornect-test/<name>`, never `/tmp`. systemd-oomd is active and kills a whole
+  scope under memory pressure, so every heavy cargo command runs in its own scope, one at a time:
+  `flock target/.build.lock systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=8 CARGO_INCREMENTAL=0 TMPDIR=$PWD/target/tmp cargo …`
+  (with 8 jobs, a cold `cargo clippy --workspace --all-targets` takes 16 minutes and stays under
+  5 GiB of memory).
+- Disk is the tight resource: every extra worktree needs its own target directory
+  (`CARGO_TARGET_DIR`), and `CARGO_INCREMENTAL=0` keeps a target directory from growing without
+  bound (the first build VM's reached 34 GB in five hours).
+- The GitHub remote uses HTTPS with the `gh` credential helper (`gh auth setup-git`). The commit
+  identity lives in this clone's own configuration (`git config --local user.name` / `user.email`,
+  `docs/notes/CONTINUATION.md`); the account-wide git configuration names another address, so a
+  new clone must set both before its first commit.
 
 ## Coding conventions
 
