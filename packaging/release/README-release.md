@@ -260,9 +260,10 @@ pairs, asks for the session and reports what it receives until Ctrl-C;
 terminal shows only warnings and errors, and the log file below holds the
 detail too.
 
-**The log file.** The window, `tornect host` and `tornect connect` write a log
-file, one a day, named `tornect.<date>.log` (the date in UTC), and keep the
-last 7 of them: older ones are deleted when a new one is opened. On Linux it is in
+**The log file.** The window, `tornect host`, `tornect connect` and
+`tornect open-link` write a log file, one a day, named `tornect.<date>.log`
+(the date in UTC), and keep the last 7 of them: older ones are deleted when a
+new one is opened. On Linux it is in
 `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\`
 (with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside
 `sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines
@@ -279,9 +280,9 @@ or set `TORNECT_NO_LOG_FILE=1`. To send it, attach that day's
 `tornect.<date>.log` to your report after reading it: it can hold file paths
 and error texts. The window's diagnostics report (Settings, About) says whether
 a log file is kept and for how long, not where. When a session that tried a
-direct connection goes over Tor instead, each computer's log file gets one line,
-`direct path given up`, with counts only (no address, port or ID): send that
-line from both computers with your report.
+direct connection goes over Tor instead, the log file of each computer that tried
+it gets a line starting `direct path given up`, with counts only (no address,
+port or ID): send those lines from both computers with your report.
 
 ## Direct connections
 
