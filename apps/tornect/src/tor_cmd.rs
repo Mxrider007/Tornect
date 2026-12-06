@@ -568,7 +568,9 @@ async fn run_host(
     }
     audit.flush();
     status.abort();
-    drop(listener);
+    // The `BYE`s just written still have to leave through Tor: the listener
+    // closes its circuits only after a bounded drain (`SHUTDOWN_DRAIN`).
+    listener.shutdown().await;
     node.shutdown().await;
     Ok(())
 }

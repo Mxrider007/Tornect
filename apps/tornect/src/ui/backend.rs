@@ -3568,7 +3568,11 @@ pub async fn run(mut b: Backend, mut commands: mpsc::UnboundedReceiver<Command>)
         rotate_at_close(&b.shared, stopped, move || manager.rotate(&paths, &device)).await;
         return;
     }
-    drop(listener);
+    // The sessions' `BYE`s leave through Tor before its circuits close
+    // (a bounded drain, `SHUTDOWN_DRAIN`).
+    if let Some(listener) = listener {
+        listener.shutdown().await;
+    }
     if let Some(node) = node
         && let Ok(node) = Arc::try_unwrap(node)
     {
@@ -3598,7 +3602,9 @@ async fn stop_tor_for_rotation(
     {
         node = Some(Arc::new(started));
     }
-    drop(listener);
+    if let Some(listener) = listener {
+        listener.shutdown().await;
+    }
     match node.map(Arc::try_unwrap) {
         None => true,
         Some(Ok(node)) => {

@@ -152,7 +152,10 @@
 //!
 //! Every task the listener spawns is owned by it: dropping the listener aborts
 //! the accept loop, whose `JoinSet` aborts every circuit task in turn, and each
-//! aborted circuit task drops its request stream, closing the circuit.
+//! aborted circuit task drops its request stream, closing the circuit. What the
+//! host's streams wrote just before and Tor has not sent yet is lost with it,
+//! so a host that ends its sessions calls [`OnionListener::shutdown`], which
+//! gives Tor a bounded [`SHUTDOWN_DRAIN`] first.
 
 use std::fmt;
 use std::io;
@@ -215,6 +218,20 @@ pub const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// with `TimedOut`. A peer reading normally grants credit within a round trip
 /// (~1 s over Tor); one that has not for 30 s is not reading.
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Upper bound on [`OnionListener::shutdown`]'s wait for Tor to send what the
+/// host's streams already wrote (a `BYE`, the stream's `END`) before the
+/// circuits are closed under them. A flushed write sits in the stream's queue
+/// until the circuit reactor sends it, and the reactor stops as soon as the
+/// last handle on its circuit is dropped, checking that before any ready
+/// stream (`tor-proto-0.49.0/src/client/reactor.rs` 771–788,
+/// `select_biased!`), so what is still queued then is lost and the peer reads
+/// a broken circuit instead of the goodbye. Normally the reactor sends at
+/// once; with the circuit's congestion window full it waits for a `SENDME`
+/// from the peer (`client/reactor/circuit/circhop.rs` 107–124), about one
+/// one-way trip over the rendezvous circuit (half the measured 0.5–1 s ping
+/// round trip). A fixed bound: it never waits on a peer that does not read.
+pub const SHUTDOWN_DRAIN: Duration = Duration::from_millis(500);
 
 /// What the accept loop does with a rendezvous request that arrives while every
 /// slot is busy (module docs). Chosen by [`Admission::for_pow`] from the
@@ -348,7 +365,9 @@ fn describe_problem(problem: &Problem) -> Option<String> {
 /// Dropping it stops publishing and aborts every task it spawned: the accept
 /// loop and, through it, each rendezvous circuit that has no accepted stream
 /// handed out yet. Streams already returned by [`OnionListener::accept`] stay
-/// open until their owner drops them.
+/// open until their owner drops them. A host that ends its sessions first
+/// calls [`OnionListener::shutdown`] instead, so that their goodbyes reach the
+/// peers ([`SHUTDOWN_DRAIN`]).
 pub struct OnionListener {
     /// Held only to keep the service alive: Arti stops publishing when the last
     /// `Arc<RunningOnionService>` is dropped (docs/research/arti.md §8.2).
@@ -358,6 +377,8 @@ pub struct OnionListener {
     limits: RendezvousLimits,
     incoming: mpsc::Receiver<OnionStream>,
     status: watch::Receiver<OnionStatus>,
+    /// Rendezvous circuit tasks running (handshake or open circuit).
+    open_circuits: watch::Receiver<usize>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -405,11 +426,13 @@ impl OnionListener {
         });
 
         let (incoming_tx, incoming) = mpsc::channel(ACCEPT_QUEUE_LEN);
+        let (open_tx, open_circuits) = watch::channel(0usize);
         let accept_task = tokio::spawn(accept_loop(
             Box::pin(rend_requests),
             incoming_tx,
             admission,
             limits,
+            Arc::new(open_tx),
         ));
 
         Self {
@@ -419,8 +442,20 @@ impl OnionListener {
             limits,
             incoming,
             status,
+            open_circuits,
             tasks: vec![status_task, accept_task],
         }
+    }
+
+    /// Stop serving, giving Tor up to [`SHUTDOWN_DRAIN`] to send what the
+    /// host's streams already wrote before the circuits close: for a host
+    /// that has just ended its sessions with a `BYE`. No stream is handed out
+    /// meanwhile (a `BEGIN` is refused with `END(DONE)`). Returns at once when
+    /// no rendezvous circuit is open, and early once every one has closed;
+    /// then it is dropped, as in [`Drop`].
+    pub async fn shutdown(mut self) {
+        self.incoming.close();
+        drain(self.open_circuits.clone(), SHUTDOWN_DRAIN).await;
     }
 
     /// The published address — always equal to the host's Tornect ID.
@@ -514,19 +549,46 @@ impl Slots {
     }
 }
 
+/// Wait until `open` (the circuit tasks running) is zero or `bound` has
+/// passed, whichever is first ([`OnionListener::shutdown`]). A circuit's
+/// slot is no measure here: under [`Admission::Backpressure`] the accept loop
+/// holds one while it waits for the next request.
+async fn drain(mut open: watch::Receiver<usize>, bound: Duration) {
+    let _ = tokio::time::timeout(bound, open.wait_for(|open| *open == 0)).await;
+}
+
+/// `circuit`, counted in `open` from now until it ends or is dropped (aborted
+/// with the accept loop). The counter is [`StreamGuard`]'s, here counting
+/// circuit tasks.
+fn counted<F>(open: &Arc<watch::Sender<usize>>, circuit: F) -> impl Future<Output = ()> + use<F>
+where
+    F: Future<Output = ()>,
+{
+    let open = StreamGuard::new(open);
+    async move {
+        let _open = open;
+        circuit.await;
+    }
+}
+
 /// Accept rendezvous requests under the budgets and serve each circuit in its
 /// own task. Equivalent to `tor_hsservice::handle_rend_requests` plus the
-/// bounds, and with every circuit task owned by this future.
+/// bounds, and with every circuit task owned by this future. `open` counts
+/// the circuit tasks running.
 async fn accept_loop(
     rend_requests: Pin<Box<dyn Stream<Item = RendRequest> + Send>>,
     incoming: mpsc::Sender<OnionStream>,
     admission: Admission,
     limits: RendezvousLimits,
+    open: Arc<watch::Sender<usize>>,
 ) {
     let slots = Slots::new(&limits);
     let idle = limits.circuit_idle_timeout;
     supervise(rend_requests, admission, &slots, move |request, slot| {
-        serve_rendezvous(request, slot, incoming.clone(), idle)
+        counted(
+            &open,
+            serve_rendezvous(request, slot, incoming.clone(), idle),
+        )
     })
     .await;
     tracing::debug!("rendezvous request stream ended");
@@ -1349,6 +1411,93 @@ mod tests {
         // `tx` outlived the supervisor: the children ended because of the abort,
         // not because the request stream closed.
         drop(tx);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_drain_lets_queued_goodbyes_out_and_is_bounded() {
+        // What `OnionListener::shutdown` does before the drop aborts the
+        // accept loop: `drain` over the circuit tasks `counted` in `open`.
+        // Each stand-in circuit sends what its host stream queued (a `BYE`)
+        // after `send_after`, as a reactor waiting for a `SENDME` does, and
+        // its peer never closes the circuit (the idle deadline is 30 s).
+        let (open_tx, open) = watch::channel(0usize);
+        let open_tx = Arc::new(open_tx);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = unbounded::<Duration>();
+        let supervisor = tokio::spawn({
+            let open_tx = Arc::clone(&open_tx);
+            let sent = Arc::clone(&sent);
+            async move {
+                let slots = Slots::new(&limits(4, 4));
+                supervise(
+                    rx,
+                    Admission::Backpressure,
+                    &slots,
+                    move |send_after, slot| {
+                        let sent = Arc::clone(&sent);
+                        counted(&open_tx, async move {
+                            let _slot = slot;
+                            tokio::time::sleep(send_after).await;
+                            sent.fetch_add(1, Ordering::SeqCst);
+                            futures::future::pending::<()>().await;
+                        })
+                    },
+                )
+                .await;
+            }
+        });
+
+        // No circuit: nothing to wait for, even though the backpressure loop
+        // holds a slot while it waits for the next request.
+        let started = tokio::time::Instant::now();
+        drain(open.clone(), SHUTDOWN_DRAIN).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+
+        // Two circuits, one goodbye due within the bound and one after it.
+        tx.unbounded_send(SHUTDOWN_DRAIN / 5).unwrap();
+        tx.unbounded_send(SHUTDOWN_DRAIN * 4).unwrap();
+        wait_until_open(&open, 2).await;
+        let started = tokio::time::Instant::now();
+        drain(open.clone(), SHUTDOWN_DRAIN).await;
+        // Bounded: the circuits are still open, and the wait ended anyway.
+        assert_eq!(started.elapsed(), SHUTDOWN_DRAIN);
+        assert_eq!(*open.borrow(), 2);
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            1,
+            "the goodbye due in time went out"
+        );
+
+        // The drop aborts both; the counter follows.
+        supervisor.abort();
+        assert!(supervisor.await.unwrap_err().is_cancelled());
+        wait_until_open(&open, 0).await;
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        drop(tx);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_drain_ends_once_every_circuit_has_closed() {
+        let (open_tx, open) = watch::channel(0usize);
+        let open_tx = Arc::new(open_tx);
+        // A circuit its peer closes after a fifth of the bound.
+        let circuit = tokio::spawn(counted(&open_tx, async {
+            tokio::time::sleep(SHUTDOWN_DRAIN / 5).await;
+        }));
+        assert_eq!(*open.borrow(), 1);
+        let started = tokio::time::Instant::now();
+        drain(open.clone(), SHUTDOWN_DRAIN).await;
+        assert_eq!(started.elapsed(), SHUTDOWN_DRAIN / 5);
+        assert_eq!(*open.borrow(), 0);
+        circuit.await.unwrap();
+    }
+
+    async fn wait_until_open(open: &watch::Receiver<usize>, expected: usize) {
+        let mut open = open.clone();
+        tokio::time::timeout(PATIENCE, open.wait_for(|n| *n == expected))
+            .await
+            .expect("the circuit tasks must reach the expected count")
+            .unwrap();
     }
 
     /// Counts how often it is polled, standing in for Arti's rendezvous request
