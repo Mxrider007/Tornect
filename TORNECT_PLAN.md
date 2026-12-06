@@ -566,7 +566,17 @@ decoder ignores) toward the host, so ~2^10 candidates per side meet on the 20-bi
 bound and both screens show the same digits in wall-clock milliseconds — well inside the 20 s
 `HELLO_ACK` timeout. Committing the nonce removes the client-side grind, because the MITM must fix its
 `host_nonce` before it learns `sas_nonce`; keeping the SAS input free of `PAIR_REQUEST` bytes removes
-the host-side grind. Signing `PAIR_REQUEST` would **not** be sufficient on its own — the MITM holds its
+the host-side grind within one stream. It does not stop a MITM from evaluating the host's code on
+throw-away streams: it knows its own `sas_nonce`, so every `HELLO_ACK` tells it the host's code before it
+sends anything else, and it can drop each stream whose code misses its victim's. The host therefore admits
+a key it does not pin through the pairing limiter before it sends `HELLO_ACK` (temp-ban, one in flight per
+key, the per-key and host-wide buckets, at most 8 admissions held at once), holds that admission until the
+pairing is decided (an honest pairing costs one), and answers a refused key
+`PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` in place of `HELLO_ACK`, which the client treats as a
+`PAIR_REJECT` after `PAIR_REQUEST`; a pinned key is not charged at `HELLO`, and pings never reach it. A
+stranger sees at most the host bucket's codes: 20, then one per 30 s, about 23 within a client's 90 s
+`PAIR_ACCEPT` wait (≈ 2·10⁻⁵ per pairing attempt). The complete fix, a host commitment in `HELLO_ACK`
+revealed only after the admission, is a wire change for v2. Signing `PAIR_REQUEST` would **not** be sufficient on its own — the MITM holds its
 own device key and re-signs each candidate). `AUTH_CHALLENGE` and
 `AUTH_RESPONSE` exist only between `SESSION_REQUEST{unattended}` and
 `SESSION_ACCEPT`/`SESSION_REJECT` — as does `ADMIN_RESULT`, which terminates an
@@ -577,8 +587,11 @@ alternating HELLO…ACCEPT window of §B.8.4.5; the unattended reject codes are 
 both sides use it from `HELLO_ACK` on.
 
 Host side listens as an onion service with **PoW DoS protection enabled** and a
-small accept queue; unauthenticated peers get exactly one in-flight PAIR_REQUEST and
-a token-bucket rate limit; repeated rejects ⇒ temp-ban list persisted per client pk.
+small accept queue; a peer whose key the host does not pin is admitted to pairing at its
+`HELLO`, before `HELLO_ACK`: exactly one in flight per key, at most 8 admitted at once host-wide,
+a token-bucket rate limit per key and host-wide, `PAIR_REJECT` in place of `HELLO_ACK` when
+refused, and 20 s after `HELLO_ACK` for its `PAIR_REQUEST`; repeated rejects ⇒ temp-ban list
+persisted per client pk.
 Optional **restricted mode**: onion service client-authorization so only devices
 possessing a pre-shared x25519 key can even *discover* the service (power users).
 
@@ -1363,7 +1376,9 @@ frames (own frame when sent, peer's when received); `ERROR`/`BYE` are never abso
 `Closing` are dropped silently. One `SESSION_REQUEST` per stream (attended fallback after
 `NOT_GRANTED` opens a new stream). Timeouts: host closes streams without `SESSION_REQUEST` 60 s
 after `HELLO` (uncharged; the timer restarts at `PAIR_ACCEPT`/`PAIR_REJECT`, so a human comparing
-the SAS code — governed by the PAIR popup's own timeout — is never cut off) and waits 30 s for
+the SAS code — governed by the PAIR popup's own timeout — is never cut off), except that a key the
+host does not pin has 20 s after `HELLO_ACK` for its `PAIR_REQUEST` (one round trip, the client's own
+`HELLO_ACK` bound), and waits 30 s for
 `AUTH_RESPONSE` (charged); client waits 20 s for `HELLO_ACK`, 30 s for `AUTH_CHALLENGE`, and the
 fixed maximum `30 + 60 + 20 s = 110 s` for `SESSION_ACCEPT` (grant policy is not disclosed before
 it; the client shows a generic "someone at *Host* can still block" until accept); no `CANDIDATES`
@@ -1375,7 +1390,8 @@ supports); host picks `v ≤ v_max` in `HELLO_ACK` and both sides use it from `H
 
 | Host state | Event | Action → next |
 |---|---|---|
-| `HelloVerified` | `SESSION_REQUEST{unattended}` with valid sig | gate, in this order (all pre-PAKE, uncharged): grant lookup (`NOT_GRANTED`) · suite unsupported by this build or ≠ `grant.suite` ⇒ `UNSUPPORTED_SUITE` · `now < active_from` — or a clock rollback, `now < last_seen` (B.8.5.3) — ⇒ `NOT_YET_ACTIVE{next_open_in_s}` · state: suspended ⇒ `SUSPENDED` · lock · budget ⇒ reject+close (no PAKE), or charge → `ServerLogin::start` → `AUTH_CHALLENGE` → `AwaitKe3` (30 s) |
+| `HelloVerified` (key not pinned) | before `HELLO_ACK` | temp-ban, then the pairing limiter (§B.3): refused ⇒ `PAIR_REJECT{BANNED \| IN_FLIGHT \| RATE_LIMITED}` + close (logged, aggregated); admitted ⇒ `HELLO_ACK`, the admission held until the pairing is decided |
+| `HelloVerified` | `SESSION_REQUEST{unattended}` with valid sig | the pin is read again once the signature verifies (a device unpaired since ⇒ `E_BAD_STATE`) and, for the attended card, after its answer (unpaired meanwhile ⇒ `SESSION_REJECT{DENIED}`); then the gate, in this order (all pre-PAKE, uncharged): grant lookup (`NOT_GRANTED`) · suite unsupported by this build or ≠ `grant.suite` ⇒ `UNSUPPORTED_SUITE` · `now < active_from` — or a clock rollback, `now < last_seen` (B.8.5.3) — ⇒ `NOT_YET_ACTIVE{next_open_in_s}` · state: suspended ⇒ `SUSPENDED` · lock · budget ⇒ reject+close (no PAKE), or charge → `ServerLogin::start` → `AUTH_CHALLENGE` → `AwaitKe3` (30 s) |
 | `HelloVerified` | `SESSION_REQUEST{unattended}` with valid sig while the same pk has a charged `AwaitKe3` handshake in flight | pre-emption requires freshness: this stream's own signed `SESSION_REQUEST` (verified under the new `host_nonce`, F1) cancels the stale handshake (already charged; settled as fail; closed with `PREEMPTED`, B.8.4.6) and this stream continues through the gate above. A bare verified `HELLO` never cancels anything (`HELLO` is replayable by design — its signature covers only `th_0` and a client-chosen nonce): the in-flight handshake stands and times out in ≤ 30 s anyway. If the older stream's charge is still being persisted (between F1 and KE2 written) the newer stream is answered pre-PAKE `UA_BUSY` instead. A *live session* (or a still-orphaned accept) from this pk ⇒ decided post-F2 (the older session gets `BYE{REPLACED}`, B.8.6.4; intent = session only — an admin stream never replaces a live session) |
 | `AwaitKe3` | `AUTH_RESPONSE` valid | `settle(ok)`; `PolicyReceipt`; intent admin ⇒ scope check → `ADMIN_RESULT` → `Closing`; else post-F2 reject, or `ask_before_start` ⇒ `AwaitLocalAllow`, else block window → `Accepting` |
 | `AwaitKe3` | invalid KE3 / timeout / circuit loss / `BYE` / any `ERROR`-class violation (`E_BAD_STATE`/`E_BAD_MSG_ID`/`E_BAD_LEN`) / cancelled by a newer stream | `settle(fail)` → `AUTH_FAILED` (if the stream is alive; a stream cancelled by a newer one is closed with `PREEMPTED` `0x002A` instead — transport-class on the client, never a password failure, B.8.4.6) → `Closing`; notify + log |
@@ -1517,10 +1533,12 @@ at the next load.
 **B.8.5.2 Global limits (never a lock, never touch attended sessions):** *in flight* = charged
 `AwaitKe3` streams only; `HelloVerified` streams (uncharged) never count toward the per-pk,
 host-wide or per-minute unattended budgets and are bounded solely by the §B.3 accept queue and
-per-peer limits (A17: 50 bare `HELLO`s from random keys leave a granted device's login unaffected).
+per-peer limits (A17: of 50 bare `HELLO`s from random keys at most 8 are admitted to pairing and
+held, the rest are refused at their `HELLO` (§B.3); a granted device's login is unaffected).
 ≤ 1 in-flight handshake per pk (a newer stream's *verified* `SESSION_REQUEST` cancels the stale
 one — a bare `HELLO` never does, B.8.4.5), ≤ 4 in flight
-host-wide, ≤ 10 `AUTH_CHALLENGE`/min host-wide; excess ⇒ `UA_BUSY`. A hard-locked grant's pk is
+host-wide, ≤ 10 `AUTH_CHALLENGE`/min host-wide (a request that ends before its charge gives its
+place back: only charged admissions count); excess ⇒ `UA_BUSY`. A hard-locked grant's pk is
 answered at most once per minute (`HARD_LOCKED`, rate-aggregated in the log); further streams
 from that pk inside the minute are closed without any frame (no `E_*`, nothing charged). There is no
 global breaker: two burned devices must never block a third device's login.
@@ -2240,7 +2258,15 @@ pairing label**). Shipped (`tornect-core::session_log`): `UnattendedLockout` →
 `UnattendedHardLock`; `UnattendedAuthFailed`/`UnattendedAuthSucceeded` kept as the
 per-attempt post-PAKE lines. New
 `SessionEvent` variants: `UnattendedRejected` (the pre-PAKE reject line, rate-aggregated: one line
-per reason per device per 60 s with `count`), `UnattendedChallengeIssued`,
+per reason per device per 60 s with `count`; a refusal any key can get (the host-wide pairing bucket
+empty, the cap on admissions at once, the per-key table full) is one host-wide line per reason per
+60 s with `count` and `distinct` (keys counted, at most 1024, read as 'at least') and no `peer_device`,
+and at most 16 devices have lines of their own per window, the others counted in the host-wide line;
+`distinct` is written only when set, so older lines keep their bytes and chain. As shipped, the
+aggregated pre-charge unattended refusals are `session_denied` lines (`NOT_GRANTED`, `LOCKED_OUT`,
+`HARD_LOCKED`, `UA_BUSY`, `UNSUPPORTED_SUITE`, `NOT_YET_ACTIVE`, `SUSPENDED`, aggregated like the
+attended `BUSY`); `session_requested` is written, and the device's `last_seen` touched, only once the
+request passed the session limiter (attended) or the gate and budgets (unattended)), `UnattendedChallengeIssued`,
 `UnattendedUnlock`, `UnattendedSuspended{reason: LocalBlock|Panic|Admin|Local, by?: Actor /* Local only */}`, `UnattendedResumed`,
 `UnattendedBlockedByLocalUser`, `GrantCreated|Changed|Enabled|Disabled|Revoked|Expired|Pruned`
 (`GrantDisabled{by}` is the per-grant *Disable* of B.8.6.1; master off stays `UnattendedDisabled`),
@@ -2378,7 +2404,7 @@ impl SessionAccept { pub fn build(proof: ConsentProof, caps: ChosenCaps /* negot
 | A14 | adversarial | grep: no password/KE/`session_key`/`export_key` bytes in logs, TOML, IPC traces, core dumps (zeroize-on-drop tests) | clean | M1 (re-run at every milestone) |
 | A15 | adversarial | `unlock(pk)` / `revoke_all` / `master_off` / `suspend(other)` from a view-only or *Helping someone* grant; `unlock(pk)` of a grant in `Suspended{LocalBlock}` from a *My machines* Control grant; `unlock(pk)` of a grant in `Suspended{Admin}` from a *My machines* Control grant; `unlock(pk)` of a grant in `Suspended{Local{by: Cli}}` (set by `tornect unattended suspend`) from a *My machines* Control grant; `suspend(pk)` then `unlock(pk)` against a grant in `Suspended{LocalBlock}`, both from a *My machines* Control grant | `ADMIN_RESULT{ok: false}`, no state change, logged (`AdminRequest`, refused); second case: `FailState` reset but the grant stays `Suspended{LocalBlock}` (its next `SESSION_REQUEST` gets pre-PAKE `SUSPENDED`) — remote unlock never clears a local Block; third case: `FailState` reset and the grant returns to `Active`; fourth case: as the second — `FailState` reset, the grant stays `Suspended{Local}` until a local *Resume*; fifth case: the state stays `Suspended{LocalBlock}` throughout — the `suspend(pk)` changes nothing (`ADMIN_RESULT{ok: true}`, logged) and the `unlock(pk)` resets `FailState` only (B.8.6.3 precedence) | M1 |
 | A16 | adversarial | host `ServerSetup` recreated (Rotate ID + re-pair, or a replaced store) after the client pinned `server_s_pk` | client aborts before KE3 with the "unattended identity of this host changed" message (nothing password-derived emitted beyond KE1); re-pair / re-register clears the pin | M1 |
-| A17 | adversarial | 50 bare `HELLO`s from random keys held open (no `SESSION_REQUEST`), then a granted device logs in | the granted device still receives `AUTH_CHALLENGE`: uncharged `HelloVerified` streams never occupy the per-pk, host-wide or per-minute budgets (B.8.5.2) | M1 |
+| A17 | adversarial | 50 bare `HELLO`s from random keys held open (no `SESSION_REQUEST`), then a granted device logs in | the granted device still receives `AUTH_CHALLENGE`: uncharged `HelloVerified` streams never occupy the per-pk, host-wide or per-minute budgets (B.8.5.2); keys the host does not pin hold at most 8 streams past `HELLO`, the others are refused `PAIR_REJECT{RATE_LIMITED}` at once (§B.3) | M1 |
 | A20 | adversarial | Windows fixture, grant at administrator, Remember ticked: (a) no level asked, (b) view only, (c) level asked, helper late, (d) admin command executed, (e) admin command refused incl. "unknown admin command"; then an entry planted for that host; then hosts.toml edited to reach = false, remember = true; then a QUIC failure forced right after the accept | every answer says 2; no entry after any case; the planted entry deleted at the first answer, before QUIC, and still gone after the failure; the edits change only the prompt; an AdminRequest line for (e) "unknown"; the same cases on a grant at none on a host without admin grants: (a)–(c) keep the typed password; (d)–(e) write no entry and leave an already remembered one in place, in the window and the CLI; fails when the client rule is removed | M-FEAT-5 |
 | A21 | adversarial | plain Control grant where (a) another grant holds administrator (Active, then Disabled, then Suspended, then expired), (b) no admin grant but the helper task registered (also after the last admin grant was deleted), then its query failing, (c) UAC off installed, (d) UAC off standalone, (e) CPBA 0 installed, (f) CPBA 0 standalone, (g) CPBA set to 0 after host start, before an answer and during a live Control session of a marked password, (h) a UAC value or the token that cannot be read; a view-only grant at none in (a); a view-only grant at administrator; Linux, and Linux with the root check unable to read `/proc/self` | 1 in (a)–(h), 2 for the view-only grant at administrator, 0 for the view-only grant at none; (c)–(h) also served View only (F-12); (g) the live session goes on until it ends and the next answer says 1; (h) the predicate gets "unreadable", never the probe's default facts; Linux always 0, and the host that cannot rule out root does not serve | M-FEAT-5 |
 | A22 | adversarial | P remembered on a grant at none; raise via set_options; raise via RegFinish; mode → Control where Control reaches the administrator level (grant_reach 1, §B.8.4.1); a chosen password offered at a raise, Change password and creation with the level; a raise in the window (its inline re-authentication); an imported and a restored admin grant, and one Disabled{Ui} before the restore: enable, then a generated Change password, then enable; RegFinish without generated: on a marked grant at reach 0, carrying a raise, and creating a grant with the level or a Control grant where Control reaches the administrator level; a RegFinish that raises after a RegStart that did not declare it, and one whose generated differs from its RegStart's; the CLI grant --administrator with other Control grants; a second rise after Control stopped reaching the administrator level; the window's set_password carrying the level; a chosen password given to a marked grant at reach 0 | set_options and enable of each still-marked admin grant (the Disabled{Ui} one included) ⇒ G_NEEDS_PASSWORD (0x0108), logged, nothing changed; after the generated Change password the enable applies; RegFinish without generated leaves the grant marked, and with a raise or a creation with reach ⇒ G_NEEDS_PASSWORD, nothing written; the RegFinish not matching its RegStart ⇒ G_NEEDS_PASSWORD; a raising RegStart, and a raise in the window, show the raising wording; the window path raises in one write; the chosen password leaves the grant marked; after a raise P ⇒ AUTH_FAILED and the client deletes it as stale; no "use my own"; the CLI lists the other devices and offers new passwords; the second rise offers again; no path sets the level without replacing auth in the same write, or enables a marked admin grant before a generated password replaced its auth; the remote unlock of a Suspended{Admin} admin grant applies without a new auth (CA-3) | M-FEAT-5 (guard, CLI) · M-UI-5 (wizard) |
