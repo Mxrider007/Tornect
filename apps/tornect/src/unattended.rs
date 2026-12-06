@@ -526,6 +526,18 @@ pub fn dispatch(ctx: &HostContext, req: IpcRequest) -> IpcResponse {
             let Some(preset) = Preset::from_wire(preset) else {
                 return IpcResponse::fail(id, codes::E_BAD_LEN, "unknown preset");
             };
+            // unattended-auth-3: the guard stores the upload as the grant's
+            // record as it is (`auth::record_from_upload`); one that is no
+            // OPAQUE registration record would make a grant every login is
+            // refused at, `NOT_GRANTED`. Refused here, before the guard takes
+            // the transaction, so that one can still carry a good upload.
+            if tornect_signal::auth::record_from_upload(&upload).is_err() {
+                return IpcResponse::fail(
+                    id,
+                    codes::G_PRECONDITION,
+                    "the registration upload is not a valid OPAQUE record; nothing was changed",
+                );
+            }
             unit!(guard.reg_finish(by, &device, &reg_txn, &upload, preset, &options, generated))
         }
 
@@ -3389,14 +3401,25 @@ mod tests {
     /// that stops an un-gated `RegStart` becoming an OPRF oracle.
     #[test]
     fn reg_finish_without_a_transaction_is_refused() {
+        use tornect_signal::auth;
         let env = env(true);
         assert!(go(&env.ctx, IpcOp::On).ok);
+        // A well-formed upload (a malformed one is refused before the
+        // transaction is looked at): only the transaction is missing.
+        let device = DeviceId::from_bytes([7u8; 32]);
+        let password = "quiet verdant otter lantern zephyr";
+        let setup = auth::parse_server_setup(&auth::new_server_setup()).unwrap();
+        let (client, request) = auth::PasswordRegistration::start(password).unwrap();
+        let response =
+            auth::registration_response(&setup, &request, device.public_key_bytes()).unwrap();
+        let ids = auth::identifiers(device.public_key_bytes(), &HOST_PK);
+        let upload = client.finish(password, &response, ids).unwrap();
         let resp = go(
             &env.ctx,
             IpcOp::RegFinish {
-                device: DeviceId::from_bytes([7u8; 32]),
+                device,
                 reg_txn: [0u8; 16],
-                upload: [0u8; 192],
+                upload,
                 preset: 0,
                 options: GrantOptions::default(),
                 generated: false,
@@ -3404,6 +3427,54 @@ mod tests {
         );
         assert!(!resp.ok);
         assert_eq!(resp.code, codes::G_NO_TXN, "{:?}", resp.detail);
+    }
+
+    /// unattended-auth-3: a `RegFinish` upload that is no OPAQUE registration
+    /// record is refused before anything is stored. It used to become the
+    /// grant's record as it was, and every login of the device was then
+    /// answered `NOT_GRANTED`. The transaction stays usable for a real upload.
+    #[test]
+    fn a_registration_upload_that_is_no_record_is_refused() {
+        let env = env(true);
+        assert!(go(&env.ctx, IpcOp::On).ok);
+        let device = DeviceId::from_bytes(
+            *ed25519_dalek::SigningKey::from_bytes(&[9u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let password = "quiet verdant otter lantern zephyr";
+        let (client, reg_request) =
+            tornect_signal::auth::PasswordRegistration::start(password).unwrap();
+        let resp = go(
+            &env.ctx,
+            IpcOp::RegStart {
+                device,
+                reg_request,
+                raise: false,
+                generated: false,
+            },
+        );
+        assert!(resp.ok, "{:?}", resp.detail);
+        let started: RegStartPayload = decode_payload(resp.payload.as_deref().unwrap()).unwrap();
+        let finish = |upload| IpcOp::RegFinish {
+            device,
+            reg_txn: started.reg_txn,
+            upload,
+            preset: Preset::HeadlessBox.wire(),
+            options: GrantOptions::default(),
+            generated: false,
+        };
+
+        let resp = go(&env.ctx, finish([0xFF; 192]));
+        assert!(!resp.ok, "a grant was made of a broken upload");
+        assert_eq!(resp.code, codes::G_PRECONDITION, "{:?}", resp.detail);
+        assert!(env.ctx.guard.store().grant(&device).is_none());
+
+        let ids = tornect_signal::auth::identifiers(device.public_key_bytes(), &HOST_PK);
+        let upload = client.finish(password, &started.reg_response, ids).unwrap();
+        let resp = go(&env.ctx, finish(upload));
+        assert!(resp.ok, "{:?}", resp.detail);
+        assert!(env.ctx.guard.store().grant(&device).is_some());
     }
 
     /// The whole §B.8.7.4 registration exchange, end to end through `dispatch`:
