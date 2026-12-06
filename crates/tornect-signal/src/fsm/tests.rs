@@ -4308,6 +4308,104 @@ async fn pairing_lost_is_reported_and_a_pinned_device_can_re_pair() {
     assert_eq!(host.trusted.get(&device).unwrap().label, "Paired");
 }
 
+/// signal-protocol-4: the pin read at `HELLO` can be a minute old by the
+/// `SESSION_REQUEST`. A device unpaired in between is answered as an
+/// unpaired one (`E_BAD_STATE`, which its client reads as a pairing lost):
+/// no card, no `session_requested` line, the device not touched.
+#[tokio::test]
+async fn a_device_unpaired_after_its_hello_is_refused_at_its_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let audit = Arc::new(RecordingAudit::default());
+    host.deps.audit = audit.clone();
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    host.trusted.pin(device, "Laptop").unwrap();
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::AllowOnce));
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, CLIENT_SEED);
+    raw.hello_ack().await;
+    host.trusted.remove(&device).unwrap();
+    let rx = raw.request_session().await;
+    assert_eq!(rx.env.kind, Kind::Error);
+    let body: messages::Error = decode_body(&rx.env.body).unwrap();
+    assert_eq!(body.code, codes::E_BAD_STATE);
+    let err = task.await.unwrap().unwrap_err();
+    assert_eq!(err.violation_code(), Some(codes::E_BAD_STATE), "{err}");
+    assert_eq!(host.consent.session_popups(), 0);
+    assert!(
+        !audit
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AuditEvent::SessionRequested { .. })),
+        "{:?}",
+        audit.0.lock().unwrap()
+    );
+}
+
+/// Allows the session after unpairing its device, as an owner who removes
+/// the device while its card is up and then clicks Allow on that card.
+struct UnpairsThenAllows {
+    trusted: Arc<TrustedDeviceStore>,
+    device: DeviceId,
+}
+
+impl crate::pairing::Consent for UnpairsThenAllows {
+    fn pairing<'a>(
+        &'a self,
+        _: &'a crate::pairing::PairingPeer,
+        _: &'a str,
+    ) -> BoxFuture<'a, PairDecision> {
+        Box::pin(async { PairDecision::Reject })
+    }
+
+    fn session<'a>(
+        &'a self,
+        _: &'a crate::pairing::TrustedPeer,
+        _: &'a crate::pairing::SessionRequestSummary,
+    ) -> BoxFuture<'a, SessionDecision> {
+        Box::pin(async move {
+            self.trusted.remove(&self.device).unwrap();
+            SessionDecision::AllowOnce
+        })
+    }
+}
+
+/// signal-protocol-4: a device unpaired while its session card was up gets
+/// no session for the Allow on that card: `SESSION_REJECT{DENIED}`, nothing
+/// accepted or started.
+#[tokio::test]
+async fn an_allow_for_a_device_unpaired_meanwhile_starts_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    host.trusted.pin(device, "Laptop").unwrap();
+    host.deps.consent = Arc::new(UnpairsThenAllows {
+        trusted: host.trusted.clone(),
+        device,
+    });
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, CLIENT_SEED);
+    raw.hello_ack().await;
+    let rx = raw.request_session().await;
+    assert_eq!(rx.env.kind, Kind::SessionReject);
+    let body: messages::SessionReject = decode_body(&rx.env.body).unwrap();
+    assert_eq!(body.reason, reject::DENIED);
+    assert!(matches!(
+        task.await.unwrap().unwrap(),
+        HostOutcome::SessionRejected {
+            reason: reject::DENIED,
+            ..
+        }
+    ));
+    assert_eq!(host.deps.stats.accepted_total.load(Ordering::SeqCst), 0);
+    assert!(host.trusted.get(&device).is_none());
+}
+
 /// §B.6 / §B.8.16: `session_ended` follows `session_started` whichever way
 /// the `Established` phase ends — a peer that sends an illegal kind, a wrong
 /// `msg_id` or half a frame cannot erase its own session-end line.

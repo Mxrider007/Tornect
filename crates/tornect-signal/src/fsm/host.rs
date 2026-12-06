@@ -1278,6 +1278,13 @@ where
     let request: SessionRequest = chan.body(&rx).await?;
     chan.absorb(&rx);
     drop(hello_verified);
+    // signal-protocol-4: the pin was read at `HELLO`, up to a minute ago. A
+    // device unpaired since is answered as an unpaired one, as if it had
+    // sent this frame where a `PAIR_REQUEST` was due (its client reads a
+    // pairing lost), before it counts as seen or is logged.
+    if deps.trusted.get(&device).is_none() {
+        return Err(chan.fail(codes::E_BAD_STATE, "unpaired").await);
+    }
     let unattended = request.unattended.is_some();
     // The device counts as seen, and its request is logged, once a limiter
     // let the request through: for an attended one the session limiter below,
@@ -1495,6 +1502,11 @@ where
                 }
             }
         };
+        // signal-protocol-4: an Allow on the card of a device the owner
+        // unpaired while the card was up starts nothing.
+        if deps.trusted.get(&device).is_none() {
+            return reject_session(&mut chan, deps, &peer, messages::reject::DENIED).await;
+        }
         let mut token = Zeroizing::new([0u8; 32]);
         deps.random.fill(&mut token[..])?;
         let proof = ConsentProof::HumanClick {
