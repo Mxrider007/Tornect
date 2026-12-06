@@ -407,9 +407,9 @@ CANDIDATES{[candidates…], scope echoed} ──►    CANDIDATES_DONE both ways
 punch: 40-byte HMAC probes *outside QUIC* on the one session socket, both sides at once, no constant magic
        (lead byte 0x04–0x3F: neither QUIC with the grease bit off nor STUN); Ta = 20 ms, ≤ 8 targets in
        flight, same-site schedule 0/200/400/800 ms (failed at 1 200 ms), peer-reflexive learning, triggered
-       checks (a signalled target whose four requests are spent gets ≤ 2 re-checks, each triggered by an
-       authenticated, answered request from it; decision M1-106), ≤ 560 B to an unvalidated address and
-       ≤ 7 040 B per session; a source gate hides from quinn
+       checks (a signalled target whose four requests are spent, or whose schedule failed, gets ≤ 2
+       re-checks, each triggered by an authenticated, answered request from it; decision M1-106),
+       ≤ 560 B to an unvalidated address and ≤ 7 040 B per session; a source gate hides from quinn
        every datagram not from a validated address; then exactly one QUIC dial, to a validated address:
        the side with the numerically lower device public key is the QUIC client
        (`connect_with`, per-peer pin) and the other only accepts — no concurrent Initials,
