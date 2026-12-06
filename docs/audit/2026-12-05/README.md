@@ -16,7 +16,7 @@ below). Nobody outside the project has audited Tornect.
 | Path | What it is |
 |---|---|
 | `audit1.json`, `audit2.json` | The audit itself. `findings.<id>`: the scenario, the file and the quoted code; `verdicts.<id>`: the second reviewer's verdict, severity, reasoning, `fix_plan`, `test_plan`, effort and `fix_before_beta`; `missed`: what the second reviewers added per area; `coverage`: what each reviewer read. Line numbers are those of `a141b29d`. |
-| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), and the report of the upgrade and mixed-version check. |
+| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), `integration.json` (the gate on the merge of the two, and the security review of the first round of fixes: three medium findings, not yet fixed), and the report of the upgrade and mixed-version check. |
 | `next/` | The work that has not been done: the briefs written for the next fix groups and the workflow scripts that run them. `docs/notes/CONTINUATION.md` says in which order. |
 
 ## Every finding, and where it stands
@@ -25,7 +25,8 @@ State of 2026-12-06. "Planned" names the group that will take it (`next/`); "put
 the beta, with the reason; "to disclose" means the release notes must say it; "done" means closed
 by the dependency updates, or by the fix of the same defect under another id. A finding counts as
 fixed here when its author reported a test that failed before the change and passes after it; the
-commits of the fix groups have **not yet had their security review** (`docs/notes/CONTINUATION.md`).
+security review of these fixes (2026-12-06) asked for changes that are **not yet made**
+(`next/review-round1-followups.md`).
 
 In short: 38 planned, 17 fixed, 16 put off, 6 done, 4 to disclose, 3 partly fixed, 2 not fixed, 1 refuted.
 

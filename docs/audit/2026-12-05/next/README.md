@@ -6,6 +6,7 @@ piece is and what to adapt.
 
 | File | What it is |
 |---|---|
+| `review-round1-followups.md` | Brief: what the security review of the first round asks for: three medium findings that are side effects of its fixes (the pairing budget drained unseen, an unattended attempt without its outcome line, a log file without a byte cap), and seven lows. **Take this first.** |
 | `round2-r2-windows.md` | Brief: the Windows start-up message box, Remote Desktop detection, the panic key's second path, the indicator's corners. |
 | `round2-r2-host-cli.md` | Brief: the STUN-name cache, the punch window, a vanished viewer's reconnect, "nobody was asked" versus "refused", the ban's wording and a way to lift it, the terminal host's robustness, the remaining signaling-slot exhaustion, and three small items. |
 | `round2-r2-ui.md` | Brief: the escape chord on non-Latin layouts, host-declared names on the viewer's side, padded file extensions, the window's "republishing" state. |
@@ -25,6 +26,6 @@ What to adapt before running anything:
 - **The build lock.** Every heavy cargo command ran as
   `flock <repo>/target/.build.lock systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=3 TMPDIR=<repo>/target/tmp cargo ...`
   on a 4-core, 15 GiB machine that could afford one build at a time. Size this to the new machine.
-- **The security review.** No commit of the fix groups has been reviewed yet. Either review the
-  first round first (the range is in `docs/notes/CONTINUATION.md`), or run the remaining groups
-  and review everything at once, as `side-tree-groups.workflow.js` would have.
+- **The security review.** The first round was reviewed on 2026-12-06 and its findings are not
+  fixed (`review-round1-followups.md`). The remaining groups need their own review afterwards, with
+  the portal update, the dependency refresh and its hand-set lock edges, which no reviewer has read.
