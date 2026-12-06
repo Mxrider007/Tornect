@@ -245,8 +245,29 @@ pairs, asks for the session and reports what it receives until Ctrl-C;
 `--screen <1..16|all>` the other computer's screen. `--capture test-card` (for
 `host` and `gui`) shares a synthetic picture instead of the desktop.
 `./tornect --help` lists everything, including `--bridges`, `tor-check`,
-`devices` and `paths`. For a bug report, add `--log debug`: without it this
-build writes only warnings and errors.
+`devices` and `paths`. For a bug report, add `--log debug`: without it the
+terminal shows only warnings and errors, and the log file below holds the
+detail too.
+
+**The log file.** The window, `tornect host` and `tornect connect` write a log
+file, one a day, named `tornect.<date>.log` (the date in UTC), and keep the
+last 7 days: older ones are deleted when a new one is opened. On Linux it is in
+`~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\`
+(with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside
+`sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines
+from INFO up and every warning. In its fields, names, labels, Tornect IDs,
+device keys and addresses read `<redacted>`, with or without
+`--log-identifiers`, but error texts are written as they are and can name a
+file path. To make it detailed, run `./tornect --log debug` (or
+`./tornect host --log debug`); for a window you open by a double-click on
+Windows, add a user environment variable `TORNECT_LOG` with the value `debug`
+(Start menu: "Edit environment variables for your account"), open Tornect, and
+delete the variable when you are done; on Linux, start it as
+`TORNECT_LOG=debug ./tornect`. To keep no log file at all, add `--no-log-file`,
+or set `TORNECT_NO_LOG_FILE=1`. To send it, attach that day's
+`tornect.<date>.log` to your report after reading it: it can hold file paths
+and error texts. The window's diagnostics report (Settings, About) says whether
+a log file is kept and for how long, not where.
 
 ## Direct connections
 
@@ -502,7 +523,12 @@ the paired devices, `config.toml` and `sessions.log` (every pairing and session,
 kept on this machine). The settings this README names under `[network]`,
 `[tor]`, `[services]` and the like go in `config.toml`: `tornect config path`
 prints where it is, `tornect config init` writes one with every default where
-there is none, and `tornect config show` prints the settings in effect. `--home <dir>` (or `TORNECT_HOME`) puts all of it
+there is none, and `tornect config show` prints the settings in effect. A key
+`config.toml` holds that no setting reads, misspelled or in the wrong table
+(for example `paranoid = true` above `[network]`), is ignored and named by its
+path in a warning, by `tornect doctor` and at the top of `tornect config show`,
+with the table it belongs in when there is one; fix it there, since the setting
+it meant keeps its default. `--home <dir>` (or `TORNECT_HOME`) puts all of it
 elsewhere, so two copies can run side by side on one machine. On Windows that
 directory must be inside your user folder (`C:\Users\<you>`), and Tornect
 refuses one elsewhere: it does not yet give its directories permissions of their
@@ -569,9 +595,17 @@ in the source lists each one). What has run live:
 - The zips and the programs are not signed.
 - No tray icon: closing the window stops Tornect (minimise it to stay
   reachable). Tornect does not update itself.
-- For a bug report, run with `--log debug`: without it this build writes only
-  warnings and errors. Fields that name someone stay redacted unless
-  `--log-identifiers` is given.
+- For a bug report, run with `--log debug`: without it the terminal shows only
+  warnings and errors, and the log file (*The command line* above) holds
+  Tornect's own INFO lines too. Fields that name someone stay redacted on the
+  terminal unless `--log-identifiers` is given, and in the log file always.
+- A computer on `v0.1.0-slice.2` that asks a computer on this build to pair
+  while this one is refusing pairings (too many requests, a temp-ban, one
+  already in flight) stops with a protocol error instead of "refused": update
+  both computers. A new device now has 20 s after the host's first answer to
+  send its pairing request (the client does so at once), and an attempt that
+  broke off after that answer counts toward the 3-per-5-minutes limit per
+  device.
 
 ## Licences and source
 
