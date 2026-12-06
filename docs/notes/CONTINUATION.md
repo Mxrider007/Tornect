@@ -31,7 +31,7 @@ The old machine kept these in its session memory; they bind here too.
 
 - **Commits:** conventional (`fix(net): …`, `docs: …`), small, each one compiling, `git add` by path. **No
   trailer of any kind** (no `Co-Authored-By`, no `Signed-off-by`, no "Generated with") and no tool, vendor or
-  model name, in commit messages, pull-request texts and documents alike.
+  model name in a commit message or a pull-request text.
 - **The author of every commit is `Mxrider007 <34582896+Mxrider007@users.noreply.github.com>`.** Set
   `user.name` and `user.email` in this clone before the first commit, and check `git log -1 --format='%an
   <%ae>'` after it. The owner's personal e-mail must never reach a commit. (The old machine held a local
