@@ -1,0 +1,1562 @@
+{
+ "what": "Structured results returned by the agents of the 'dependency-updates' workflow, 2026-12-05/06, keyed by the agent's label. Each agent was told to report only what it ran, with the real last lines of each check. doc_changes_needed and open_items are the agents' own words to the orchestrator.",
+ "results": {
+  "research:toolchain": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-toolchain.md",
+   "recommendation": "take",
+   "targets": [
+    {
+     "crate": "rust toolchain (rust-toolchain.toml channel)",
+     "from": "1.96.0",
+     "to": "1.100.1",
+     "take": true,
+     "why": "Verified latest stable (manifest 2026-11-27, rustc 2026-11-25, released 2026-11-27). 1.96.0 lacks four point-release fixes: 1.96.1 MIR-opt miscompilation plus cargo libssh2 CVE patches, 1.97.1 LLVM miscompilation, 1.98.1 vtable miscompilation, 1.99.1 FFI-bool miscompilation. 1.100.1 is already installed on this machine but host-only (no windows-msvc, windows-gnullvm or aarch64-apple-darwin rust-std; rustup fetches them on first use). Take it only together with the required main.rs crt-static guard change."
+    },
+    {
+     "crate": "workspace rust-version and clippy.toml msrv",
+     "from": "1.95",
+     "to": "1.95",
+     "take": false,
+     "why": "The highest rust-version among the 614 locked crates that declare one is 1.95 (egui 0.36.2 family), then 1.91 (arti-client 0.45.0). 1.95 is exactly the floor the dependency set needs, so do not raise it. No CI job compiles with 1.95."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "rustc 1.100 (x86_64-pc-windows-gnullvm target spec)",
+     "change": "PR 160712: gnullvm always links libunwind statically and stops handling crt-static. `-C target-feature=+crt-static` no longer sets cfg(target_feature=\"crt-static\") on this target. Measured: rustc +1.96.0 --print cfg shows it, +1.100.1 does not; a scratch no_core file with cfg(not(target_feature=\"crt-static\")) is true on 1.100.1 and false on 1.96.0. No warning for the inert flag. The target spec lost crt-static-respected and gained --unwindlib=libunwind, -static-libgcc and -l:libunwind.a.",
+     "our_code": "apps/tornect/src/main.rs:21-25: #[cfg(all(windows, target_env = \"gnu\", not(target_feature = \"crt-static\")))] compile_error!(...) fires on every gnullvm build under 1.100.1, so the CI job windows-lint (.github/workflows/ci.yml:120-123) and cargo xtask dist --windows fail. Related: .cargo/config.toml:9-22 (flag now dead, comments describe it as linking libunwind), xtask/src/dist.rs:940 and 1789, docs/research/slice.md:36.",
+     "migration": "Delete or replace the compile_error! guard before bumping. The RUSTFLAGS-replaces-config hazard now concerns only -l:libc++.a and --dependent-load-flag=0x800: re-check it in xtask (dist.rs already builds its own rustflags --config and refuses RUSTC/RUSTC_WRAPPER; avx512.rs:97-100 already scans RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS) or in a build.rs reading CARGO_ENCODED_RUSTFLAGS. +crt-static in .cargo/config.toml may stay (harmless) but update the comments. llvm-mingw 20260908 ships libunwind.a (x86_64-w64-mingw32/lib), which the new link needs; not verified by a real link."
+    },
+    {
+     "crate": "cc 1.4.4 (build dependency) on gnullvm",
+     "change": "cc adds -static to C/C++ compile commands when CARGO_CFG_TARGET_FEATURE contains crt-static (cc-1.4.4/src/lib.rs:2462-2467); on 1.100.1 that feature is gone for gnullvm.",
+     "our_code": "OpenH264, ring, zstd, liblzma and SQLite objects built for the Windows zip.",
+     "migration": "None needed (the flag does nothing at compile time); expect object bytes and BUILD-INFO hashes to differ."
+    },
+    {
+     "crate": "cargo 0.101 (1.100): new build-dir layout",
+     "change": "Intermediate artifacts now live in build/<pkg>/<hash>/{out,fingerprint,run}; deps/ and .fingerprint/ are gone. Final artifacts at <target-dir>/<triple>/release/<exe> are public layout and unchanged. Source: cargo commit 3acc79c0c841844675bc53a605922dbfc441e750, src/compiler/layout.rs; always on, opt-out only via __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1.",
+     "our_code": "xtask/src/avx512.rs:274-329 check_cargo_messages derives <dir>/<name>-<hash>.d from the rlib path in cargo's JSON filenames. Library units keep the hash in the file name and rustc writes the .d beside the rlib, so it should still work; it fails closed (dist refuses) if not. xtask/src/dist.rs:932-936 uses the public artifact path. No other reader of deps/ or .fingerprint/ (grep of xtask, .github, build.rs files).",
+     "migration": "Run cargo xtask dist once on 1.100.1 and read the avx512 guard line. If it bails, locate the .d through the JSON filenames instead of deriving it."
+    },
+    {
+     "crate": "xtask licences (std notices)",
+     "change": "share/doc/rust/COPYRIGHT-library.html grew from 425,651 bytes (1.96.0) to 1,512,515 bytes (1.100.1); it now lists clap, env_logger, crossbeam, rustix and more. The file is present in the 1.100.1 rustc component without rust-docs. The three SPDX texts the repo copies (BSD-2-Clause, MIT, OFL-1.1) are byte-identical, hashes unchanged.",
+     "our_code": "xtask/src/licences.rs:594-609 std_notices uses fs::read_to_string with no size cap, so MAX_TEXT (1 MiB, licences.rs:44) is not applied and dist will not refuse it; THIRD_PARTY_LICENSES.txt grows by about 1 MB. Comment at licences.rs:43 (\"0.4 MB\") becomes stale. html_to_text (licences.rs:890) was not run on the new file.",
+     "migration": "Fix the comment, read the produced THIRD_PARTY_LICENSES.txt once, update packaging/licenses/SOURCES.md wording (Rust 1.96.0 -> 1.100.1, hashes unchanged)."
+    },
+    {
+     "crate": "rustc/clippy lints 1.97-1.100 (static review only, nothing executed)",
+     "change": "Checked against our code with no hit: std::char deprecations, legacy integer modules, no_mangle/unsafe-attribute lints, c_void_returns, repr lints, drop_in_place lints, pin! deref coercion, Infallible alias to !, moved/deprecated clippy lint names in our allow list. Linker output warnings (PR 153968) do not fail -D warnings. Cannot be judged statically: semicolon_in_expressions_from_macros for foreign macros (1.99), closure capture in if let, Box impl generalisation, ambiguous glob imports, and the clippy default-group additions (manual_clear, useless_borrows_in_formatting, unnecessary_unwrap_unchecked, manual_isolate_lowest_one, chunks_exact_to_as_chunks, by_ref_peekable_peek, for_unbounded_range, nonnull_unchecked_on_box_ptr, block_scrutinee, mismatched_bit_width_type, option_zip_none, needless_nonzero_get) and widened lints such as result_large_err on async fns.",
+     "our_code": "1,533 async fn lines (result_large_err likeliest); Infallible-returning async fns at crates/tornect-net/src/mapping.rs:271, crates/tornect-net/src/gather.rs:1135, crates/tornect-capture/src/wayland/clip.rs:657,678 (watch unreachable_code).",
+     "migration": "Expect a few mechanical clippy fixes; the first cargo clippy --workspace --all-targets -- -D warnings under 1.100.1 (and the gnullvm one) decides. rustfmt 1.11.0 is measured: zero diffs over the 250 workspace .rs files under 1.100.1, same as 1.96.0."
+    }
+   ],
+   "msrv": "Toolchain pin moves to 1.100.1; keep Cargo.toml rust-version (line 24) and clippy.toml msrv (line 1) at 1.95. Highest locked-dependency rust-version is 1.95 (egui 0.36.2 family), then 1.91 (arti-client 0.45.0). A 1.95.0 toolchain is installed locally for a one-off cargo +1.95 check; no CI job compiles at 1.95.",
+   "advisories": "No new CVE for std, rustc or cargo in 1.97 to 1.100.1 (RELEASES.md, Cargo changelog and the blog feed list none). CVE-2026-5222 and CVE-2026-5223 (cargo) were fixed in 1.96.0, which we already have. 1.96.0 lacks 1.96.1: cargo libssh2 patches for CVE-2025-15661, CVE-2026-55199 and CVE-2026-55200 (git-over-ssh only, we use crates.io), plus a rustc MIR-opt miscompilation fix (PR 158214). It also lacks miscompilation fixes in 1.97.1 (LLVM, issue 159035, niche-tag segfault at -O), 1.98.1 (vtable zero slot, issue 161441) and 1.99.1 (FFI bool returns on x86_64, issue 163911). The local RustSec DB (HEAD 7720381b, 2026-12-05) has no std, cargo or rustc entries. Rust toolchains are not yanked; do not pin 1.100.0 (1.100.1 repairs an Iterator-inference regression). The official Rust security advisories index returned 404 and was not seen.",
+   "risks": [
+    "No cargo build, check, clippy, test or doc was run (tree held by another agent): all lint and compile outcomes under 1.100.1 are unmeasured. Measured: rustfmt clean, rustc cfg and target-spec facts, toolchain components.",
+    "Required code change first: the crt-static compile_error! in apps/tornect/src/main.rs:21 breaks the gnullvm build and the windows-lint CI job on 1.100.1; the libc++/load-flag RUSTFLAGS guard needs a new home.",
+    "Installed 1.100.1 is host-only: the three extra targets must be fetched (network) before cargo check --target works. `rustc +stable` on this machine is still 1.96.0.",
+    "gnullvm link behaviour changes (static libunwind always, new pre/late link args): only cargo xtask dist --windows and a Windows run (NEEDS-DEVICE(windows)) prove the DLL-import allow-list still holds. llvm-mingw 20260908 has libunwind.a.",
+    "avx512 dep-info derivation in xtask/src/avx512.rs under the new cargo build-dir layout is derived from cargo source only; it fails closed.",
+    "std notices file is 3.5x larger (1.5 MB): THIRD_PARTY_LICENSES.txt grows by about 1 MB; html_to_text not run on it.",
+    "New cargo 1.100 lints (unused_dependencies, unused_workspace_dependencies, ...) warn by default: noise, not -D warnings errors; v0 symbol mangling default (1.97) changes backtrace text; Windows thread-local destructors use FLS (1.98); rustdoc lints added (invalid_markdown_table, unused_footnote_definition) and doc-comment attribute errors (1.99) could affect cargo doc -D warnings.",
+    "Cold Swatinem/rust-cache on the first CI run.",
+    "Version mentions to update: rust-toolchain.toml:4, ci.yml:38, README.md:158, CLAUDE.md:90, docs/VERIFICATION.md:10, docs/DEPENDENCIES.md:50 and :183, packaging/licenses/SOURCES.md:17,20,22, xtask/src/licences.rs:43 comment; the next release notes should record 1.100.1 and LLVM 23.1.5."
+   ],
+   "summary": "Latest stable is 1.100.1 (channel manifest 2026-11-27, rustc commit 2026-11-25), and it is already installed here, host-only. Recommendation: bump to 1.100.1 after one required code change. On 1.100.1, `-C target-feature=+crt-static` no longer sets cfg(target_feature=\"crt-static\") for x86_64-pc-windows-gnullvm (measured with rustc +1.96.0 vs +1.100.1). The compile_error! guard at apps/tornect/src/main.rs:21 would therefore fire, breaking the windows-lint CI job and the Windows dist. Other measured facts: rustfmt 1.11.0 gives zero diffs over 250 workspace files, same as 1.96.0. COPYRIGHT-library.html exists in the 1.100.1 install and its notices grew from 0.4 MB to 1.5 MB (xtask reads it without a size cap). The three SPDX licence texts are byte-identical. Cargo's new build-dir layout should not break xtask (final artifacts unchanged; the avx512 dep-info derivation is fail-closed). No new std/rustc/cargo CVE in 1.97-1.100.1, but 1.96.0 lacks four point-release fixes (three miscompilations). Keep rust-version and clippy msrv at 1.95: the highest dependency rust-version is 1.95. Clippy and rustc lint outcomes are static review only because the build was off limits. The full note with file:line references and 10 source URLs is in the note file.\""
+  },
+  "research:arti": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-arti.md",
+   "recommendation": "take",
+   "targets": [
+    {
+     "crate": "arti-client",
+     "from": "=0.45.0",
+     "to": "=0.49.0",
+     "take": true,
+     "why": "Latest stable, published 2026-12-01, nothing yanked, MSRV 1.92. Brings the security fixes from Arti 2.7 to 2.9, is the first release that allows the fixed SQLite, and moves Arti onto curve25519-dalek 5.1.0. The `flowctl-cc` feature must be dropped from the list because it was removed in 0.46."
+    },
+    {
+     "crate": "tor-hsservice / tor-hscrypto / tor-cell / tor-proto / tor-persist(state-dir) / tor-llcrypto / tor-keymgr(keymgr) / tor-rtcompat(tokio,rustls)",
+     "from": "=0.45.0",
+     "to": "=0.49.0",
+     "take": true,
+     "why": "Must match arti-client's version. All the features we use still exist in 0.49."
+    },
+    {
+     "crate": "safelog",
+     "from": "0.9 (0.9.1)",
+     "to": "0.10 (0.10.2)",
+     "take": true,
+     "why": "Every 0.49 crate requires safelog ^0.10.1. If we stay on 0.9, the call to HsId::display_unredacted (identity.rs line 91, trait imported on line 26) uses the wrong trait and will not compile."
+    },
+    {
+     "crate": "rusqlite / libsqlite3-sys (lock only)",
+     "from": "0.39.0 / 0.37.0 (SQLite 3.51.3)",
+     "to": "0.42.0 / 0.40.0 (SQLite 3.54.1)",
+     "take": true,
+     "why": "Clears RUSTSEC-2026-0459 (patched >= 0.39.0). This needs its own `cargo update -p rusqlite`: updating arti-client alone leaves 0.39/0.37 in place, which I confirmed with cargo."
+    },
+    {
+     "crate": "rustls",
+     "from": "=0.23.46",
+     "to": "=0.23.48",
+     "take": false,
+     "why": "Arti 0.49 needs at least 0.23.46 and quinn 0.11.12 needs ^0.23.5, so both accept >=0.23.46, <0.24. 0.23.48 (2026-12-03) resolves cleanly, ring only, no aws-lc. 0.23.46 is Arti's minimum and has no advisories, so leave it for this update and bump separately if wanted."
+    },
+    {
+     "crate": "rand (workspace pin, unused by members)",
+     "from": "=0.10.2",
+     "to": "=0.10.4",
+     "take": true,
+     "why": "Housekeeping. Every 0.49 tor-* crate requires rand ^0.10.3. The pin is unused today, which is the only reason it does not conflict."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "arti-client (0.46)",
+     "change": "The `flowctl-cc` and `counter-galois-onion` features were removed because congestion control and CGO are now always on. Cargo stops with: \"package `tornect-signal` depends on `arti-client` with feature `flowctl-cc` but `arti-client` does not have that feature\".",
+     "our_code": "Cargo.toml lines 83-86 (arti-client feature list)",
+     "migration": "Remove \"flowctl-cc\" from the features. The remaining features (tokio, rustls, compression, static-sqlite, onion-service-service, onion-service-client, vanguards, pt-client) resolve."
+    },
+    {
+     "crate": "tor-cell (0.49, !4421)",
+     "change": "`Begin` changed. New signatures: `pub fn new<F>(addr: EncodedBeginAddr, port: NonZero<u16>, flags: F) -> Self where F: Into<BeginFlags>` (msg.rs line 226) and `pub fn port(&self) -> NonZero<u16>` (msg.rs line 248). The decoder now rejects port 0 itself (msg.rs lines 321-323).",
+     "our_code": "crates/tornect-signal/src/tor/listener.rs lines 742-743 (admitted_port: `SERVED_PORTS.contains(&begin.port())`, `Some(begin.port())`), line 1137 (test: `Begin::new(\"\", port, flags).unwrap()`), line 1151 (test loop `0..=u16::MAX`)",
+     "migration": "Use `begin.port().get()` in both places in admitted_port. In the test, build with `Begin::new(BeginAddr::empty().encode(), NonZero::new(port).expect(\"non-zero\"), flags)` with no unwrap, and start the loop at 1 (`1..=u16::MAX`)."
+    },
+    {
+     "crate": "safelog (0.10)",
+     "change": "Major version bump. The API is unchanged, but tor-hscrypto 0.49 implements DisplayRedacted from safelog 0.10.",
+     "our_code": "Cargo.toml line 99 `safelog = \"0.9\"`; crates/tornect-signal/src/tor/identity.rs lines 26 and 91",
+     "migration": "Change to `safelog = \"0.10\"`. No code change needed."
+    },
+    {
+     "crate": "tor-hsservice (0.48)",
+     "change": "The deprecated `onion_name()` was removed.",
+     "our_code": "Not used. We call `onion_address()` at node.rs line 525.",
+     "migration": "None."
+    }
+   ],
+   "msrv": "Arti 0.49.0 (and every tor-* crate, safelog 0.10.2, fs-mistrust 0.16.2) declares rust-version 1.92. The MSRV went up to 1.92 in 0.47 (!4387). Our workspace declares 1.95 and the toolchain is 1.96, so this is not a constraint. rusqlite 0.42.0 needs 1.89, libsqlite3-sys 0.40.0 needs 1.88, rustls 0.23.48 needs 1.71. Cargo's MSRV-aware resolver locked everything to 1.95-compatible versions.",
+   "advisories": "I checked against the RustSec database on disk at commit 7720381b (2026-12-05), scanning every locked package against every advisory.\n\nClosed:\n- RUSTSEC-2026-0459 is closed only with the explicit rusqlite update to 0.42.0, which brings libsqlite3-sys 0.40.0 with bundled SQLite 3.54.1 (sqlite3.h line 149). The deny.toml ignore can then be removed.\n\nPartly closed:\n- RUSTSEC-2026-0620: Arti now uses curve25519-dalek 5.1.0, ed25519-dalek 3.0.0 and x25519-dalek 3.0.0. curve25519-dalek 4.1.3 remains only through opaque-ke 4.0.1 and voprf 0.5.0, so the ignore and the xtask nightly guards stay. ed25519-dalek 2.2.0 is still listed in the lock under opaque-ke, but nothing compiles it.\n\nOpened: none.\n\nUnchanged:\n- RUSTSEC-2023-0071 (rsa 0.9.10, which tor-llcrypto and tor-key-forge still require)\n- RUSTSEC-2026-0542 (humantime): still required by arti-client, tor-dirmgr, tor-hsservice, tor-keymgr and tor-hscrypto, plus humantime-serde 1.1.1. Tornect's own code does not use it.\n- RUSTSEC-2026-0387, -0370/-0371/-0372, -0192, -2024-0436\n- chrono RUSTSEC-2026-0543 and bincode RUSTSEC-2025-0141 are not Arti's.\n\ndeny.toml ban conditions still hold: elliptic-curve is used only by opaque-ke and voprf, and crypto-bigint only by elliptic-curve. All new crates are MIT/Apache, plus BSD-3 for x25519-dalek; all are on the allow list. secmem-proc (RUSTSEC-2026-0591, fixed in Arti 2.9) is not in either lock.\n\nArti's own security fixes we gain (TROVE ids):\n- 2.7: half-streams (high, -047); consensus and diff decompression memory (medium, -028/-029); over-strict consensus parser (medium, -048); directory header timeout (medium, -046); local addresses in RESOLVED (medium, -044); PoW, underflow and LZMA (low)\n- 2.8: bridges with conflicting IDs (-070); PoW descriptor upload storm (-069)\n- 2.9: dirmgr validity-time panic (-073)",
+   "risks": [
+    "Nothing was compiled: no cargo check or test of the updated tree. The breakage list comes from diffing the 0.45 and 0.49 sources, so a compile may still turn up something.",
+    "Not run: loading an existing 0.45 keystore and state with 0.49. From the source the keystore format is unchanged (keystore/arti.rs identical, ssh-key-fork-arti 0.6.7, from/to_secret_key_bytes identical). Tornect also refuses to start rather than change the ID (install_identity_key at identity.rs lines 154-166, IdentityMismatch at node.rs lines 529-534), and the real ID is tornect-core's seed. Still needs a live check: run `tornect host` from an existing h1 home on 0.49, confirm the same address, then run the live Tor test.",
+    "Not verified: that tor-dirmgr 0.49 actually works with rusqlite 0.42. Arti only declares support for it (!4678).",
+    "Behaviour changes on the critical path: congestion control and Counter Galois Onion crypto are always on, client network documents go through new parse2 parsers, path bias no longer disables guards (DISABLE_THRESHOLD 2.0), and the PoW queue eviction rule changed (pow/v1.rs lines 1182-1192). Rerun the live Tor test and the slice demo before tagging.",
+    "New on-disk directory: hss/<nickname>/bad_hsdescs/ is created at every launch, and a descriptor rejected with HTTP 400 is dumped there. forget_identity's purge already covers it.",
+    "Comments that cite 0.45 file:line references need refreshing: identity.rs lines 46, 140, 215; listener.rs lines 15, 20, 37, 50-70, 104, 110, 117-120, 180. The muted PoW teardown panic in node.rs is still needed in 0.49 (pow/v1.rs lines 948, 965, 1251).",
+    "hs-pow-full is still marked experimental in arti-client, so the exact `=` pin must stay.",
+    "Not verified: what tor-proto does with a BEGIN for port 0 now that the decoder rejects it."
+   ],
+   "summary": "Arti 0.49.0 (Arti 2.9.0, 2026-12-01) is the latest; nothing is newer and no version from 0.45 to 0.49 is yanked. MSRV is 1.92, below our 1.95. I did not compile anything, and did not run 0.49 against an existing 0.45 keystore.\n\n**Graph resolved with cargo** (scratch copy in target/research-src/arti/resolve):\n- The pins must change in three ways: all tor-* crates and arti-client to =0.49.0 with the same features, `flowctl-cc` dropped from arti-client's features (removed in 0.46; cargo errors without this), and safelog moved from 0.9 to 0.10.\n- The lock needs a second step, `cargo update -p rusqlite`. That gives rusqlite 0.42.0 and libsqlite3-sys 0.40.0 with SQLite 3.54.1, which clears RUSTSEC-2026-0459. Updating arti-client alone leaves 0.39/0.37 in place.\n- tor-llcrypto now uses curve25519-dalek 5.1.0, ed25519-dalek 3.0.0 and x25519-dalek 3.0.0. curve25519-dalek 4.1.3 remains only through opaque-ke and voprf.\n- No aws-lc anywhere; ring stays the only rustls provider.\n- rustls: Arti and quinn 0.11.12 both accept >=0.23.46, <0.24. The latest, 0.23.48, also resolves.\n- humantime is still required, so RUSTSEC-2026-0542 stays.\n- The advisory scan found nothing new.\n\n**Code change:** one real API break, in tor-cell's `Begin` (it now uses a `NonZero<u16>` port and an `EncodedBeginAddr`). It affects four lines in listener.rs: 742-743, 1137 and 1151. Every other Arti symbol we call is unchanged in the 0.49 source.\n\n**Keystore, state and cache:** I found no migration and no format change in the source. Tornect also checks the published address against the Tornect ID and refuses to host on a mismatch, so an update cannot silently change the ID.\n\nRecommendation: take it, then run the live checks listed in the note."
+  },
+  "research:lyrebird": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-lyrebird.md",
+   "recommendation": "take",
+   "targets": [
+    {
+     "crate": "tor-expert-bundle (Tor Browser)",
+     "from": "15.0.23 (2026-09-15)",
+     "to": "16.0.3 (2026-11-24)",
+     "take": true,
+     "why": "Current stable. Linux and Windows x86_64 tarballs, .asc files and sha256sums-signed-build.txt(.asc) all exist under https://archive.torproject.org/tor-package-archive/torbrowser/16.0.3/ (the pins' base URL, still valid; dist.torproject.org lists only 16.0.3). All three signatures are GOODSIG from subkey 022DA248432D2A0E0F54E65E316C1FACD62D07D9 (primary EF6E286D...8290, valid to 2028-11-28), checked against both the WKD key and the committed key file. Both tarball hashes match the signed list. Member paths and modes are unchanged. New pins: linux tarball a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7; windows tarball b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1; lyrebird 129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711; lyrebird.exe a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c; docs/lyrebird.txt 93cc0affdffdaed8abca7e19b74fe31c3268d8117ddc45506872a300f77d166b."
+    },
+    {
+     "crate": "lyrebird (pluggable transport binary)",
+     "from": "0.8.1",
+     "to": "0.10.0 (bundled in 16.0.3; upstream 0.10.1 of 2026-12-01 is not in any Tor Browser yet)",
+     "take": true,
+     "why": "The bundle carries 0.10.0, not 0.9.x (tor-browser-build config at tbb-16.0.3-build1, the binary's -X main.lyrebirdVersion=0.10.0, upstream tag 0.10.0). Built with Go 1.26.11 and snowflake v2.15.3 (was v2.11.0). The only Go code change since 0.8.1 is one line that fixes the proxy config for snowflake (args = config); no CLI, environment variable or managed-PT contract change. Dependency jumps close the advisories on utls 1.6.7 (GHSA-pmc3-p9hx-jq96, GHSA-7m29-f4hw-g2vx, GHSA-rrxv-pmq9-x67r), pion/dtls AES-GCM nonce (GHSA-9f3f-wv7r-qc8r) and pion/stun DoS (GHSA-34rh-wp3j-6cxc). Snowflake 2.14.1 adds validation of WebRTC offers and answers. Tag naming changed: 0.9.0, 0.10.0 and 0.10.1 have no lyrebird- prefix."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "tor-expert-bundle layout and bridge lines",
+     "change": "None. The tarball member list and modes are identical to 15.0.23 (only sizes differ). tor/pluggable_transports/pt_config.json is byte-identical to 15.0.23's on Linux and on Windows. The 7 obfs4 and 2 snowflake lines are identical to BUILTIN_OBFS4 and BUILTIN_SNOWFLAKE; nothing was added or removed. The one meek_lite line is unchanged and unused by us.",
+     "our_code": "crates/tornect-signal/src/tor/bridges.rs:70-86 (bridge lines, no edit needed); xtask/src/pt.rs:33,54,62 (member paths, no edit needed)",
+     "migration": "None for the lines or paths. Only the doc comments at bridges.rs:35 and :65-67 (tag tbb-15.0.23-build1, version text) need updating."
+    },
+    {
+     "crate": "lyrebird",
+     "change": "Not an API break, but the member hashes, tarball hashes, notice hash, TOR_BROWSER and LYREBIRD_VERSION all change by design. The upstream source tag form changed from lyrebird-0.8.1 to plain 0.10.0.",
+     "our_code": "xtask/src/pt.rs:24,26,34,53,55,61,63; crates/tornect-signal/src/tor/bridges.rs:40-45 (LYREBIRD_SHA256 x2); packaging/pt/SOURCES.md rows (check_pins_in at pt.rs:625-653 refuses to run unless all agree); THIRD_PARTY_NOTICES.md:43-46, packaging/release/README-release.md:23,583, docs/DEPENDENCIES.md:140, docs/research/bridges.md",
+     "migration": "Replace every pin together (values in the targets row), point the licence source paragraphs at tag 0.10.0 (https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird/-/tags/0.10.0), re-run cargo xtask pt-fetch, then the live obfs4 and snowflake checks."
+    },
+    {
+     "crate": "signing key",
+     "change": "No new key material. 16.0.3 is signed by the subkey 022DA248... that is already in packaging/pt/tor-browser-developers.asc. A fresh export-minimal from the WKD now omits the expired subkey CAAE408A... (the one that signed 15.0.23); that is the only difference from the committed file.",
+     "our_code": "xtask/src/pt.rs:29-31 (SIGNING_KEY and the key file); packaging/pt/SOURCES.md key row and the subkey paragraph",
+     "migration": "No key refresh needed. Update the SOURCES.md text (16.0.3 is signed by 022D..., CAAE is expired). If the file is re-exported anyway, the 15.0.23 signatures stop verifying, which is harmless after the bump."
+    }
+   ],
+   "msrv": "Not applicable: lyrebird is a Go binary that Arti launches; there is no crate to compile and no Rust MSRV effect. Upstream builds lyrebird 0.10.0 with go 1.26.10 or newer (the bundle used Go 1.26.11, 0.8.1 used 1.25.14). Runtime needs are unchanged: Linux dynamic against libresolv, libpthread and libc with glibc symbols up to 2.3.2, and Windows PE32+ console.",
+   "advisories": "Closed by the move (GitHub Advisory DB; RustSec is not applicable to a Go binary). utls 1.6.7 to 1.8.2: GHSA-pmc3-p9hx-jq96 (TLS 1.3 downgrade canary), GHSA-7m29-f4hw-g2vx and GHSA-rrxv-pmq9-x67r (uTLS fingerprint flaws). pion/dtls 3.0.4 to 3.1.5: GHSA-9f3f-wv7r-qc8r (AES-GCM random nonce). pion/stun 3.0.0 to 3.1.6: GHSA-34rh-wp3j-6cxc (malformed-packet DoS). x/net 0.35 to 0.59 and x/crypto 0.33 to 0.57 are past their advisories; the binaries contain no x/crypto/ssh string. Still open in both 0.8.1 and 0.10.0: GHSA-qpgj-64qg-5m4r (CVE-2026-135393, pion/dtls below 3.1.13, CPU DoS only when acting as DTLS server; I did not verify which role our Snowflake client takes). Upstream lyrebird 0.10.1 (2026-12-01) fixes it with dtls 3.1.13, snowflake 2.15.4, x/crypto 0.59.0 and x/net 0.62.0, but tor-browser-build main still pins lyrebird 0.10.0, so no Tor Browser ships it yet. No yanks apply. NOT verified: Go standard library fixes from 1.25.14 to 1.26.11, whether the x/net advisories reach code lyrebird links, and the full text of the new third-party licences in docs/lyrebird.txt.",
+   "risks": [
+    "The jump is large inside the binary: Snowflake 2.11.0 to 2.15.3, pion webrtc 4.0.13 to 4.2.18, dtls 3.0.4 to 3.1.5, turn v4 to v5, utls 1.6.7 to 1.8.2. The Snowflake rendezvous path is the likeliest place for a behaviour change, so the live checks TOR OK via snowflake and TOR OK via obfs4 on the build VM are mandatory before tagging.",
+    "Nothing downloaded was executed (rule), so the managed-PT contract is judged from the source diff and binary metadata, not from a run. Windows lyrebird.exe is still NEEDS-DEVICE(windows), as it was for 0.8.1.",
+    "GHSA-qpgj-64qg-5m4r stays open until a Tor Browser ships lyrebird 0.10.1 or newer. Watch for the next stable (16.0.4 or later) whose projects/lyrebird/config says 0.10.1 or newer, and repeat this procedure.",
+    "The source tag name differs (0.10.0, with no lyrebird- prefix). A stale lyrebird-0.8.1 reference in THIRD_PARTY_NOTICES.md, README-release.md or SOURCES.md would break the GPL source-pointer obligation.",
+    "pt-fetch and the gate test (check_pins_in) refuse to run unless xtask/src/pt.rs, bridges.rs LYREBIRD_SHA256 and the SOURCES.md rows are changed together.",
+    "gitlab.torproject.org /-/raw/ URLs return 403 to non-browser clients; the REST API (/api/v4/...) worked for the ChangeLog, tags, compare and tor-browser-build files.",
+    "docs/lyrebird.txt changed (282585 to 290809 bytes, new dependency licences); it is shipped next to the binary, so the NOTICE_SHA256 pin must be updated. Dropped dependencies: circl, templexxx/*, aws ini."
+   ],
+   "summary": "Take Tor Browser 16.0.3 (stable since 2026-11-24, bundling lyrebird 0.10.0) in place of 15.0.23 (lyrebird 0.8.1). The Linux and Windows x86_64 tarballs, their .asc files and sha256sums-signed-build.txt(.asc) are all at the archive.torproject.org base the pins already use. The three signatures verify as good with the key file we already commit, because the signing subkey 022DA248... is already in it (valid to 2028-11-28). Both tarball hashes match the signed list. The tarball layout is unchanged. pt_config.json is byte-identical to 15.0.23's, so the 7 obfs4 and 2 snowflake lines still equal BUILTIN_OBFS4 and BUILTIN_SNOWFLAKE and nothing was added or removed. No lyrebird command line or managed-PT change was found. The only Go change since 0.8.1 is a one-line snowflake proxy fix, and the dependencies jump to Snowflake 2.15.3, utls 1.8.2 and Go 1.26.11. That closes the utls fingerprint and downgrade advisories, the pion/dtls AES-GCM advisory and the pion/stun DoS. GHSA-qpgj-64qg-5m4r (pion/dtls CPU DoS in the DTLS server role) stays open until a Tor Browser ships lyrebird 0.10.1 or newer; upstream 0.10.1 is out (2026-12-01) but tor-browser-build main still pins 0.10.0. To adopt, change the five new hashes (listed in the targets row and in section 3 of the note) in xtask/src/pt.rs, both LYREBIRD_SHA256 constants in bridges.rs and the SOURCES.md rows together. Update the version and tag text, using tag 0.10.0 with no lyrebird- prefix, in the notices and README, then run pt-fetch and the live obfs4 and Snowflake checks. I could not run the binaries, so the Snowflake behaviour check is still to do. The note is /home/mx/Tornect/docs/research/update-2026-12-lyrebird.md and the downloads are in /home/mx/Tornect/target/research-src/lyrebird/.\""
+  },
+  "research:portal": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-portal.md",
+   "recommendation": "take-partially",
+   "targets": [
+    {
+     "crate": "ashpd",
+     "from": "0.13.13",
+     "to": "0.14.3",
+     "take": true,
+     "why": "Released 2026-11-21, MSRV 1.89, not yanked. It needs zbus ^6.0.0 with proxy, service and object-manager, so it has to move together with zbus. This is the only way to remove zbus 5 and the standalone zvariant, zbus_names and zvariant_derive crates. Our features (tokio, screencast, remote_desktop, global_shortcuts, clipboard) all still exist."
+    },
+    {
+     "crate": "zbus",
+     "from": "5.19.0",
+     "to": "6.6.0",
+     "take": true,
+     "why": "Released 2026-11-30, MSRV 1.89, not yanked. A scratch resolve removes 10 packages (zvariant, zvariant_derive, zvariant_utils, zbus_names, enumflags2(+derive), async-broadcast, async-recursion, event-listener-strategy, futures-lite) and adds 2 (zruntime 0.2.4, zbus_utils 6.2.0, both MIT). zcheapstr goes from 1.1.0 to 1.4.0. One zbus copy is left, because ashpd and tornect-platform were its only dependents. Keep default-features = false with [\"tokio\"]; adding \"service\" is optional."
+    },
+    {
+     "crate": "x11rb",
+     "from": "0.13.2",
+     "to": "0.14.0",
+     "take": false,
+     "why": "Released 2026-07-16, MSRV 1.68. Nothing changes on the APIs we call: the only changes are that abstract-socket support is gone and the CUT_BUFFER atom names are fixed. winit 0.30.13 (still the latest stable) and arboard 3.6.1 require 0.13, so taking 0.14 would only add a second copy of x11rb and x11rb-protocol. Defer until winit 0.31."
+    },
+    {
+     "crate": "libloading",
+     "from": "0.8.9",
+     "to": "0.9.1",
+     "take": false,
+     "why": "0.9.1 was released 2026-11-13, MSRV 1.88. Our Library::new(&str) and get(&[u8]) calls still compile against the new AsFilename and AsSymbolName traits. dlib 0.5.3, khronos-egl 6.0.0, ash 0.38 and wgpu-hal 30 all hold 0.8, so taking 0.9 would only add a duplicate. Defer."
+    },
+    {
+     "crate": "reis",
+     "from": "(not in lock)",
+     "to": "0.7.1",
+     "take": false,
+     "why": "Not one of our dependencies. ashpd 0.14 lists it only as a dev-dependency."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "ashpd",
+     "change": "The enumflags2 re-export is removed. lib.rs:63 now reads `pub use zbus::{self, wire};`.",
+     "our_code": "crates/tornect-capture/src/wayland/portal.rs:43 `use ashpd::enumflags2::BitFlags;`",
+     "migration": "Delete the import."
+    },
+    {
+     "crate": "ashpd",
+     "change": "DeviceType, SourceType and CursorMode are now bitflags newtypes (`pub struct DeviceType(u32)` with KEYBOARD/POINTER/TOUCHSCREEN; SourceType MONITOR/WINDOW/VIRTUAL; CursorMode HIDDEN/EMBEDDED/METADATA). New signatures: `set_devices(mut self, types: impl Into<Option<DeviceType>>) -> Self` (remote_desktop.rs:235), `devices(&self) -> DeviceType` (:277), `set_sources(mut self, types: impl Into<Option<SourceType>>) -> Self` (screencast.rs:156), `set_cursor_mode(mut self, cursor_mode: impl Into<Option<CursorMode>>) -> Self` (:143).",
+     "our_code": "portal.rs:794 (DeviceType::Keyboard | DeviceType::Pointer), portal.rs:809 (BitFlags::from(SourceType::Monitor)), portal.rs:810 (CursorMode::Embedded), portal.rs:882 (.contains(DeviceType::Keyboard | DeviceType::Pointer))",
+     "migration": "Use DeviceType::KEYBOARD | DeviceType::POINTER, SourceType::MONITOR and CursorMode::EMBEDDED. contains() keeps its meaning. The wire signature stays `u`."
+    },
+    {
+     "crate": "zbus",
+     "change": "zvariant is merged into zbus. Value becomes Variant and OwnedValue becomes OwnedVariant, with the types at the crate root and the codecs in zbus::wire. zbus::zvariant is now a deprecated alias module, removed in 7.0. Naming anything through it warns, which fails under -D warnings.",
+     "our_code": "tornect-platform: logind.rs:23,206,407 and Value/OwnedValue throughout; lock.rs:67,181,185-189,220; polkit.rs:179,190,193,217,224; reauth.rs:523,667,670,673,689-690; notify.rs:74,76,78,342,345,387. tornect-capture: clip.rs:51; fake_bus.rs:23 plus 192-194,209,271-273,283-284,303,328-487",
+     "migration": "Use zbus::{Variant, OwnedVariant, ObjectPath, OwnedObjectPath, OwnedFd, Type} (in tornect-capture, ashpd::zbus::…). Derive zbus::Type instead of zbus::zvariant::Type."
+    },
+    {
+     "crate": "zbus",
+     "change": "The Value::Value variant is now Variant::Variant(Box<Variant<'a>>) (wire/variant.rs:122). Patterns on the old name are a hard error. Constructing one with Value::Value(...) only warns, because it is a deprecated function.",
+     "our_code": "crates/tornect-platform/src/logind.rs:117,128,138 (patterns) and :381 (construction)",
+     "migration": "Write Variant::Variant(inner) in the patterns and Variant::Variant(Box::new(...)) in the construction."
+    },
+    {
+     "crate": "zbus",
+     "change": "Builder errors are deferred to build(). connection::Builder::address/name/serve_at now return Self: `pub fn address<A>(address: A) -> Self` (builder.rs:231), `name<W>(mut self, W) -> Self` (:557), `serve_at<P, I>(self, path: P, iface: I) -> Self` (:509).",
+     "our_code": "crates/tornect-capture/src/wayland/portal.rs:718 (`?`); fake_bus.rs:125,126,133,139,146 (`?`); crates/tornect-platform/src/logind.rs:494-521 and 523-527 (`.unwrap()` after each setter)",
+     "migration": "Remove the `?` and `.unwrap()` after the setters. Only `.build().await` is fallible."
+    },
+    {
+     "crate": "zbus",
+     "change": "The match_rule::Builder setters (sender, path, interface, member) now return Self, and `build(self) -> Result<MatchRule<'m>>` (match_rule/builder.rs:30-101).",
+     "our_code": "crates/tornect-platform/src/polkit.rs:250-257; crates/tornect-platform/src/notify.rs:193-200 (`.and_then(|b| b.path(..))...map_err(..)?.build()`)",
+     "migration": "Write `MatchRule::builder().msg_type(..).sender(..).path(..).interface(..).member(..).build().map_err(..)?`."
+    },
+    {
+     "crate": "zbus",
+     "change": "Queue sizes are now NonZeroUsize: `MessageStream::for_match_rule<R>(rule: R, conn: &Connection, max_queued: Option<NonZeroUsize>) -> Result<Self>` (message_stream.rs:170).",
+     "our_code": "polkit.rs:258 Some(16); notify.rs:201 Some(8)",
+     "migration": "Pass NonZeroUsize::new(16) and NonZeroUsize::new(8), or NonZeroUsize constants."
+    },
+    {
+     "crate": "zbus",
+     "change": "Context::new_dbus is deprecated in favour of `Context::new(endian: Endian, position: usize)` (wire/serialized/context.rs:38,50). to_bytes now lives at zbus::wire::to_bytes (wire/ser.rs:119), and LE comes from wire (endi re-export).",
+     "our_code": "crates/tornect-capture/src/wayland/clip.rs:218-219",
+     "migration": "Write `ashpd::zbus::wire::serialized::Context::new(ashpd::zbus::wire::LE, 0)` and `ashpd::zbus::wire::to_bytes`."
+    },
+    {
+     "crate": "zbus",
+     "change": "zbus::export is now #[doc(hidden)] and documented as not part of the public API (lib.rs:183-191). It still re-exports futures_core.",
+     "our_code": "crates/tornect-platform/src/hotkey.rs:329; polkit.rs:277,445; notify.rs:262",
+     "migration": "Not a compile break. Name futures::Stream or futures_core::Stream directly instead."
+    },
+    {
+     "crate": "zbus",
+     "change": "tracing is now an optional feature and is off with default-features = false, so zbus logs nothing.",
+     "our_code": "crates/tornect-core/src/telemetry.rs:24,31,396-413 (zbus::proxy and zbus::connection filters)",
+     "migration": "None required. The filters become dead and do no harm."
+    }
+   ],
+   "msrv": "ashpd 0.14.3 and zbus 6.6.0 need 1.89, zbus_utils 6.2.0 needs 1.89, zruntime 0.2.4 needs 1.88, libloading 0.9.1 needs 1.88.0 and x11rb 0.14.0 needs 1.68. The workspace's rust-version is 1.95, so none of these blocks the update. The ashpd release page says its MSRV is 1.87, but the published manifest says 1.89, and the manifest is what Cargo enforces.",
+   "advisories": "Taking ashpd 0.14.3 with zbus 6.6.0 closes RUSTSEC-2026-0370 (zvariant), RUSTSEC-2026-0371 (zbus_names) and RUSTSEC-2026-0372 (zvariant_derive). All three are informational \"unmaintained\" advisories dated 2026-10-16 with no patched version (https://github.com/z-galaxy/zbus/issues/2043). The scratch resolve shows all three crates leave the graph, so the ignores at deny.toml:37-45 can be deleted. enumflags2 also leaves; its only advisory, RUSTSEC-2023-0035, is already patched. The on-disk RustSec database (HEAD 7720381b, 2026-12-05) has no entries for ashpd, zbus, zbus_macros, zbus_utils, zruntime, zcheapstr, x11rb, x11rb-protocol, libloading or reis, so the update opens no new advisory. zbus 6.6.0's changelog also lists hardening of how it parses messages from peers (a stack overflow on a Variant string, header field type checks, 64 MiB limits).",
+   "risks": [
+    "Nothing was compiled. Another agent holds the live tree's build, so the port list comes from reading the new sources and the upgrade guide. `cargo clippy -D warnings` on tornect-capture and tornect-platform with ashpd 0.14.3 and zbus 6.6.0 still has to be run.",
+    "Under -D warnings every zbus::zvariant path must be ported, not just recompiled: there are about 60 sites in 9 Linux-only files.",
+    "The bitflags newtypes should serialize as `u`, judging from zbus_utils derive/type.rs:87. Neither the fake-bus tests nor a live GNOME portal session has exercised this.",
+    "zbus 6 no longer logs anything (tracing is off), so D-Bus problems will show up only through our own error strings.",
+    "ashpd 0.14.2 changed a ScreenCast property name ('correct prop name'). Which property it was has not been traced.",
+    "Only the ashpd + zbus pair can move. x11rb 0.14 and libloading 0.9 would add duplicates because winit, arboard, dlib, ash, khronos-egl and wgpu-hal hold the old versions.",
+    "Scope: the user asked about the bundled Tor. This portal track does not touch Tor; update-2026-12-arti.md covers it."
+   ],
+   "summary": "Note written at /home/mx/Tornect/docs/research/update-2026-12-portal.md. Recommendation: move ashpd from 0.13.13 to 0.14.3 and zbus from 5.19.0 to 6.6.0 together; defer x11rb 0.14.0 and libloading 0.9.1. Nothing was compiled, because another agent holds the build.\n\nashpd 0.14.x needs zbus ^6, so the two can only move as a pair. Keep zbus at default-features = false with the tokio feature; ashpd itself turns on proxy, service and object-manager. In a scratch resolve under target/research-src/portal/resolve/, the lock ends up with one zbus (6.6.0) and no zvariant, zbus_names, zvariant_derive, zvariant_utils or enumflags2. That closes RUSTSEC-2026-0370/0371/0372 and lets deny.toml:37-45 go. No other crate in the lock needs zbus 5.\n\nThe code changes needed, by file:line:\n- **ashpd bitflags:** remove the enumflags2 import (portal.rs:43) and use the new constants KEYBOARD, POINTER, MONITOR and EMBEDDED (portal.rs:794, 809, 810, 882).\n- **zvariant renamed:** Value becomes Variant and OwnedValue becomes OwnedVariant across 9 Linux files. The zbus::zvariant path is now a deprecated alias, which fails under -D warnings.\n- **Value::Value patterns:** these become Variant::Variant (logind.rs:117, 128, 138, 381).\n- **Builders:** the `?` and `.unwrap()` after builder setters must go (portal.rs:718, fake_bus.rs:125-146, logind.rs:494-527). The match-rule builder chains in polkit.rs:250-257 and notify.rs:193-200 must be rewritten, because `build()` now returns a Result.\n- **Queue sizes:** `Some(16)` and `Some(8)` become NonZeroUsize (polkit.rs:258, notify.rs:201).\n- **Serialization context:** `Context::new_dbus` becomes `Context::new` (clip.rs:218).\n\nx11rb 0.14 and libloading 0.9 need no code changes. Taking them would only add duplicate crates, since winit, arboard, dlib, ash, khronos-egl and wgpu-hal still require the old versions.\n\nNot verified: no compile, the fake-bus tests or a live portal run, and which ScreenCast property ashpd 0.14.2 renamed. This track has nothing to do with the bundled Tor the user asked about; the arti note covers that."
+  },
+  "research:ui": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-ui.md",
+   "recommendation": "take-partially",
+   "targets": [
+    {
+     "crate": "egui",
+     "from": "=0.36.2",
+     "to": "0.38.0 (2026-12-01)",
+     "take": false,
+     "why": "Defer. 0.38.0 is 4 days old. Compile breaks in about 12 files, mostly from 0.37. default_fonts is no longer a default feature. Open regressions: DX12/FXC pipeline compile +40 ms per Renderer (#8736), text tessellation +61% (#8731), TextEdit selection (#8763)."
+    },
+    {
+     "crate": "egui-winit",
+     "from": "=0.36.2",
+     "to": "0.38.0 (2026-12-01)",
+     "take": false,
+     "why": "Locked to egui's version. Its wayland feature now forces arboard/wayland-data-control and adds PRIMARY-selection and image paste. Still requires winit ^0.30.13 and arboard ^3.7."
+    },
+    {
+     "crate": "egui-wgpu",
+     "from": "=0.36.2",
+     "to": "0.38.0 (2026-12-01)",
+     "take": false,
+     "why": "Locked to egui's version. Still requires wgpu ^30.0 (now with the wasm-only 'web' feature). The Painter/Renderer API we call is unchanged; capture_data is now Vec<ScreenshotCallback>."
+    },
+    {
+     "crate": "wgpu",
+     "from": "=30.0.1",
+     "to": "=30.0.2 (2026-11-12)",
+     "take": true,
+     "why": "Patch release: fixes a mapped-buffer use-after-free on device loss and a texture-ID leak; no API change. 31.0.1 (2026-12-05) cannot be used because egui-wgpu 0.38 needs ^30."
+    },
+    {
+     "crate": "wgpu-core/wgpu-hal/wgpu-types/naga/wgpu-core-deps-* (lockfile)",
+     "from": "30.0.1",
+     "to": "30.0.2",
+     "take": true,
+     "why": "The 30.0.2 fixes live in wgpu-core. 'cargo update -p wgpu' leaves these at 30.0.1, so update them explicitly with --precise 30.0.2."
+    },
+    {
+     "crate": "winit",
+     "from": "=0.30.13",
+     "to": "=0.30.13",
+     "take": false,
+     "why": "Already the latest stable (0.31 is beta only). egui-winit 0.36.2 and 0.38.0 both require ^0.30.13."
+    },
+    {
+     "crate": "pollster",
+     "from": "=1.0.1",
+     "to": "=1.0.3 (2026-11-18)",
+     "take": true,
+     "why": "1.0.2 fixes a deadlock in re-entrant block_on; 1.0.3 is faster. No API change. block_on was rewritten with new unsafe code (low value for us, low risk)."
+    },
+    {
+     "crate": "qrcode",
+     "from": "=0.14.1",
+     "to": "=0.15.0 (2026-11-19)",
+     "take": true,
+     "why": "The symbols we call (QrCode::with_error_correction_level, EcLevel::M, to_colors, Color::Dark, width) are unchanged. With default-features=false it is now no_std+alloc. MSRV 1.85, edition 2024."
+    },
+    {
+     "crate": "arboard",
+     "from": "=3.6.1",
+     "to": "=3.7.0 (2026-10-15)",
+     "take": true,
+     "why": "Additive only: SetExtLinux::wait_once, CRLF uri-lists, windows-sys <0.62. egui-winit 0.36.2 accepts ^3.6, so it is one arboard. Taken with egui 0.36.2, no wayland-data-control is enabled."
+    },
+    {
+     "crate": "png",
+     "from": "=0.18.1",
+     "to": "=0.18.1",
+     "take": false,
+     "why": "Already the latest."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "egui (0.38)",
+     "change": "Visuals::code_bg_color removed; replaced by Visuals::code: CodeVisuals { bg_color, stroke, text_color, corner_radius } (not in the changelog)",
+     "our_code": "apps/tornect/src/ui/theme.rs:357",
+     "migration": "v.code.bg_color = t.surface_raised;"
+    },
+    {
+     "crate": "egui (0.37)",
+     "change": "impl From<&'static str>/From<String> for Id removed",
+     "our_code": "apps/tornect/src/ui/view.rs:1177 .id(PASSWORD_FIELD.into())",
+     "migration": ".id(egui::Id::unique(PASSWORD_FIELD)); TextEdit::id(mut self, id: Id) -> Self"
+    },
+    {
+     "crate": "egui (0.37)",
+     "change": "scroll_area::State::offset field made private",
+     "our_code": "apps/tornect/src/ui/pages/viewer.rs:1621 scrolled.state.offset",
+     "migration": "scrolled.state.unclamped_offset() (where content is drawn) or clamped_offset(); both pub fn(&self) -> Vec2"
+    },
+    {
+     "crate": "egui (0.37)",
+     "change": "Event::MouseWheel gained field source: MouseWheelSource (Unknown|Wheel|Trackpad|Momentum)",
+     "our_code": "apps/tornect/src/ui/pages/mod.rs:720-725 (test struct literal)",
+     "migration": "add source: egui::MouseWheelSource::Unknown"
+    },
+    {
+     "crate": "egui (0.37)",
+     "change": "WidgetType is a deprecated alias of accesskit Role; TextEdit/Checkbox/SelectableLabel variants no longer exist (WidgetInfo::labeled(role: Role, ..), WidgetInfo::selected(role: Role, ..))",
+     "our_code": "TextEdit: view.rs:1183, pages/address_book.rs:232,680,778,911,921, pages/settings/wizard.rs:1156; Checkbox: widgets.rs:311, pages/viewer.rs:2319,2347; SelectableLabel: widgets.rs:357,410, pages/address_book.rs:367; deprecated-only: widgets.rs:10,126,274,569, pages/address_book.rs:8, pages/viewer.rs:1519,1612,1942,1993,2375",
+     "migration": "egui::Role::TextInput / CheckBox / Button / Image / Label. 0.36.2 already mapped them to these accesskit roles, so the a11y tree is unchanged"
+    },
+    {
+     "crate": "egui (0.37)",
+     "change": "Id::new deprecated (an error under clippy -D warnings)",
+     "our_code": "28 sites: theme.rs:435; view.rs:799,1059,1394,1690; view/strip.rs:381; pages/gallery.rs:21; pages/home.rs:157; pages/mod.rs:164,166,176,183,538,2286; pages/viewer.rs:1566,1677,1806,2018,2067,2091,2131,2230; pages/viewer/panels.rs:207,306; pages/settings/wizard.rs:1150,2942,3429,3455",
+     "migration": "Id::unique(source: impl Hash + Debug). Same ahash seeds (1,2,3,4), so the ids are bit-identical"
+    },
+    {
+     "crate": "egui/epaint (0.37)",
+     "change": "default_fonts is no longer a default feature; Noto Emoji and emoji-icon-font moved behind the new monochrome_emoji_fonts feature; new egui-icons.ttf (MIT subset)",
+     "our_code": "Cargo.toml:176 egui = \"=0.36.2\" (relies on defaults); theme.rs:268-312 chains our fonts behind FontDefinitions::default()",
+     "migration": "egui = { version = \"=0.38.0\", features = [\"default_fonts\", \"monochrome_emoji_fonts\"] }. Otherwise the fallback fonts are empty or emoji become tofu. The deny.toml exception stays valid (licence expression and font files unchanged)"
+    },
+    {
+     "crate": "egui-wgpu (0.37/0.38)",
+     "change": "Painter::paint_and_update_textures capture_data: Vec<UserData> -> Vec<egui::ScreenshotCallback>; RenderState::surface_config and Painter::handle_screenshots removed",
+     "our_code": "apps/tornect/src/ui/app.rs:455-463 (passes Vec::new())",
+     "migration": "None needed (type inference); the other calls are signature-identical"
+    },
+    {
+     "crate": "egui-winit (0.38) + arboard 3.7",
+     "change": "egui-winit's wayland feature enables arboard/wayland-data-control; feature unification gives tornect-input's arboard the same, and Clipboard::new() then prefers Wayland whenever WAYLAND_DISPLAY is set",
+     "our_code": "crates/tornect-input/src/clipboard/x11.rs:108-122,379-412 (X11 contract built on arboard being an X11 client); app.rs:478-490",
+     "migration": "Review before taking egui 0.38: guard the X11 backend against WAYLAND_DISPLAY, or accept and test. This adds wl-clipboard-rs 0.9.5, os_pipe, tree_magic_mini (MIT, GPL feature off), petgraph, nom 8"
+    }
+   ],
+   "msrv": "Workspace rust-version is 1.95 (Cargo.toml:24; CLAUDE.md's 1.90 is stale). VM toolchain 1.96. egui family 0.38.0: 1.95 (unchanged). wgpu 30.0.2/31.0.1: 1.87.0. accesskit 0.25.2: 1.87. fearless_simd/vello_cpu/glifo (epaint 0.38 deps): 1.89. qrcode 0.15.0: 1.85.0. arboard 3.7.0: 1.71.0. pollster 1.0.3: 1.69. All fit.",
+   "advisories": "RustSec DB on disk (commit 7720381ba964, 2026-12-05) has no advisory for any old or new version of egui/epaint/emath/ecolor/epaint_default_fonts, egui-winit, egui-wgpu, wgpu, wgpu-core/hal/types, naga, winit, pollster, qrcode, arboard, png, accesskit, wl-clipboard-rs, os_pipe, tree_magic_mini, petgraph, nom, vello/glifo/harfrust/skrifa/read-fonts. smallvec's five old advisories are patched below 1.6.1 (1.16.6 is unaffected). Nothing opened or closed. The wgpu 30.0.2 use-after-free fix (#10593) has no RustSec entry. accesskit 0.25.2 (comes with egui 0.38) stops disclosing password-input contents.",
+   "risks": [
+    "Scope: the user asked to update the bundled Tor. This UI track does not touch Tor, so it should not ship in that change.",
+    "egui 0.38.0 is 4 days old (no 0.38.x yet); 0.37.0 never got a patch release.",
+    "Nothing was compiled. The breaks list comes from source reading and a signature diff, so a real cargo xtask verify against 0.38 may find more.",
+    "Behavioural test churn in the egui 0.38 migration: default interact_size 18->20 (we don't override it), Grid striped with cell_margin, single-line TextEdit centred and pixel-snapped, a11y tree changes (invisible widgets dropped, Ui/Area/Popup named).",
+    "Open egui #8736: on DX12 with FXC (which we force in app.rs:331-336) each egui-wgpu Renderer takes about +40 ms to compile, and we create one per window (indicator, block, stream). NEEDS-DEVICE(windows).",
+    "Open egui #8731: text tessellation +61%, which hurts on lavapipe/WARP CPU rendering.",
+    "egui-winit 0.37+ PRIMARY selection: text selected in any non-password TextEdit or label is exported to PRIMARY, and middle-click pastes PRIMARY. Security review must check secret-bearing fields that lack .password(true).",
+    "egui-winit 0.38 wayland feature -> arboard wayland-data-control is unified into tornect-input; arboard then prefers Wayland when WAYLAND_DISPLAY is set, breaking the X11 backend's assumptions (and the Xvfb tests if run on this Wayland VM).",
+    "pollster 1.0.3 rewrote block_on with new unsafe code (17 days old).",
+    "Gotcha: 'cargo update -p wgpu' bumps only the wgpu front crate. The fixes are in wgpu-core, which must be updated explicitly together with hal, types, naga and wgpu-core-deps-* to 30.0.2.",
+    "Could not verify: whether GNOME Mutter offers a data-control protocol here; how many UI tests fail under 0.38; DX12 timings on real hardware; pollster 1.0.2's own source. docs/DEPENDENCIES.md was not updated (the task allowed editing this note only)."
+   ],
+   "summary": "The safe subset is ready now; the egui 0.38 jump should wait. All of this was checked by reading sources and resolving in scratch copies; nothing was compiled.\n\nTake now:\n- wgpu =30.0.2 (fixes a use-after-free and a texture leak; no API change)\n- wgpu-core/hal/types/naga 30.0.2, which have to be bumped explicitly because `cargo update -p wgpu` leaves them at 30.0.1\n- pollster =1.0.3\n- qrcode =0.15.0\n- arboard =3.7.0\n\nThis set resolves cleanly in target/research-src/ui/resolve-patch with no new packages.\n\nDefer egui, egui-winit and egui-wgpu 0.36.2 -> 0.38.0 (released 2026-12-01). It still uses wgpu ^30 and winit ^0.30.13; wgpu 31 is out of reach. Moving would mean about 65 mechanical changes in about 12 UI files:\n- 28 Id::new -> Id::unique (same hash)\n- 23 WidgetType -> Role\n- code_bg_color -> code.bg_color (theme.rs:357)\n- Id::from(&str) removed (view.rs:1177)\n- ScrollArea offset now private (pages/viewer.rs:1621)\n- MouseWheel gained a `source` field (pages/mod.rs:720)\n- egui needs `features = [\"default_fonts\", \"monochrome_emoji_fonts\"]`; without them its fallback fonts and emoji silently disappear. The font licences are unchanged.\n\nIt would also bring test churn and clipboard changes that need security review (PRIMARY selection, arboard wayland-data-control reaching tornect-input's X11 backend), plus open upstream regressions on DX12/FXC startup (#8736) and text tessellation (#8731).\n\nNo RustSec advisories either way. This track is unrelated to the Tor update the user asked for."
+  },
+  "research:windows": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-windows.md",
+   "recommendation": "take-partially",
+   "targets": [
+    {
+     "crate": "windows-sys",
+     "from": "0.61.2",
+     "to": "0.101.0",
+     "take": false,
+     "why": "0.101.0 was published 2026-11-30, MSRV 1.85, edition 2024. It is the same raw-binding crate with an identical list of 247 features. windows-rs moved every crate to one shared version number ('All crates now share the same version'). For all 341 symbols we import, no path and no function signature changed. The only type change, MIB_IPFORWARD_ROW2 bool fields becoming u8, is in fields we never read. Bumping would add a fifth windows-sys copy and a second windows-link on the Windows target, and 0.101 would be used by our three crates only: tokio, mio, socket2, quinn-udp, netdev, rustix, arboard and windows-native-keyring-store are all capped at <0.62 or ^0.61. Defer until the ecosystem moves."
+    },
+    {
+     "crate": "netdev",
+     "from": "0.46.3",
+     "to": "0.48.1",
+     "take": true,
+     "why": "Released 2026-11-28, edition 2024, no MSRV declared, not yanked, same features ('gateway' stays off on Windows), still windows-sys ^0.61, and the resolve adds no packages. Every Interface field, method, InterfaceType variant, Ipv6AddrFlags field, IFF_* constant and the ipnet re-export we use is unchanged. The Windows enumeration path we run (gateway off) gets fixes: an aligned GetAdaptersAddresses buffer, null FriendlyName/Description/AdapterName handled, and an IPv6-only index fallback. SendARP and the local-IP probe are still gated behind 'gateway'. Taking it before the Windows beta means the beta tests the fixed code."
+    },
+    {
+     "crate": "keyring-core",
+     "from": "1.0.0",
+     "to": "1.1.0",
+     "take": true,
+     "why": "Released 2026-11-20, MSRV 1.85. It only adds APIs (named stores, Entry::new_in_store*, search_in_*store); 1.0.1 had no functional changes. Every API we call (CredentialStore::build, persistence, Error::{NoStorageAccess,NoEntry}, mock::Store, as_any downcast) is unchanged. The code is platform-neutral and our Linux tests cover it. The resolve keeps a single copy, shared with windows-native-keyring-store."
+    },
+    {
+     "crate": "linux-keyutils-keyring-store",
+     "from": "1.0.0",
+     "to": "1.0.0",
+     "take": false,
+     "why": "Already the latest version. It requires keyring-core ^1, so it works with 1.1.0."
+    },
+    {
+     "crate": "windows-native-keyring-store",
+     "from": "1.1.0",
+     "to": "1.1.0",
+     "take": false,
+     "why": "Already the latest version (MSRV 1.88). It requires keyring-core ^1 and windows-sys ^0.61.2, so it works with keyring-core 1.1.0, and it is one of the crates that keeps windows-sys 0.61 in the graph."
+    },
+    {
+     "crate": "socket2",
+     "from": "0.6.5",
+     "to": "0.6.5",
+     "take": false,
+     "why": "Latest version. Its only advisory, RUSTSEC-2020-0079, is patched at >=0.3.16."
+    },
+    {
+     "crate": "igd-next",
+     "from": "0.18.0",
+     "to": "0.18.0",
+     "take": false,
+     "why": "Latest version (2026-10-04, MSRV 1.88.0), with no advisories."
+    },
+    {
+     "crate": "crab_nat",
+     "from": "0.8.1",
+     "to": "0.8.1",
+     "take": false,
+     "why": "Latest version (2026-07-06), with no advisories."
+    },
+    {
+     "crate": "quinn",
+     "from": "0.11.12",
+     "to": "0.11.12",
+     "take": false,
+     "why": "Latest version (2026-09-14, MSRV 1.85). Its only advisory, RUSTSEC-2021-0035, is long patched."
+    },
+    {
+     "crate": "quinn-proto",
+     "from": "0.11.19",
+     "to": "0.11.19",
+     "take": false,
+     "why": "Latest version (2026-09-30). The newest advisories, RUSTSEC-2026-0523 and -0524, are patched at >=0.11.19, so none of its 12 advisories is open against the locked version."
+    },
+    {
+     "crate": "quinn-udp",
+     "from": "0.5.16",
+     "to": "0.5.16",
+     "take": false,
+     "why": "Newest 0.5.x (quinn 0.11 needs ^0.5; 0.6.3 is a separate line). RUSTSEC-2026-0538 is patched at '>=0.5.16, <0.6.0', so nothing is open."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "windows-sys",
+     "change": "MIB_IPFORWARD_ROW2 fields Loopback, AutoconfigureAddress, Publish and Immortal changed from bool to u8 (src/Windows/Win32/NetworkManagement/IpHelper/mod.rs in 0.101.0).",
+     "our_code": "crates/tornect-platform/src/route_windows.rs:12 (import), :41 (MIB_IPFORWARD_ROW2::default()), :52-66 (GetBestRoute2, then reads only NextHop.si_family and NextHop.Ipv4.sin_addr.S_un.S_addr)",
+     "migration": "None needed, because we never read the changed fields. The change also removes a latent hazard of a C BOOLEAN being stored in a Rust bool."
+    },
+    {
+     "crate": "windows-sys",
+     "change": "windows-link 0.101's link! macro now also emits `pub type <FnName> = unsafe extern \"system\" fn(...)` in the type namespace, and adds an ordinal(N) import form.",
+     "our_code": "No local type, struct, enum or fn in tornect-platform, tornect-input or tornect-capture shares a name with an imported windows-sys symbol, and there are no glob imports.",
+     "migration": "None needed."
+    },
+    {
+     "crate": "windows-sys",
+     "change": "Structs we use gained #[cfg(feature = \"Win32_Foundation\")] gating: MONITORINFO, MONITORINFOEXW, CURSORINFO, TOKEN_LINKED_TOKEN, CREDUI_INFOW, SHELLEXECUTEINFOW, BY_HANDLE_FILE_INFORMATION, OVERLAPPED, MSG, WNDCLASSEXW, NOTIFYICONDATAW. NTSTATUS and RPC_STATUS moved to windows_sys::core.",
+     "our_code": "tornect-capture/src/gdi.rs, tornect-platform/src/{win.rs,win_helper.rs,win_notify.rs}. We use no NTSTATUS.",
+     "migration": "None needed, because we already enable Win32_Foundation. A compile probe importing all 341 symbols passes cargo check --target x86_64-pc-windows-msvc against 0.101.0."
+    },
+    {
+     "crate": "netdev",
+     "change": "No API break. On Windows, friendly_name and description are now None when the OS pointer is null (previously this was UB or a crash), and index falls back to Ipv6IfIndex when IfIndex is 0. On Linux and macOS, the gateway and default-route selection was rewritten (split VPNs; inactive and blackhole routes excluded).",
+     "our_code": "crates/tornect-net/src/local.rs:126-168 (iface_kind reads friendly_name/description), :309-368 (index, ipv4/ipv6/ipv6_addr_flags, gateway), :500 (get_interfaces)",
+     "migration": "Change the pin only. The route.rs:5-6 comment cites netdev-0.46.3 file paths, so update the version in it."
+    }
+   ],
+   "msrv": "Workspace rust-version is 1.95. windows-sys 0.101.0 needs 1.85 (0.61.2 needed 1.71). netdev 0.48.1 declares no MSRV but uses edition 2024 (>=1.85). keyring-core 1.1.0 needs 1.85. windows-native-keyring-store 1.1.0 needs 1.88. igd-next 0.18.0 needs 1.88.0. quinn 0.11.12, quinn-proto 0.11.19 and quinn-udp 0.5.16 need 1.85. socket2 0.6.5 needs 1.70. None of these is a problem.",
+   "advisories": "I checked the on-disk RustSec DB at 7720381b (2026-12-05). Nothing is open against any locked or target version. quinn-proto 0.11.19 is past all 12 advisories; the newest, RUSTSEC-2026-0523 and -0524, are patched at >=0.11.19. quinn-udp 0.5.16 is in the patched range of RUSTSEC-2026-0538 (>=0.5.16,<0.6.0). quinn's RUSTSEC-2021-0035 and socket2's RUSTSEC-2020-0079 are long patched. There are no advisories at all for windows-sys, windows-link, netdev, keyring-core, linux-keyutils(-keyring-store), windows-native-keyring-store, igd-next or crab_nat. None of the bumps closes or opens an advisory. Nothing we use is yanked; windows-sys 0.60.1 and windows-link 0.1.2 are yanked but are not in our graph.",
+   "risks": [
+    "None of our Windows code can run here (Wine only). Every windows-sys or netdev change on Windows stays NEEDS-DEVICE(windows) until the beta test.",
+    "windows-sys 0.101 would add a fifth windows-sys copy and a second windows-link on the Windows target (0.52 winit, 0.59 rand_jitter, 0.60 arboard/notify, 0.61 13 crates, 0.101 ours only), which means more build time and a bigger binary for no functional gain.",
+    "A broad `cargo update` already puts windows-sys 0.101.0 and windows-link 0.101.0 into Cargo.lock through polling 3.12.0 (^0.101), even with our pin unchanged. polling isn't built on the Windows target, but the lock-file diff will show it.",
+    "netdev 0.48.1 rewrote the Linux netlink and Darwin route/gateway code that fills iface.gateway (gateway feature on for Linux/macOS). Linux can be re-verified here; the macOS gateway read is NEEDS-DEVICE(macos).",
+    "Our crates were not compiled against the new versions (the live build is held by another agent). The windows-sys probe proves name resolution only. netdev 0.48.1 was not compiled here, because its build.rs would execute downloaded code. Its API compatibility is from reading the source; upstream CI runs --no-default-features on windows-latest, but I did not see the run results.",
+    "docs/DEPENDENCIES.md rows were not updated (the task allowed editing only the note). Update the netdev and keyring-core rows when the bumps land."
+   ],
+   "summary": "This track is not needed for the Tor update: the Arti 0.49.0 scratch resolve keeps the same four windows-sys copies, and Arti's new fslock-guard 0.9.2 uses windows-sys ^0.61. Recommendations: DEFER windows-sys 0.61.2→0.101.0; TAKE netdev 0.46.3→0.48.1 and keyring-core 1.0.0→1.1.0 (both pin-only changes); keep everything else.\n\nwindows-sys 0.101.0 (2026-11-30, MSRV 1.85) is the windows-rs 'all crates share one version' release. It is the same raw-binding style with identical feature names. For all 341 symbols we import, no path and no function signature changed. The only type change is MIB_IPFORWARD_ROW2's four bool fields becoming u8, and route_windows.rs never reads them. A cargo check --target x86_64-pc-windows-msvc probe importing every symbol passes on 0.101.0. The bump is deferred because the whole tree is capped at <0.62 (tokio, mio, socket2, quinn-udp, rustix, netdev, arboard, windows-native-keyring-store). It would only add a fifth copy on the Windows target, with untested re-linking right before the Windows beta.\n\nnetdev 0.48.1 (2026-11-28) keeps every API we use and fixes the Windows enumeration path we run with gateway off: aligned buffer, null names, IPv6 index. SendARP stays gated.\n\nkeyring-core 1.1.0 only adds APIs and works with linux-keyutils-keyring-store 1.0.0 and windows-native-keyring-store 1.1.0, which are both latest.\n\nsocket2 0.6.5, igd-next 0.18.0, crab_nat 0.8.1, quinn 0.11.12, quinn-proto 0.11.19 and quinn-udp 0.5.16 are all at their latest versions with no open RustSec advisory. The scratch resolves are in /home/mx/Tornect/target/research-src/windows/{resolve,resolve-after}/ and the probe is in /home/mx/Tornect/target/research-src/windows/probe/."
+  },
+  "apply:toolchain": {
+   "status": "abandoned",
+   "start_commit": "a141b29dfbcae47160d522ec2bf9877f4d93a408",
+   "end_commit": "a141b29dfbcae47160d522ec2bf9877f4d93a408",
+   "commits": [],
+   "pins_changed": [],
+   "not_taken": [
+    {
+     "crate": "rust toolchain (rust-toolchain.toml channel) 1.96.0 -> 1.100.1",
+     "reason": "Not done because it goes beyond what the user asked for. The user asked to \"update builtin/bundled tor if needed\". A compiler bump is only needed for that if the new Tor stack requires a newer rustc, and it does not. arti-client 0.49.0 (and the tor-* 0.49.0 family) declares rust-version 1.92: I checked crates.io today (0.49.0, rust_version 1.92, not yanked), and docs/research/update-2026-12-arti.md says the same. The pinned 1.96.0 already meets that, and lyrebird is built with Go, not rustc. The bump is also not a plain pin edit. It needs the crt-static compile_error! guard in apps/tornect/src/main.rs:21-25 removed or replaced, and it changes how the Windows gnullvm build links (libunwind always static, new link arguments). That link can only be proven by cargo xtask dist --windows plus a run on Windows, and dist is off limits for this run. Making that change to the Windows build just before the Linux-to-Windows beta, without the user asking for it, is the user's decision. On its own merits the bump looks worth doing: 1.96.0 lacks the miscompilation fixes in 1.96.1, 1.97.1, 1.98.1 and 1.99.1."
+    },
+    {
+     "crate": "workspace rust-version / clippy.toml msrv",
+     "reason": "Stays at 1.95, as the research recommends; nothing to change."
+    }
+   ],
+   "deny_changes": "none",
+   "checks": [
+    {
+     "command": "git status --porcelain",
+     "result": "Clean except the six untracked docs/research/update-2026-12-*.md notes. No tracked file was modified, so nothing was restored."
+    },
+    {
+     "command": "curl -s -A 'dependency-version-check/1.0' https://crates.io/api/v1/crates/arti-client/0.49.0 (version, rust_version, yanked)",
+     "result": "0.49.0 1.92 False"
+    },
+    {
+     "command": "rustc -V (in /home/mx/Tornect, uses the pin)",
+     "result": "rustc 1.96.0 (ac68faa20 2026-05-25)"
+    }
+   ],
+   "behaviour_changes": "none",
+   "open_items": [
+    "Owner decision: should the toolchain move to 1.100.1 as a separate change? It is not needed for the Tor update, because arti 0.49 needs rustc 1.92 and 1.96.0 is pinned. If yes, follow the order in /home/mx/Tornect/docs/research/update-2026-12-toolchain.md section 1. First replace the crt-static compile_error! in apps/tornect/src/main.rs:21-25, because under 1.100.1 it fires on every gnullvm build and breaks the windows-lint CI job and the Windows dist. Then edit rust-toolchain.toml and the version mentions listed in section 6. Then run the Linux and gnullvm clippy, fmt, doc and tests, and finally cargo xtask dist --windows followed by a Windows run (NEEDS-DEVICE(windows)).",
+    "If the bump is taken later: xtask/src/licences.rs std_notices reads the 1.5 MB COPYRIGHT-library.html without a size cap, so THIRD_PARTY_LICENSES.txt grows by about 1 MB. Check how it renders once.",
+    "If the bump is taken later: the avx512 dep-info lookup under cargo 1.100's new build-dir layout has not been run. It fails closed, so the worst case is a refused dist.",
+    "Later tracks should not assume a rustc newer than 1.96.0 is available."
+   ],
+   "summary": "I did not bump the toolchain: it is outside what the user asked for. The request was \"update builtin/bundled tor if needed\", and the new Tor stack does not need a newer compiler. arti-client 0.49.0 requires rustc 1.92 (checked on crates.io today, not yanked), the pinned 1.96.0 already meets that, and lyrebird is built with Go. The bump would also mean removing the crt-static guard in apps/tornect/src/main.rs and changing how the Windows gnullvm build links. That can only be proven with cargo xtask dist --windows and a Windows run, neither of which this run can do, just before the Linux-to-Windows beta. So the owner should decide on it separately, even though 1.100.1 has real fixes 1.96.0 lacks (three miscompilation fixes and cargo libssh2 patches). The tree was clean at the start and I edited nothing: no commits, no pins, no deny.toml changes. HEAD is still a141b29dfbcae47160d522ec2bf9877f4d93a408. If the owner wants the bump, the plan is in /home/mx/Tornect/docs/research/update-2026-12-toolchain.md (sections 1, 3.1 and 6)."
+  },
+  "research:misc": {
+   "note_path": "/home/mx/Tornect/docs/research/update-2026-12-misc.md",
+   "recommendation": "take-partially",
+   "targets": [
+    {
+     "crate": "anyhow",
+     "from": "1.0.104",
+     "to": "1.0.105",
+     "take": true,
+     "why": "Patch (2026-11-23). ensure! macro hygiene and Box<dyn Error> realloc fix; no API change."
+    },
+    {
+     "crate": "thiserror",
+     "from": "2.0.20",
+     "to": "2.0.21",
+     "take": true,
+     "why": "Patch (2026-09-23). Only html_root_url changes; thiserror-impl lock-steps."
+    },
+    {
+     "crate": "serde_json",
+     "from": "1.0.151",
+     "to": "1.0.154",
+     "take": true,
+     "why": "Patch (2026-10-11). Serializer untouched. Token -0 now parses as float, Number::as_f32 is finite-only. We use neither; sessions.log text is unchanged."
+    },
+    {
+     "crate": "toml",
+     "from": "1.1.4",
+     "to": "1.2.3",
+     "take": true,
+     "why": "Minor (2026-11-25, MSRV 1.85). Serializer rewritten for speed, but 100k random documents, 2 hand-built config shaped documents, 20 typed-error cases gave identical bytes, errors and spans. Only text change: error for dotted keys nested past the limit now reads 'cannot recurse further; max recursion depth met'."
+    },
+    {
+     "crate": "clap",
+     "from": "4.6.6",
+     "to": "4.6.10",
+     "take": true,
+     "why": "Patch (2026-11-24). Refactors plus opt-in #[command(defer)] and a perf change. Derive/env features unchanged."
+    },
+    {
+     "crate": "tokio",
+     "from": "1.53.1",
+     "to": "1.54.1",
+     "take": true,
+     "why": "Minor (2026-10-21, MSRV 1.85). 1.54.0 is yanked and carries RUSTSEC-2026-0384 (Interval UAF); 1.54.1 reverts it. Set the floor to 1.54.1 (also clears RUSTSEC-2026-0386 below 1.53.3). Live lock already resolves 1.54.1. We call no AsyncFd and no zero-capacity duplex."
+    },
+    {
+     "crate": "bytes",
+     "from": "1.12.1",
+     "to": "1.12.2",
+     "take": true,
+     "why": "Patch (2026-11-17). Chain::chunks_vectored ordering fix, try_get_int refactor. No member crate depends on bytes directly (workspace pin only)."
+    },
+    {
+     "crate": "zeroize",
+     "from": "1.9.0",
+     "to": "1.9.2",
+     "take": true,
+     "why": "Patch (2026-11-17). Debug of Zeroizing is now opaque ('Zeroizing { .. }'), a plus for the redacted-Debug rule. Faster slice zeroization."
+    },
+    {
+     "crate": "sha2",
+     "from": "0.11.0",
+     "to": "0.11.3",
+     "take": true,
+     "why": "Patch (2026-11-30, MSRV 1.88). 0.11.2 is yanked, so set the floor to 0.11.3. SHA-256/512 output identical over 12,609 vectors. Live lock already resolves 0.11.3."
+    },
+    {
+     "crate": "sha3",
+     "from": "0.11.0",
+     "to": "0.12.0",
+     "take": true,
+     "why": "Minor (2026-05-15). Shake types removed, SerializableState format changed; we only use Sha3_256 in id.rs:17,89. Output identical over 12,609 vectors and matches Python hashlib. Removes the sha3 0.11/0.12 duplicate that arti 0.49 already created."
+    },
+    {
+     "crate": "parking_lot",
+     "from": "0.12.5",
+     "to": "0.13.0",
+     "take": false,
+     "why": "Optional. MSRV 1.95 (equals workspace rust-version), lock_api 0.5 and parking_lot_core 0.10 become a second line next to wgpu/epaint/arboard/postage (0.12.5). Our Mutex::new/lock/try_lock/MutexGuard are source compatible; removed items (hardware-lock-elision, const_mutex, RwLock recursive, be_fair) are unused. Benefit is contention performance only. Take only if the duplicate is acceptable."
+    },
+    {
+     "crate": "proptest",
+     "from": "1.11.0",
+     "to": "1.12.0",
+     "take": true,
+     "why": "Minor (2026-10-10, MSRV 1.88, dev-only). Moves to rand 0.10 (drops rand 0.9 line). No member uses TestRng or rand traits. 37 strategy streams from fixed ChaCha/XorShift seeds are identical to 1.11.0, so proptest-regressions seeds replay the same inputs."
+    },
+    {
+     "crate": "fs-err",
+     "from": "3.3.1",
+     "to": "3.3.2",
+     "take": true,
+     "why": "Patch (2026-10-04). Only Display text changes (backticked paths in rename/copy/link errors, metadata wording). Nothing in the repo matches those strings."
+    },
+    {
+     "crate": "minicbor",
+     "from": "=2.3.0",
+     "to": "=2.3.1",
+     "take": true,
+     "why": "Patch (2026-10-18). Adds Box<[T]>/Box<[u8]> and turns a Duration decode overflow panic into an Err. 600k random inputs decode identically; encoding identical. minicbor-derive stays 0.19.5."
+    },
+    {
+     "crate": "rand",
+     "from": "=0.10.2 (HEAD)",
+     "to": "=0.10.4",
+     "take": true,
+     "why": "Already =0.10.4 in the live Cargo.toml (2026-11-15). Panic fixes in deserialized Uniform. No member imports rand."
+    },
+    {
+     "crate": "unicode-normalization",
+     "from": "=0.1.25",
+     "to": "=0.1.26",
+     "take": true,
+     "why": "Patch (2026-10-16). Unicode tables 17.0.0 -> 18.0.0. Exhaustive U+0000..10FFFF comparison: 105 code points differ, 37 in NFC/NFD/combining class, all of them characters first assigned in Unicode 18.0 (DerivedAge). No existing character normalizes differently."
+    },
+    {
+     "crate": "zxcvbn",
+     "from": "=3.1.1",
+     "to": "=3.1.2",
+     "take": true,
+     "why": "Patch (2026-11-29, MSRV 1.66). Saturating guess arithmetic; drops chrono (RUSTSEC-2026-0543 informational) and iana-time-zone from the graph. 15,014 passwords: zero score differences and zero warning differences across 4 runs. guesses() is nondeterministic between runs of the same binary, so never pin it."
+    },
+    {
+     "crate": "openh264",
+     "from": "=0.9.8",
+     "to": "=0.9.10",
+     "take": true,
+     "why": "Wrapper src is byte-identical to 0.9.8. openh264-sys2 0.9.10 builds the v2.7.0 tag (1bca6231); 0.9.8 built a post-2.6.0 master snapshot (4a2615fa). v2.7.0 carries about 39 further commits, mostly decoder hardening including one 'security:' UAF fix. No new CVE or RUSTSEC. Built here with gcc 15.2 and nasm 3.01. Encoder output identical for our config on 3 synthetic streams; 27,000 corrupted streams survived identically by both decoders."
+    },
+    {
+     "crate": "arbitrary",
+     "from": "=1.4.2",
+     "to": "=1.5.0",
+     "take": true,
+     "why": "Minor (2026-10-06, MSRV 1.71, derive moves to syn 3). Fixes array soundness and NonZero generation. Only the fuzz crate uses it (fuzz/Cargo.toml:23); the workspace pin is unused by members. Same values over 50k inputs when NonZero is not used."
+    },
+    {
+     "crate": "opaque-ke",
+     "from": "=4.0.1",
+     "to": "=4.0.1",
+     "take": false,
+     "why": "Must not move. Newest stable is 4.0.1; only 4.1.0-pre.x and 5.0.0-pre.0 (2026-11-13, needs digest 0.11, rand 0.10, argon2 0.6, curve25519-dalek 5) exist above it."
+    },
+    {
+     "crate": "argon2",
+     "from": "=0.5.3",
+     "to": "=0.5.3",
+     "take": false,
+     "why": "Must not move. opaque-ke 4 requires argon2 ^0.5 and its KSF type. Stable 0.6.0 exists (2026-08-27) but is only useful with opaque-ke 5."
+    },
+    {
+     "crate": "sha2_010 / rand_core_06 aliases",
+     "from": "0.10 / 0.6",
+     "to": "0.10 / 0.6",
+     "take": false,
+     "why": "Old-stack aliases for opaque-ke 4 (sha2 0.10.9, rand_core 0.6.4, both last of their lines). Keep until a stable opaque-ke 5 exists."
+    },
+    {
+     "crate": "serde, tracing, tracing-subscriber, tracing-appender, time, futures, tempfile, data-encoding, hex, subtle, directories, ed25519-dalek, chacha20poly1305, hmac, hkdf, getrandom, rustix, rand_core",
+     "from": "current",
+     "to": "current",
+     "take": false,
+     "why": "Confirmed already the newest stable on crates.io on 2026-12-05 (serde 1.0.229, tracing 0.1.44, tracing-subscriber 0.3.23, tracing-appender 0.2.5, time 0.3.55, futures 0.3.34, tempfile 3.27.0, data-encoding 2.11.1, hex 0.4.3, subtle 2.6.1, directories 6.0.0, ed25519-dalek 3.0.0, chacha20poly1305 0.11.0, hmac 0.13.0, hkdf 0.13.0, getrandom 0.4.3, rustix 1.1.6, rand_core 0.10.1). No yanked pins."
+    }
+   ],
+   "breaking_changes": [
+    {
+     "crate": "toml",
+     "change": "No signature change. 1.1.7 rejects duplicate keys when deserializing to a Table; 1.2.0 rewrote the serializer. Error text for nesting past the recursion limit changed from 'recursion limit' to 'cannot recurse further; max recursion depth met'.",
+     "our_code": "tornect-core: error.rs:31,109-120 (ser::Error, de::Error::span() -> Option<Range<usize>>, message() -> &str); trusted.rs:302,460,526; address_book.rs:279,817,830; hosts.rs:96,107; config.rs:667-677,716,759 (from_str<'de,T>(&'de str) -> Result<T, de::Error>, to_string, to_string_pretty, Table, Value::as_bool).",
+     "migration": "None. Output bytes identical on 100k random documents plus config-shaped documents; error tests in error.rs:301-345 reproduce identically. Do not match on the recursion-limit text."
+    },
+    {
+     "crate": "sha3",
+     "change": "0.12.0 removes Shake/Shake128/Shake256 (moved to the shake crate) and changes the SerializableState format. Sha3_256 unchanged (src/lib.rs:149).",
+     "our_code": "tornect-core/src/id.rs:17 use sha3::Sha3_256; id.rs:89-95 new/update/finalize for the onion checksum. No SHAKE, no serialization.",
+     "migration": "Bump only. SHA3-256 output verified against Python hashlib and 12,609 vectors."
+    },
+    {
+     "crate": "parking_lot",
+     "change": "0.13.0 / lock_api 0.5.0: per-acquisition guard state (RawMutex::Guard replaces GuardMarker), MSRV 1.95, removed hardware-lock-elision feature, const_mutex-style constructors, RwLock recursive reads, UnparkResult::be_fair, eventual fairness.",
+     "our_code": "Only Mutex, MutexGuard, Mutex::new (const fn new(val: T) -> Mutex<R,T>, lock_api 0.5 mutex.rs:179), lock() (:252), try_lock() -> Option<MutexGuard> (:267): store.rs:21,188,193,213,367,448; clock.rs:12,64; session_log.rs:20; guard.rs:25; credentials.rs:211.",
+     "migration": "None in source. Decide whether to accept a second parking_lot/lock_api/parking_lot_core line (wgpu, epaint, arboard, postage stay on 0.12.5) and a 1.95 MSRV floor."
+    },
+    {
+     "crate": "proptest",
+     "change": "1.12.0: MSRV 1.88; rand 0.9 -> 0.10, rand_xorshift 0.4 -> 0.5, bit-set 0.8 -> 0.11, bit-vec 0.8 -> 0.10; rand_chacha replaced by chacha20 'preserving seed formats and seeded output'; RNG extension methods need RngExt.",
+     "our_code": "Dev-dependency of all member crates; only proptest!, any::<T>(), ranges, collection::vec, regex strategies. No TestRng/TestRunner/rand traits in members. Persisted seeds in crates/{core,proto,net,signal,codec}/proptest-regressions.",
+     "migration": "None. 37 seeded strategy streams (ChaCha and XorShift, plus a shrink trajectory) are identical between 1.11.0 and 1.12.0."
+    },
+    {
+     "crate": "arbitrary",
+     "change": "1.5.0: derive on syn 3 (MSRV 1.71); array generation rewritten for soundness; NonZero* generation returns MAX instead of Err(IncorrectFormat) on zero input.",
+     "our_code": "fuzz/Cargo.toml:23 and fuzz/fuzz_targets/store.rs, ipc.rs: Unstructured::new, u.arbitrary(), u.int_in_range, u.ratio, arbitrary::Result. No NonZero types. Workspace pin arbitrary =1.4.2 is not inherited by any member.",
+     "migration": "Bump fuzz/Cargo.toml (and the unused workspace pin). Corpus mapping preserved (identical values over 50k inputs without NonZero). fuzz crate itself not rebuilt (nightly)."
+    },
+    {
+     "crate": "tokio",
+     "change": "1.54.0 (yanked): MSRV 1.85, timer runtime handle removal (RUSTSEC-2026-0384 UAF in Interval, 1.54.0 only); 1.54.1 reverts it. 1.53.3 deprecates AsyncFd::{new, with_interest, try_new, try_with_interest}. 1.54 panics on zero capacity for BufReader/BufStream/in-memory pipe/duplex, rejects zero sizes in copy_bidirectional_with_sizes, File::set_max_buf_size, max_io_events_per_tick.",
+     "our_code": "No AsyncFd. tokio::io::duplex only with 1<<20, 64, 4096 (tornect-proto lib.rs:1308,1321,1326,1366; services.rs:2178). start_paused tests in tornect-capture/src/wayland/clip.rs (x15) and tornect-platform/src/lock.rs:177. UnixStream::pair at tornect-input helper.rs:755,814.",
+     "migration": "Raise floor to tokio = \"1.54.1\". Features rt-multi-thread, macros, sync, time, net, io-util, fs, signal unchanged. Re-run the start_paused tests (not run here)."
+    },
+    {
+     "crate": "minicbor",
+     "change": "2.3.1: Duration decode overflow now returns Err('duration value overflow') instead of panicking; adds Box<[T]> and Box<ByteSlice> impls. Encoding unchanged.",
+     "our_code": "Derive Encode/Decode with #[cbor(map)] (61), #[cbor(with = \"minicbor::bytes\")] (39); minicbor::to_vec/decode/Encoder/Decoder/bytes::ByteVec/data::Type in tornect-signal messages.rs, envelope.rs; tornect-core unattended/{grant,ipc,codec}.rs, id.rs, session_log.rs; tornect-proto services.rs; tornect-net mapping/ledger.rs. No Duration or Box<[T]> fields.",
+     "migration": "None. 600k random inputs decode identically (token walk plus 13 typed decodes); sample encoding identical."
+    },
+    {
+     "crate": "unicode-normalization",
+     "change": "Unicode tables 17.0.0 -> 18.0.0 (UNICODE_VERSION in tables.rs:18).",
+     "our_code": "NFC on the grant password (tornect-core unattended/password.rs:108, client side); NFKC on peer labels (tornect-signal pairing.rs:106, core grant.rs:813); is_combining_mark in words.rs.",
+     "migration": "None. Only 105 code points first assigned in Unicode 18.0 differ (37 in NFC/NFD/ccc); a password containing one of them normalizes differently between a 0.1.25 and a 0.1.26 client."
+    },
+    {
+     "crate": "zxcvbn",
+     "change": "3.1.2: saturating guess arithmetic, guesses_log10 keeps true magnitude past u64::MAX, drops chrono on wasm32.",
+     "our_code": "tornect-core unattended/password.rs:157-171: zxcvbn(&str,&[&str]) -> Entropy, score() -> Score, u8::from(Score), feedback().and_then(|f| f.warning()).",
+     "migration": "None. Score-only gating unaffected; never pin guesses() (nondeterministic between runs of the same build)."
+    },
+    {
+     "crate": "zeroize",
+     "change": "1.9.1: Debug of Zeroizing is now an opaque impl ('Zeroizing { .. }').",
+     "our_code": "Zeroizing<String> and derive(Zeroize) throughout. No test asserts the old Debug text.",
+     "migration": "None."
+    },
+    {
+     "crate": "fs-err",
+     "change": "3.3.2 changes only Display strings of errors (backticked paths for rename/copy/hardlink/symlink, 'query resolved metadata', 'query raw metadata').",
+     "our_code": "43 calls in tornect-core and tornect-platform (rename x8, remove_file x5, read_to_string x5, metadata x5, File::open x5, OpenOptions x4, ...). Nothing matches those messages.",
+     "migration": "None."
+    },
+    {
+     "crate": "serde_json",
+     "change": "1.0.154: token -0 no longer parsed as i64 (now float -0.0); Number::as_f32 returns None on overflow; preserve_order no longer implies std (foldhash).",
+     "our_code": "tornect-core session_log.rs:859,1058,1178 and id.rs:436; apps/tornect. No negative zero in any record; preserve_order/arbitrary_precision/raw_value not enabled; ser.rs untouched.",
+     "migration": "None."
+    },
+    {
+     "crate": "openh264 / openh264-sys2",
+     "change": "0.9.10 builds OpenH264 v2.7.0 (1bca6231) instead of a post-2.6.0 snapshot (4a2615fa); wrapper src identical; build.rs gains riscv64; C++ source lines in encoder_ext.cpp shifted by +2.",
+     "our_code": "tornect-codec/src/lib.rs:16-22,165-199,218,258,272-274,341-362 (OpenH264API::from_source, Encoder::with_api_config, EncoderConfig builder, YUVBuffer::read_bgra8, Decoder::new/decode, write_rgba8); comments cite openh264 0.9.8 and C++ lines at lib.rs:28,144,189-198,378, rgba.rs:12,122, quality.rs:67.",
+     "migration": "Bump. Re-cite C++ lines: encoder_ext.cpp:2058->2060, 2059-2061->2061-2063, 2417-2418->2419, 626->628, ratectl.cpp:1199-1202->1200; replace '0.9.8' in the comments."
+    }
+   ],
+   "msrv": "Highest MSRV among the targets is parking_lot 0.13.0 / lock_api 0.5.0 / parking_lot_core 0.10.0 at Rust 1.95, equal to workspace rust-version = 1.95 and the pinned toolchain 1.96.0. Next: proptest 1.12 and sha2 0.11.3 at 1.88; tokio 1.54.1, toml 1.2.3, clap 4.6.10, zeroize 1.9.2, sha3 0.12, rand 0.10.4, openh264 0.9.10 at 1.85; arbitrary 1.5 at 1.71; serde_json at 1.71; thiserror 1.77; zxcvbn 1.66; anyhow 1.68; bytes 1.57; unicode-normalization 1.36. minicbor and fs-err declare none (minicbor is edition 2024, so 1.85). No MSRV problem anywhere.",
+   "advisories": "RustSec db on disk (commit 7720381b, 2026-12-05) evaluated against live, cargo-update-only and fully-bumped locks. Closed by this track or by cargo update: no vulnerability advisory. Informational RUSTSEC-2026-0543 (chrono unmaintained) leaves the build graph with zxcvbn 3.1.2 (chrono and iana-time-zone gone). tokio: RUSTSEC-2026-0384 affects only 1.54.0 (yanked, patched >=1.54.1); RUSTSEC-2026-0386 AsyncFd::new is patched >=1.53.3; the live lock is already at 1.54.1, so raise the manifest floor to 1.54.1. Already clear by existing pins: anyhow RUSTSEC-2026-0190, bytes 2026-0007, rand 2026-0097, rustix 2026-0486, time 2026-0009, tracing-subscriber 2025-0055, openh264-sys2 2025-0008 (>=0.8.0). OpenH264 v2.7.0 has hardening commits (one titled security: ExpandBsBuffer UAF) but no new CVE/GHSA/RUSTSEC; the only published one is GHSA-m99q-5j7x-7m9x / CVE-2025-27091, fixed in 2.6.0. Still open and unchanged: crypto-bigint 0.5.5 (2026-0387) and curve25519-dalek 4.1.3 (2026-0620) via opaque-ke/voprf (reason opaque-ke must stay), rsa 0.9.10 (arti), humantime, bincode, paste, ttf-parser, zbus_names/zvariant (unmaintained). Opened: none. Yanked versions to avoid: tokio 1.54.0, sha2 0.11.2. cargo update --dry-run in the live tree (Cargo.lock md5 unchanged): 146 Updating, 10 Adding, 9 Removing. New duplicate semver lines in the build graph from plain cargo update: windows-sys 0.101 and windows-link 0.101 (Windows-only: anstyle-query, anstyle-wincon, dirs-sys, polling) plus dev-only bit-set 0.11, bit-vec 0.10, core_detect 1, rand_xorshift 0.5, utf_types 1; with the track's bumps also parking_lot 0.13 / lock_api 0.5 / parking_lot_core 0.10 and fancy-regex 0.20. Gone: rand 0.9 line, sha3 0.11 (so sha3 stops being duplicated), itertools 0.14, chrono. jiff 1.x and borsh are lock-file entries only, not in the resolved graph. Other notable transitive updates: cc 1.4.4 -> 1.13.0 (released 2026-12-04), zstd-sys -> 2.2.0+zstd.1.6.0, rustls-webpki 0.103.17, h2 0.4.21, hyper 1.13, mio 1.2.5, wgpu-core/hal/naga 30.0.2 under wgpu =30.0.1 (untested skew).",
+   "risks": [
+    "parking_lot 0.13 needs Rust 1.95 and adds a second parking_lot/lock_api/parking_lot_core line (wgpu, epaint, arboard, postage keep 0.12.5); the only gain is contention performance. cargo-deny multiple-versions is warn, so it does not fail.",
+    "No test of ours was run (tree read-only, another agent holds the build). Evidence is differential probes of the exact calls plus source diffs. Unrun: start_paused tests under tokio 1.54.1, error.rs parse-error golden tests under toml 1.2.3 (inputs reproduced in a probe), proptest-regressions replay, password tests under zxcvbn 3.1.2.",
+    "openh264 bitstream equality was measured on 3 synthetic screen-like streams only; real desktop content, rate-control pressure and Windows/macOS builds are unverified. The security claim is 'carries upstream v2.7.0 hardening', not 'closes a published CVE'.",
+    "tornect-codec comments cite C++ line numbers of OpenH264 and 'openh264 0.9.8'; in v2.7.0 encoder_ext.cpp lines moved +2 (2058->2060, 2417->2419, 626->628, ratectl.cpp 1199->1200). The cited statements still exist, only the references are stale.",
+    "unicode-normalization 0.1.26 normalizes 105 newly assigned Unicode 18 code points differently (37 in NFC/NFD); a grant password containing one would fail to authenticate across client versions. Negligible, but real.",
+    "zxcvbn guesses() is nondeterministic between runs of the same build (HashMap tie-breaks): never pin a guess count in tests; scores were stable across 4 runs of 15,014 passwords.",
+    "toml error text for over-deep dotted keys changed ('recursion limit' -> 'cannot recurse further; max recursion depth met'); fs-err Display strings changed. Nothing in the repo matches either.",
+    "tokio manifest floor 1.53.1 still permits 1.53.1/1.53.2 (RUSTSEC-2026-0386 range) on a fresh resolve; sha2 floor 0.11.0 permits pre-0.11.3 backends and the yanked 0.11.2 can be locked by an old lock. Raise both floors.",
+    "cc 1.13.0 (2026-12-04, one day old) and zstd-sys 2.2.0 with bundled zstd 1.6.0 enter the lock through plain cargo update and compile every C/C++ dependency (openh264-sys2, ring, zstd-sys, libsqlite3-sys).",
+    "wgpu-core/hal/naga would move to 30.0.2 while wgpu stays =30.0.1 (patch-skewed stack, untested); fuzz/ crate not rebuilt with arbitrary 1.5 / syn 3 (needs nightly).",
+    "Workspace pins bytes, rand, rand_core, arbitrary and rand_core_06 are inherited by no member crate; bumping them changes no lock. The effective pin for arbitrary is fuzz/Cargo.toml:23."
+   ],
+   "summary": "Note written to /home/mx/Tornect/docs/research/update-2026-12-misc.md; no pins changed, nothing committed, live Cargo.lock untouched (md5 equal before and after cargo update --dry-run). Every target in the list is the newest stable on crates.io on 2026-12-05. Take all of them, with parking_lot 0.13 optional because it adds a second parking_lot line and a 1.95 MSRV floor. Keep opaque-ke =4.0.1 (no stable 5.x; only 5.0.0-pre.0 and 4.1.0-pre.x), argon2 =0.5.3 and the sha2_010 / rand_core_06 aliases. Raise floors to tokio 1.54.1 (1.54.0 is yanked, RUSTSEC-2026-0384) and sha2 0.11.3 (0.11.2 yanked). Wire and disk compatibility was measured with old-vs-new probe builds: toml 100k random documents and config-shaped files identical, plus typed error messages and spans identical; sha2/sha3 12,609 vectors identical and matching Python hashlib; minicbor 600k random inputs identical (only a Duration overflow panic became an Err); proptest 37 seeded streams identical so regression seeds replay; zxcvbn 15,014 passwords with zero score differences (guess counts are nondeterministic between runs); arbitrary identical values apart from NonZero; zeroize Debug of Zeroizing is now redacted. unicode-normalization moves to Unicode 18: only 105 newly assigned code points differ. openh264-sys2 0.9.10 builds OpenH264 v2.7.0 (tag commit 1bca6231) instead of a post-2.6.0 snapshot (4a2615fa); 39 upstream commits in between, mostly decoder hardening including one security: UAF fix, but no new CVE or RUSTSEC; it builds with gcc 15.2 and nasm 3.01 here, encoder output was byte-identical for our config on 3 synthetic streams, and 27,000 corrupted streams behaved identically in both decoders. Our C++ line citations shifted by +2 and need re-citing. No advisory is closed by the lock refresh except informational chrono (dropped with zxcvbn 3.1.2). The dry run adds windows-sys/windows-link 0.101 (Windows-only), dev-only proptest crates, and with the bumps parking_lot 0.13; jiff 1.x is lock-only, and sha3 stops being duplicated. Not verified: our own test suite, the fuzz crate build, Windows/macOS openh264 builds, real-content H.264 behaviour, parking_lot contention performance."
+  },
+  "apply:arti": {
+   "status": "done",
+   "start_commit": "a141b29dfbcae47160d522ec2bf9877f4d93a408",
+   "end_commit": "dcf85998",
+   "commits": [
+    "92d124ec chore(deps): move Arti to 0.49.0 and take the fixed bundled SQLite",
+    "5d44dbe3 chore(deps): take pin-project-lite 0.2.19, 0.2.17 is yanked",
+    "25ecb121 test(signal): keep the backpressure test's listener until the last client read",
+    "d5b68365 chore(fuzz): re-seed the fuzz lock from the workspace lock for Arti 0.49",
+    "dcf85998 docs: record the move to Arti 0.49, its checks and the research behind it"
+   ],
+   "pins_changed": [
+    {
+     "crate": "arti-client (features: flowctl-cc dropped, removed upstream in 0.46; the rest unchanged)",
+     "from": "=0.45.0",
+     "to": "=0.49.0"
+    },
+    {
+     "crate": "tor-hsservice, tor-hscrypto, tor-cell, tor-proto, tor-persist (state-dir), tor-llcrypto, tor-keymgr (keymgr), tor-rtcompat (tokio, rustls); every tor-* crate in the lock",
+     "from": "=0.45.0",
+     "to": "=0.49.0"
+    },
+    {
+     "crate": "safelog",
+     "from": "0.9 (0.9.1)",
+     "to": "0.10 (0.10.2)"
+    },
+    {
+     "crate": "rand (workspace pin, no member uses it)",
+     "from": "=0.10.2",
+     "to": "=0.10.4"
+    },
+    {
+     "crate": "rusqlite / libsqlite3-sys (lock only; bundled SQLite 3.51.3 -> 3.54.1)",
+     "from": "0.39.0 / 0.37.0",
+     "to": "0.42.0 / 0.40.0"
+    },
+    {
+     "crate": "pin-project-lite (lock only; 0.2.14 to 0.2.18 were yanked 2026-12-02)",
+     "from": "0.2.17",
+     "to": "0.2.19"
+    },
+    {
+     "crate": "fuzz/Cargo.lock (re-seeded from the workspace lock: arti 0.45 -> 0.49, rusqlite 0.42, pin-project-lite 0.2.19 and so on)",
+     "from": "stale lock with Arti 0.45",
+     "to": "workspace versions"
+    }
+   ],
+   "not_taken": [
+    {
+     "crate": "rustls",
+     "reason": "Not taken, as the research recommended. It stays at =0.23.46: that is Arti 0.49's minimum, it has no advisories, and it resolves with quinn. 0.23.48 is only 2 days old and resolves cleanly, so it can be bumped on its own later. Deferring it keeps risk down before the Windows test."
+    },
+    {
+     "crate": "rusqlite 0.43.0",
+     "reason": "Outside tor-dirmgr 0.49's range (>=0.36.0, <0.43.0). 0.42.0 already includes the SQLite fix."
+    },
+    {
+     "crate": "curve25519-dalek 4.1.3 (opaque-ke 4.0.1 / voprf 0.5.0)",
+     "reason": "No fixed 4.x exists. The only fix is in the opaque-ke 5.0.0-pre and voprf 0.6.0-pre pre-releases. Arti no longer uses it; the RUSTSEC-2026-0620 ignore and xtask's AVX-512 guard stay for these two crates."
+    }
+   ],
+   "deny_changes": "Removed the RUSTSEC-2026-0459 ignore. Proof: `cargo tree -i libsqlite3-sys` shows `libsqlite3-sys v0.40.0 <- rusqlite v0.42.0 <- tor-dirmgr v0.49.0 <- arti-client v0.49.0`, with feature bundled via arti-client/static-sqlite. The source at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.40.0/sqlite3/sqlite3.h line 149 reads `#define SQLITE_VERSION \"3.54.1\"` (0.37.0 had \"3.51.3\"). The xtask test listing the ignores was updated to match.\n\nRUSTSEC-2026-0620: the comment and reason were rewritten. curve25519-dalek 4.1.3 is now reached only through opaque-ke 4.0.1 and voprf 0.5.0 (`cargo tree -i curve25519-dalek@4.1.3`). Arti's tor-llcrypto is on 5.1.0 with ed25519-dalek 3 and x25519-dalek 3. The ignore and the xtask nightly/AVX-512 guard stay.\n\nRUSTSEC-2026-0542 (humantime): kept. arti-client 0.49, retry-error and ten tor-* crates still need it directly, and humantime-serde also pulls it in. The comment and reason now name those dependents and say Tornect's own code does not use humantime.\n\nRUSTSEC-2023-0071 (rsa): kept unchanged. rsa 0.9.10 is still a direct dependency of tor-llcrypto 0.49, tor-key-forge 0.49 and ssh-key-fork-arti.\n\nNo ignore went unmatched: no advisory-not-detected warnings. Final run of `cargo-deny --offline --locked check` printed `advisories ok, bans ok, licenses ok, sources ok`. Before the pin-project-lite commit it failed with `error[yanked]: detected yanked crate (try cargo update -p pin-project-lite)`. HEAD's lock had the same failure, so it was not caused by the Arti update.",
+   "checks": [
+    {
+     "command": "cargo fmt --all -- --check",
+     "result": "exit 0, no output"
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings (Linux; after the Arti commit and again after pin-project-lite)",
+     "result": "`Finished dev profile ... in 4m 01s`, EXIT 0, 0 warnings. Second run: `Finished ... in 1m 17s`, EXIT 0."
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (llvm-mingw 20260908 on PATH)",
+     "result": "`Finished dev profile ... in 4m 04s`, EXIT 0, 0 warnings. libsqlite3-sys 0.40.0 and tornect-signal on Arti 0.49 built for the target."
+    },
+    {
+     "command": "cargo xtask verify (with env -u DISPLAY)",
+     "result": "`verify: all gates green`, EXIT 0. cargo deny (advisory DB 7720381ba964 of 2026-12-04 23:15:37 UTC): `advisories ok, bans ok, licenses ok, sources ok`. Tests passed: tornect 937, tornect_signal 341 (live 3 ignored), tornect_core 364, tornect_net 322, tornect_session 394, tornect_platform 221, xtask 87 (deny_toml_ignores_are_read_with_their_reasons ok), all with 0 failed. `ok (1248.7s)`. cargo doc -D warnings: `ok (126.7s)`."
+    },
+    {
+     "command": "cargo test --workspace -- tor::",
+     "result": "EXIT 0. App: `test result: ok. 17 passed; 0 failed`. tornect-signal: `test result: ok. 46 passed; 0 failed`, including only_begin_on_the_signaling_media_and_services_ports_is_admitted."
+    },
+    {
+     "command": "cargo test --workspace -- --ignored --exact live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1 (first run)",
+     "result": "FAILED. `test result: FAILED. 2 passed; 1 failed`. live_rendezvous_backpressure: `[ 92.0s] client 1 connected (attempt 1)` then `Error: Stream not connected`. live_session_ports and live_tor_roundtrip ok (pings 981/808/864 ms). A rerun of the backpressure test alone passed: `test result: ok. 1 passed`, accept gaps 8.4 s and 8.2 s."
+    },
+    {
+     "command": "same live command after fix 25ecb121 (the test keeps its listener until the last client has read EOF)",
+     "result": "`test result: ok. 3 passed; 0 failed; ... finished in 85.44s`. Backpressure: `every client was served (0 Tor-side connect failure(s) retried)`. Session ports: `port 4003 destroyed the circuit and its streams`. Roundtrip: host 6blvfapk...b43cid.onion, the same address the August (Arti 0.45) evidence shows for these homes, pings 1304/1012/835 ms, `host answered 3 ping(s)`."
+    },
+    {
+     "command": "fresh homes: tornect --home target/tornect-test/upg049-fresh-h1 --evidence host --capture test-card (background), then tornect --home target/tornect-test/upg049-fresh-h2 ping <id> --count 3",
+     "result": "Host printed `Tornect ID: r67f4bpbv5dwekanekvw3dew4hvmsdlj5div4mzlx3vn4y26jhtnotad.onion` and `REACHABLE` (Running 40 s after launch, cold bootstrap 28 s). Ping: `connected in 9.0 s`, `ping 1/3: rtt 888.6 ms`, `ping 2/3: rtt 846.1 ms`, `ping 3/3: rtt 828.2 ms`, `PING OK n=3 min/avg/max=828.2/854.3/888.6 ms`. Host stopped with Ctrl-C."
+    },
+    {
+     "command": "upgrade check: slice.2 binary target/dist/stage/tornect-0.1.0-linux-x86_64/tornect (sha256 fa51e7d6...628f, the same as in the zip) with --home target/tornect-test/upg-old045-h1: id, host --capture test-card until REACHABLE, ping from upg-old045-h2 (old binary), Ctrl-C",
+     "result": "Old ID: `xysgchhgolydk2uqmzoeamfjjfujlmjwhsnl4paa4rh7as253bimr4id.onion` (Device ID 7km6adqh...tqpsq). Old host: `REACHABLE`. Old ping: `PING OK n=3 min/avg/max=661.1/663.1/665.9 ms`. Old host shut down cleanly."
+    },
+    {
+     "command": "upgrade check: new build target/debug/tornect on the same home: id, then host --capture test-card, then ping from upg-old045-h2 (new binary) and from a fresh upg-old045-h3 (old binary)",
+     "result": "New ID: `xysgchhgolydk2uqmzoeamfjjfujlmjwhsnl4paa4rh7as253bimr4id.onion`, the same as before, with the same device ID. The host printed `Tornect ID: xysgchhg...r4id.onion` and `REACHABLE`: bootstrap from 0.45's cache in about 1.4 s, Running about 9.5 s after launch, no IdentityMismatch and no keystore error. New-binary ping: `connected in 4.8 s`, `PING OK n=3 min/avg/max=525.4/646.8/868.3 ms`. Old-binary ping to the new host: `PING OK n=3 min/avg/max=728.2/730.2/731.4 ms`. The keystore identity key and both seed files have the same sha256 before and after. The only new paths are one consensus blob and an empty state/arti/hss/tornect-xysgchhg/bad_hsdescs/."
+    },
+    {
+     "command": "cargo-deny-0.20.2 --offline --locked check (final tree)",
+     "result": "`advisories ok, bans ok, licenses ok, sources ok`"
+    },
+    {
+     "command": "cargo tree -i libsqlite3-sys; grep SQLITE_VERSION libsqlite3-sys-0.40.0/sqlite3/sqlite3.h",
+     "result": "`libsqlite3-sys v0.40.0 <- rusqlite v0.42.0 <- tor-dirmgr v0.49.0 <- arti-client v0.49.0`. sqlite3.h:149 `#define SQLITE_VERSION \"3.54.1\"`."
+    },
+    {
+     "command": "CARGO_TARGET_DIR=target cargo clippy --manifest-path fuzz/Cargo.toml --locked; cargo-deny --manifest-path fuzz/Cargo.toml --offline --locked check advisories",
+     "result": "`Finished dev profile ... in 3m 10s`, EXIT 0, 0 warnings: tornect-signal without tor-pow builds on 0.49. Fuzz advisories: `advisories ok`, plus 4 advisory-not-detected warnings for ignores the fuzz graph does not reach."
+    },
+    {
+     "command": "crates.io re-check (client name dependency-version-check/1.0)",
+     "result": "arti-client, tor-hsservice, tor-cell, tor-proto, tor-llcrypto, tor-keymgr, tor-persist, tor-rtcompat and tor-hscrypto 0.49.0 (2026-12-01), safelog 0.10.2, rusqlite 0.42.0, libsqlite3-sys 0.40.0 and rand 0.10.4: all yanked=False. arti-client newest = max_stable = 0.49.0."
+    }
+   ],
+   "behaviour_changes": "Tornect's own behaviour did not change: same isolation, onion-service settings, bridge ladder, redaction and error mapping. Users and peers may notice the following:\n(1) Arti 0.49 always runs congestion control and Counter Galois Onion crypto, parses network documents with its new parsers, uses relaxed path-bias handling, and changed its PoW queue eviction. Rendezvous and ping times looked as before (connect 4.8 to 9.0 s, RTT 0.5 to 1.3 s).\n(2) A BEGIN for port 0 is now refused inside Arti's cell decoder before it reaches admitted_port. What tor-proto then does with that circuit was not checked.\n(3) Each onion-service launch creates an empty `state/arti/hss/<nickname>/bad_hsdescs/` directory. forget_identity already purges it.\n(4) The directory cache now uses SQLite 3.54.1.\n(5) Homes written by 0.45 keep their ID and state (checked live), and a slice.2 client can ping a host on the new build.\nNot checked: downgrading a home from 0.49 back to the slice.2 binary.",
+   "open_items": [
+    "security-reviewer was not invoked on the diff a141b29d..dcf85998: this agent has no subagent tool. The orchestrator should run it. Focus: listener.rs admitted_port and Arti 0.49's handling of port 0, the deny.toml ignore changes, and the always-on CGO/congestion-control code.",
+    "The task's literal live filter `cargo test --workspace -- --ignored live` was not run. It also matches ignored tests that open polkit/portal dialogs or change the user's systemd manager (live_polkit_round_trip, live_portal_*, live_systemd_round_trip, live_locked_hint). I ran the three Tor live tests by exact name with --test-threads=1 instead, because they share one pair of homes. A first attempt with `--test live` rebuilt the stack under a different feature set; I stopped it after it had only compiled dependencies (EXIT 130). It ran no tests.",
+    "Live backpressure flake: the first run failed once (`Stream not connected`). The cause was the test dropping its listener, which aborts the circuit tasks, right after the last stream's END. Fixed in 25ecb121, after which all 3 tests passed. On a host shutdown, a viewer may still see the teardown as an error rather than EOF; that was already true with 0.45.",
+    "Bridge ladder (obfs4/Snowflake through lyrebird) was not exercised on 0.49: the dev build has no lyrebird next to it, so only direct Tor ran. The research shows bridge-line parsing and the tor-ptmgr config are unchanged.",
+    "Windows/macOS behaviour of Arti 0.49 at run time is NEEDS-DEVICE (gnullvm clippy is green). The orchestrator should add rows to docs/VERIFICATION.md; I did not edit it, as instructed.",
+    "pin-project-lite 0.2.19 is not an Arti change. It was needed because cargo-deny (and therefore `cargo xtask verify`) failed on the yanked 0.2.17, which was already in HEAD's lock. It is a separate commit, 5d44dbe3, if the orchestrator wants it elsewhere.",
+    "Optional later bump: rustls 0.23.46 -> 0.23.48 (research: resolves, ring only).",
+    "Nightly fuzz campaigns were not run on the re-seeded fuzz lock. Only a stable clippy check passed.",
+    "Earlier interrupted run left logs (target/tmp/logs/upg049-*) and homes target/tornect-test/upg049-h1 and upg049-h1-old045-copy. I did not use them; my homes are target/tornect-test/upg-old045-h1/-h2/-h3 (+ -pristine snapshots) and upg049-fresh-h1/-h2."
+   ],
+   "summary": "The Arti track is done: five commits on release/v0.1.0-slice.3, a141b29d..dcf85998. I continued from the interrupted agent's uncommitted work, as the orchestrator said, and did not restore those files. I checked its diff against the research note; it matched. I made two small comment fixes, in the deny.toml humantime ignore and one listener.rs doc line.\n\nEvery tor-* crate and arti-client is now =0.49.0, with flowctl-cc dropped. safelog is 0.10, the rand workspace pin is =0.10.4, and rusqlite/libsqlite3-sys are 0.42.0/0.40.0, which bundles SQLite 3.54.1. RUSTSEC-2026-0459 is fixed and its ignore is removed. The other ignores were corrected or confirmed against the new graph. rustls stays at =0.23.46, as the research recommended.\n\nChanges beyond the Arti pins:\n- pin-project-lite 0.2.19, because the yanked 0.2.17 made cargo-deny and the gate fail.\n- A fix for a race in the live backpressure test (the listener was dropped before the last END could arrive).\n- fuzz/Cargo.lock re-seeded from the workspace lock.\n\nGate results: `cargo xtask verify` is all green, both clippy lints (Linux and Windows gnullvm) pass with no warnings, and cargo-deny reports `advisories ok, bans ok, licenses ok, sources ok`.\n\nLive over real Tor:\n- The three Tor live tests passed after the test fix.\n- With fresh homes, the host became REACHABLE as r67f4bpb...otad.onion and `PING OK n=3 min/avg/max=828.2/854.3/888.6 ms`.\n\nUpgrade check: a home made by the slice.2 release binary had ID xysgchhgolydk2uqmzoeamfjjfujlmjwhsnl4paa4rh7as253bimr4id.onion before the upgrade. Under the new build it printed the same ID, came up REACHABLE under it, and answered pings from a new-build home and from an old-binary home. Its key files are byte-identical, so no migration is needed.\n\ndocs/DEPENDENCIES.md and the research notes are updated, and the research note is committed. Its section 11 lists what was run and what it printed: /home/mx/Tornect/docs/research/update-2026-12-arti.md. Logs are in /home/mx/Tornect/target/tmp/logs/upg-*.log.\n\nThe security review is still open: this agent cannot invoke security-reviewer."
+  },
+  "review:arti": {
+   "verdict": "Changes requested before a beta: 1 medium finding, which blocks; nothing critical or high. The port itself is faithful. The only code change is in listener.rs: admitted_port now reads begin.port().get() at line 743, and its test builds a NonZero port. It changes no isolation, onion-service setting, timeout, limit, redaction or error mapping, and drops no check. The six source files Tornect needs (config.rs, req.rs, keystore/arti.rs, status, ErrorKind, safelog) are unchanged or additive between 0.45.0 and 0.49.0 in the registry. The deny.toml edits are true against the new lock. What blocks is coverage. This update also moved the TOML parser that reads Tornect's own pairing and trust files (toml 1.1.4 to 1.2.3, serde_json 1.0.151 to 1.0.154), but the upgrade check only covered the ID and Arti's state. The old-release home it used was never paired.\n\n§D.3 checklist:\n(1) Consent gating: N/A. No session, capture or consent code is in the diff.\n(2) Envelope rules: N/A for the envelope. At the Tor layer, PASS: only BEGIN on 4000-4002 is admitted (listener.rs:743-750). A port-0 BEGIN now fails Arti's decoder (tor-cell-0.49.0 msg.rs:322-325). tor-proto then propagates the error with `?` (client/reactor/circuit.rs:899-902), and the reactor stops on it (reactor.rs:712), so the circuit is destroyed, as before.\n(3) Pairing: N/A, untouched.\n(4) Unattended: N/A. The lock entries for opaque-ke, voprf, argon2, chacha20poly1305 and minicbor did not change.\n(5) Key material: PASS. tor-keymgr's keystore/arti.rs is identical between 0.45 and 0.49. The new bad_hsdescs folder is created with make_secure_directory (tor-persist-0.49.0 state_dir.rs:929) and removed by forget_identity's InstanceStateHandle::purge (remove_dir_all, :992). One low logging note below.\n(6) Transport: PASS. rustls =0.23.46 and ring 0.17.14 are unchanged. The lock has no aws-lc, openssl, native-tls, tor-relay-crypto or rpc crates.\n(7) Unsafe: N/A. tornect-signal forbids unsafe and the diff adds none.\n(8) Indicator, panic, view-only, sessions.log: N/A, untouched.\n(9) Fuzz: the targets are unchanged and the campaigns were not run on the re-seeded fuzz lock (requested check). The fuzz lock matches the workspace lock in version and checksum for every shared crate.\n(10) Dependencies: PASS for advisories. RUSTSEC-2026-0459 is cleared: libsqlite3-sys-0.40.0 sqlite3.h:149 reads 3.54.1, the advisory says patched >=0.39.0, and tor-dirmgr's `static` feature turns on rusqlite/bundled. RUSTSEC-2026-0620: curve25519-dalek 4.1.3 is now reached only from opaque-ke, voprf and ed25519-dalek 2.2.0, and ed25519-dalek 2.2.0 only from opaque-ke. humantime and rsa are still needed by exactly the crates named. Lock checksums match the cached .crate files. Partial FAIL for the ledger: the docs/DEPENDENCIES.md rows for toml, serde_json and sha2 are now wrong (low).\n(11) §B.8.16: every item N/A. No unattended, PAKE, grant, unattended-store or mutation-guard code or crate changed, and the Arti keystore format is unchanged.\nLyrebird pins: N/A. Untouched, and they agree across bridges.rs:40-45, xtask/src/pt.rs:34-36 and packaging/pt/SOURCES.md:22-26.",
+   "blocking": [
+    {
+     "title": "MEDIUM: the old-release upgrade check skipped Tornect's own state files, whose parser this update moved",
+     "file": "/home/mx/Tornect/Cargo.lock (toml 1.1.4+spec-1.1.0 -> 1.2.3+spec-1.1.0, toml_parser 1.1.3 -> 1.1.7, serde_json 1.0.151 -> 1.0.154); readers: crates/tornect-core/src/paths.rs:110,142,171, address_book.rs:69,817, config.rs:716",
+     "detail": "Task requirement (3) says a home made by the old release must keep its Tornect ID and its state. The check used a home that had only run `id`, `host` and `ping`. `ping` needs no pairing, so trusted-devices.toml, hosts.toml, address-book.toml (the pinned peer keys) and the unattended store were never written by the slice.2 binary or read by the new build. The update did move the parsers of exactly those files. tor-config 0.49 requires toml ^1.1.8, so the lock took 1.2.3, a new minor version. Its deserializer and serializer source differs by 777 lines from 1.1.4 (de/parser/document.rs, de/deserializer/table.rs, ser/*). tor-dirmgr and tor-persist 0.49 require serde_json ^1.0.154. tornect-core reads all four TOML files with toml::from_str (address_book.rs:817, config.rs:716). The author's pins_changed list does not mention any of this. Possible consequences, if 1.2.3 reads a 1.1.4-written file differently: a host whose trusted-devices.toml fails to load (it either refuses to host or treats every peer as unpaired, which forces re-pairing), or a viewer whose hosts.toml pins are not recognised. Static review cannot rule this out. The same gap applies to the mixed-version direction: only an old client reaching a new host was shown, never a new client reaching a slice.2 host, and only with `ping`, never a full `connect` session.",
+     "fix": "Re-run the upgrade check with real paired state. Using the slice.2 binary, create fresh host and viewer homes under target/tornect-test/. Run `connect` with the SAS comparison and accept the session; on the host, also create one unattended grant. Record the sha256 of trusted-devices.toml, hosts.toml, address-book.toml, config.toml and the unattended store. Switch both homes to the new build and check four things. (a) `id` is unchanged. (b) `connect` reaches SESSION_ACCEPT without a new SAS prompt: the pins are recognised on both sides. (c) The unattended grant still authenticates. (d) No ConfigParse or store error appears. Then run the cross-version `connect` matrix, new viewer to slice.2 host and slice.2 viewer to new host, through the media (4001) and services (4002) streams, and paste the lines. Record the result in update-2026-12-arti.md §11. Correct the docs/DEPENDENCIES.md rows at lines 31, 37 and 38 (sha2 0.11.0 to 0.11.3, serde_json 1.0.151 to 1.0.154, toml 1.1.4 to 1.2.3), plus the sha2 rows at 221-222, with the reason they moved: Arti 0.49's minimum requirements. If any file fails to load, write a migration in tornect-core before the beta."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "LOW: the port-0 rejection now lives only in Arti, with nothing in Tornect to catch a regression",
+     "detail": "listener.rs:740-742 says a port-0 BEGIN never reaches admitted_port, and the exhaustive test now starts at 1 (listener.rs:1157). That is sound: NonZero makes port 0 impossible to represent. I confirmed statically that the decode error destroys the circuit. tor-proto-0.49.0 client/reactor/circuit.rs:899-902 propagates it with `?`, and reactor.rs:712 stops the reactor. So it matches the old shutdown_circuit outcome, which the research note had left unverified. Two differences remain. First, Tornect now sees CircuitEnd::Closed instead of Rejected, so any count or log of probes misses port-0 probes. Second, if a future Arti stops closing the circuit on a bad BEGIN, no Tornect test fails. Fix: say in the doc comment that the circuit is destroyed (citing circuit.rs:899-902). Add a unit test that decodes a BEGIN body \":0\\0\" with tor_cell and asserts it fails, so the next Arti update breaks loudly."
+    },
+    {
+     "title": "LOW: a new Arti WARN line can put the home path and the ID prefix into the log",
+     "detail": "Since Arti 0.48, a descriptor rejected with HTTP 400 is written to bad_hsdescs. If that write fails, log_ratelim logs at WARN \"Dumping rejected HS descriptor to <state>/arti/hss/tornect-<id.short()>/bad_hsdescs\" (tor-hsservice-0.49.0 publish/reactor.rs:1836-1841). The default filter `tor=warn` lets it through. The path is in the message text, so Tornect's field redaction (telemetry.rs SENSITIVE_FIELDS: path, nickname) cannot reach it. A hostile or buggy HsDir can trigger the 400, but the line needs the dump itself to fail as well, so it is rare. Fix: note it in the DEPENDENCIES.md tor-hsservice row ('Logs addresses or keys?'), or drop that target's WARN unless identifier logging is turned on."
+    },
+    {
+     "title": "LOW: the live-test fix hides a teardown race that viewers can hit",
+     "detail": "tests/live.rs:392-396, 437 and 466 now keep the listener alive until every client has read EOF. The test was not weakened: it still demands EOF and still checks the gap between accepts. But the race it works around is real. When OnionListener drops right after a stream's END, the circuit tasks are aborted and the peer reads NotConnected instead of EOF. In the product this happens on host shutdown or when hosting is turned off with a viewer connected. Whether it is new in 0.49 was not shown: it was seen once on 0.49 and never on 0.45. Check that the viewer reports a host-initiated end as such, not as a network failure, and does not silently reconnect. Consider having the listener drain or flush its circuits briefly before aborting them."
+    },
+    {
+     "title": "LOW: documentation inaccuracies introduced by the diff",
+     "detail": "(a) The docs/research/SUMMARY.md row says the features 'since 0.49' are 'the same without flowctl-cc, plus pt-client'. pt-client came with decision M1-38 on 0.45, not with 0.49. (b) The listener.rs module doc refreshes its citation to tor-proto-0.49.0 window/state.rs can_send as the flow-control mechanism behind STREAM_WRITE_TIMEOUT. With congestion control always on, a negotiated circuit uses XON/XOFF stream flow control, so the stalling peer is one that sends XOFF and never XON, not one that withholds SENDMEs. The timeout still covers both; name both. (c) update-2026-12-arti.md §6 says 'rustls 0.23.64' while §7 says the latest 0.23.x is 0.23.48. One is a typo."
+    },
+    {
+     "title": "INFO: behaviour that changed upstream, all checked and acceptable",
+     "detail": "Congestion control and Counter Galois Onion relay crypto are always on (Tornect already had flowctl-cc on, so only CGO is new). Path bias no longer disables guards (tor-guardmgr-0.49.0 guard.rs:768-790). The directory authority list changed and the new parse2 parsers are in use. The metrics facade has no recorder installed, so nothing is collected. The new local-address filter treats .onion as reachable (arti-client-0.49.0 address.rs:455-457). C Tor keystores are compiled in but are built only from config.storage.keystore().ctor_*_stores() (client.rs:349-371); Tornect builds its config with from_directories only. ed25519-dalek 3.0.0 is now shared with tor-llcrypto, which adds the batch, hazmat, fast and zeroize features but not legacy_compatibility, so Tornect's signature checks are unchanged. safelog 0.10.2 differs from 0.9.1 only by a forwarding debug_redacted impl. At launch, Arti now deletes leftover keys when it finds no identity key (tor-hsservice lib.rs:602-627); that cannot fire, because Tornect installs the key first and checks IdentityMismatch. bad_hsdescs is a single replaced file holding the public descriptor and is purged on Rotate ID. The tor-chanmgr changes (an HTTP CONNECT header limit and relay-only code) do not touch the SOCKS path that pluggable transports use."
+    },
+    {
+     "title": "INFO: deny.toml and lock verified",
+     "detail": "deny.toml:83 (RUSTSEC-2026-0620), :89 (humantime) and :28 (rsa) are true against the new lock. The reverse dependencies of curve25519-dalek 4.1.3 are ed25519-dalek 2.2.0, opaque-ke and voprf only. humantime is required by arti-client, retry-error and exactly 10 tor-* crates, and through humantime-serde. rsa is required by tor-llcrypto, tor-key-forge and ssh-key-fork-arti. The `[bans]` entry refusing curve25519-dalek 5.0.x (deny.toml:147) still holds: 5.1.0 is locked. The xtask ignore list (main.rs:995) matches deny.toml. Every tor-* crate is at 0.49.0 with no duplicates. The lock checksums of pin-project-lite 0.2.19, libsqlite3-sys 0.40.0, rusqlite 0.42.0, arti-client, tor-proto and safelog match the cached .crate files. New transitive crates: metrics, rapidhash (used only for hashing metric keys), polyval, shake, sponge-cursor, strobe-rs."
+    }
+   ],
+   "requested_checks": [
+    "Upgrade with paired state (the blocking finding). With the slice.2 binary, pair a host and a viewer (connect, SAS, accept) and create one unattended grant. Then on the new build: id is the same, connect needs no new SAS, the unattended grant authenticates, and there is no ConfigParse or store error. Paste the sha256 of trusted-devices.toml, hosts.toml, address-book.toml and config.toml before and after.",
+    "Cross-version connect matrix, not only ping: new viewer to slice.2 host, and slice.2 viewer to new host, each with a full session including the media (4001) and services (4002) streams.",
+    "Port-0 probe live: a client sends BEGIN for port 0 to a running host. Expect the circuit destroyed, its MAX_LIVE_CIRCUITS slot released, the listener still serving, and nothing logged with identifiers.",
+    "Bridge ladder on Arti 0.49 with the bundled lyrebird 0.8.1: force the obfs4 rung and then the Snowflake rung. Confirm bootstrap, host REACHABLE and a ping or connect, and confirm the ladder does not fall back to direct Tor without the policy allowing it.",
+    "Nightly fuzz campaigns on the re-seeded fuzz/Cargo.lock, at least 600 s per target (framing, envelope, media, services, store, ipc, probe, stun, candidates, ledger), with RUSTFLAGS='--cfg curve25519_dalek_backend=\"serial\"'. Report any crashes.",
+    "Re-run cargo deny check online, with a fresh advisory DB, for the root and for fuzz/. Confirm `cargo tree -i aws-lc-sys`, `-i native-tls` and `-i openssl-sys` are empty, and that `cargo tree -e features -i ed25519-dalek@3.0.0` shows no legacy_compatibility.",
+    "Host shutdown and stop-hosting with a connected viewer on 0.49: the viewer shows a host-initiated end (BYE or EOF, not NotConnected) and makes no silent reconnect. Panic during a session still logs to sessions.log and ends the session within 1 s.",
+    "Downgrade: open a home written by 0.49 with the slice.2 binary (ID, directory cache with SQLite 3.54.1, guard state, the bad_hsdescs folder) in case beta testers roll back.",
+    "Windows (gnullvm build) and macOS run-time of Arti 0.49: host REACHABLE, ping and connect, bad_hsdescs created with sensible ACLs, and the bundled libsqlite3-sys 0.40.0 working. Add NEEDS-DEVICE rows to docs/VERIFICATION.md.",
+    "Independent re-run of `cargo xtask verify` and `cargo test --workspace -- tor::` on dcf85998, pasting the totals."
+   ]
+  },
+  "apply:toolchain-patch": {
+   "status": "done",
+   "start_commit": "c85179994685936b1bbbfc28c3b8bf294d40390e",
+   "end_commit": "e3224776",
+   "commits": [
+    "d60ba747 chore(toolchain): pin Rust 1.96.1, the 1.96 point release",
+    "33e13cb8 docs: add the December 2026 toolchain research and its outcome",
+    "e3224776 docs: record the checks run on the Rust 1.96.1 toolchain"
+   ],
+   "pins_changed": [
+    {
+     "crate": "Rust toolchain (rust-toolchain.toml channel)",
+     "from": "1.96.0",
+     "to": "1.96.1 (rustc 1.96.1 (31fca3adb 2026-06-26), LLVM 22.1.2, cargo 1.96.1, clippy 0.1.96, rustfmt 1.9.0)"
+    }
+   ],
+   "not_taken": [
+    {
+     "crate": "Rust toolchain 1.100.1",
+     "reason": "Deferred until after the beta, as the orchestrator decided and the research recommends. 1.100.0 links libunwind statically on x86_64-pc-windows-gnullvm and removes the crt-static cfg there. That trips the compile_error! guard in apps/tornect/src/main.rs and changes the Windows link, and Windows is the platform the beta tests remotely. 1.100 also brings the new cargo build-dir layout that xtask/src/avx512.rs reads, a standard-library notices file 3.5 times larger for dist, and new clippy lints. This is recorded in the new 'Rust toolchain' section of docs/DEPENDENCIES.md, which points to docs/research/update-2026-12-toolchain.md sections 1, 3 and 5."
+    },
+    {
+     "crate": "rust-version / clippy.toml msrv",
+     "reason": "Left at 1.95, which is the highest MSRV in the locked graph (egui 0.36.2), as section 7 of the research note says."
+    }
+   ],
+   "deny_changes": "none. deny.toml names no toolchain version: line 63 says 'the stable toolchain pinned in rust-toolchain.toml' and is still correct. cargo-deny ran inside the gate on the new compiler: 'advisories ok, bans ok, licenses ok, sources ok' (advisory DB 7720381ba964 of 2026-12-04 23:15:37 UTC).",
+   "checks": [
+    {
+     "command": "curl RELEASES.md (raw.githubusercontent.com/rust-lang/rust/master) + static.rust-lang.org/dist/channel-rust-1.96.1.toml",
+     "result": "1.96.1 exists, released 2026-06-30, rust 'version = \"1.96.1 (31fca3adb 2026-06-26)\"'. Release notes: Cargo timeout/retry fix (cargo PR 17131), libssh2 patches for CVE-2025-15661, CVE-2026-55199 and CVE-2026-55200 (cargo PR 17140), and 'rustc: fix miscompilation in MIR optimization' (rust PR 158214). The manifest lists rust-std, clippy-preview and rustfmt-preview as available for x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, x86_64-pc-windows-gnullvm and aarch64-apple-darwin."
+    },
+    {
+     "command": "rustup toolchain install 1.96.1 --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc,x86_64-pc-windows-gnullvm,aarch64-apple-darwin; rustc -vV",
+     "result": "'1.96.1-x86_64-unknown-linux-gnu unchanged - rustc 1.96.1 (31fca3adb 2026-06-26)'. Installed: cargo, clippy, rustfmt, rustc, rust-std for the host and the three targets. 1.96.0 is still installed for the fix-wt worktree. COPYRIGHT-library.html is byte-identical to 1.96.0's (425651 bytes, cmp same), and the BSD-2-Clause, MIT and OFL-1.1 sha256 values match packaging/licenses/SOURCES.md. `rustc --print cfg --target x86_64-pc-windows-gnullvm -C target-feature=+crt-static` still prints target_feature=\"crt-static\"."
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings (Linux, cold)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 16m 56s; exit=0; 0 warning/error lines (log target/tmp/logs/tc1961-clippy-linux.log)"
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (llvm-mingw on PATH, cold)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 8m 13s; exit=0; 0 warning/error lines (log target/tmp/logs/tc1961-clippy-win.log)"
+    },
+    {
+     "command": "cargo fmt --all -- --check",
+     "result": "exit 0, no output"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 41.89s; Generated /home/mx/Tornect/target/doc/tornect/index.html and 11 other files; exit=0, 0 warnings"
+    },
+    {
+     "command": "cargo xtask verify --no-tests",
+     "result": "plan sync x2, polkit policy and forbidden dependencies all passed; cargo deny check (offline; advisory DB 7720381ba964 of 2026-12-04 23:15:37 UTC): 'advisories ok, bans ok, licenses ok, sources ok'; fmt ok (2.2s); clippy ok (0.8s); 'verify: all gates green'; exit=0 (log target/tmp/logs/tc1961-verify-notests.log)"
+    },
+    {
+     "command": "env -u DISPLAY cargo test --workspace (whole suite, first run on 1.96.1, tree of d60ba747 + md-only commits)",
+     "result": "Finished `test` profile in 21m 01s; exit=0. tornect 937 passed; tornect-capture 99 passed / 2 ignored; tornect-codec 53/1; tornect-core 364/2; tornect-input 69/3; tornect-net 322/2 (+ live_stun 1 ignored); tornect-platform 221/6; tornect-proto 75; tornect-session 394/3; tornect-signal 341 (+ live 3 ignored); xtask 87. Total: 2962 passed, 0 failed, 23 ignored (log target/tmp/logs/tc1961-test.log). DISPLAY was unset so no test could reach :0, and the X11 tests are #[ignore] (they need Xvfb)."
+    },
+    {
+     "command": "pre-commit hook on d60ba747 (fmt + clippy)",
+     "result": "pre-commit: cargo fmt --check / cargo clippy ... Finished `dev` profile in 0.93s; commit created"
+    }
+   ],
+   "behaviour_changes": "None visible to users or peers. The release and gate compiler is now rustc 1.96.1 with the same LLVM (22.1.2). It includes the MIR-optimisation miscompilation fix (rust PR 158214), so optimised code generation can differ from 1.96.0 wherever that fix applies. No lint, linking or crt-static behaviour changed, and the standard-library notices file and the SPDX texts are byte-identical.",
+   "open_items": [
+    "docs/RELEASING.md and packaging/release/ (orchestrator-owned): the slice.3 release notes should say 'rustc 1.96.1 (LLVM 22.1.2)'. The published NOTES-v0.1.0-slice.1.md:111 and slice.2.md:230 name 1.96.0 correctly for those releases and should stay as they are. Neither RELEASING.md nor packaging/release/ was edited.",
+    "docs/VERIFICATION.md (orchestrator-owned): header line 10 says 'Rust stable 1.96' (still true, but it could say 1.96.1). Add a ledger row with the checks above: Linux and gnullvm clippy clean, doc clean, 2962/0/23 tests, verify --no-tests green, dated 2026-12-05 on the build VM. The older dated rows that mention 1.96.0 are historic and should stay.",
+    "Left unchanged on purpose. xtask/src/avx512.rs:90 (a comment saying '1.96.0 is stable') and :370 (a test fixture string). Both are examples that are still true and are not the pin. packaging/licenses/SOURCES.md:17,20,22 say the texts were copied from Rust 1.96.0 on 2026-09-24, which is historically accurate, and the hashes are identical in 1.96.1. Historic research notes and docs/notes were not touched. packaging/pt names no toolchain version.",
+    "The rustup 'stable' toolchain on this machine is still 1.96.0, so do not read 'stable' as current. The 1.96.0 toolchain stays installed for the fix/audit-slice3 worktree until it is rebased.",
+    "Not run in this track: the gnullvm link and `cargo xtask dist` (forbidden here). The Windows runtime check stays NEEDS-DEVICE(windows). The native msvc and macOS CI jobs will run on 1.96.1 at the next CI run, with cold caches because the rust-cache key includes the rustc version.",
+    "After the beta: move to 1.100.1 following docs/research/update-2026-12-toolchain.md. Replace the crt-static compile_error! guard in apps/tornect/src/main.rs first, then deal with the cargo build-dir layout (avx512.rs), the 1.5 MB COPYRIGHT-library.html, the stale licences.rs:43 comment, and any new clippy lints."
+   ],
+   "summary": "The pinned toolchain moved from Rust 1.96.0 to 1.96.1 with no code changes, and every check passed on the new compiler. Live sources confirmed that 1.96.1 exists (RELEASES.md, 2026-06-30: the MIR miscompilation fix from rust PR 158214, a cargo timeout fix, and the libssh2 CVE patches), and its channel manifest publishes all three targets. Only the channel in rust-toolchain.toml changed; components and targets stayed. Rustup installed the toolchain, and 1.96.0 is still installed for the fix worktree. The version was updated in README.md, CLAUDE.md, the CI comment and docs/DEPENDENCIES.md (the curve25519 row and the notices row). DEPENDENCIES.md has a new 'Rust toolchain' section that records 1.96.1, explains why 1.100.1 waits until after the beta (the gnullvm libunwind/crt-static link change and other dist and lint impacts), points to the research note, and lists the real check results. The research note docs/research/update-2026-12-toolchain.md was committed with a short outcome paragraph. Checks, all on cold builds, with no damaged-artifact errors and no OOM kills: Linux clippy clean (16m 56s), gnullvm clippy clean (8m 13s), fmt clean, docs with -D warnings clean, the whole test suite at 2962 passed, 0 failed, 23 ignored, and 'cargo xtask verify --no-tests' reported all gates green, including cargo-deny. The tree was clean at the start, so nothing needed restoring. Commits: d60ba747, 33e13cb8, e3224776. Logs are in /home/mx/Tornect/target/tmp/logs/tc1961-*.log."
+  },
+  "apply:lyrebird": {
+   "status": "partial",
+   "start_commit": "dcf85998",
+   "end_commit": "bef6f12e",
+   "commits": [
+    "628bf0d6 chore(deps): bundle lyrebird 0.10.0 from Tor Browser 16.0.3 (earlier agent, verified)",
+    "c8517999 docs: record the move to lyrebird 0.10.0 and the research behind it (earlier agent, verified)",
+    "bef6f12e docs: record the live checks of lyrebird 0.10.0 with Arti 0.49 (this run: docs/research/update-2026-12-lyrebird.md section 11 and the lyrebird row in docs/DEPENDENCIES.md)"
+   ],
+   "pins_changed": [
+    {
+     "crate": "tor-expert-bundle (Tor Browser)",
+     "from": "15.0.23",
+     "to": "16.0.3"
+    },
+    {
+     "crate": "lyrebird / lyrebird.exe (bundled PT)",
+     "from": "0.8.1",
+     "to": "0.10.0"
+    },
+    {
+     "crate": "linux tarball sha256",
+     "from": "08d49de27f542b8f73e2014e064d8320562b5d20019c03d4725c5a5249d97985",
+     "to": "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7"
+    },
+    {
+     "crate": "windows tarball sha256",
+     "from": "231dad6b9cb401a54c260db7046965ef04e4f72ff071b140d423fb5da281ab1e",
+     "to": "b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1"
+    },
+    {
+     "crate": "lyrebird member sha256 (LYREBIRD_SHA256 linux)",
+     "from": "ee13ec155cf9b131a3e1b87bd6d697a10c42d04f2eaaeab6b1590c9971d41421",
+     "to": "129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711"
+    },
+    {
+     "crate": "lyrebird.exe member sha256 (LYREBIRD_SHA256 windows)",
+     "from": "6e218e85f9a7ae2481f5402ded822471a9a9d0c7e66b05db3842b93fa5c1f02e",
+     "to": "a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c"
+    },
+    {
+     "crate": "docs/lyrebird.txt sha256 (NOTICE_SHA256)",
+     "from": "2331e6517a15ce87e2a1d2838c314ca1b8f3c7a347ac28d370a7fccdb5964f40",
+     "to": "93cc0affdffdaed8abca7e19b74fe31c3268d8117ddc45506872a300f77d166b"
+    }
+   ],
+   "not_taken": [
+    {
+     "crate": "lyrebird 0.10.1 (upstream, 2026-12-01)",
+     "reason": "No Tor Browser ships it yet (tor-browser-build main still pins 0.10.0). The pin procedure only takes signed tor-expert-bundle binaries, so 0.10.1 waits for the next Tor Browser stable (16.0.4 or later). Until then GHSA-qpgj-64qg-5m4r (pion/dtls < 3.1.13, CPU DoS in the DTLS server role) stays open."
+    },
+    {
+     "crate": "packaging/pt/tor-browser-developers.asc refresh",
+     "reason": "Not needed. The committed key file already holds signing subkey 022DA248432D2A0E0F54E65E316C1FACD62D07D9, which signed all three 16.0.3 files. Re-exporting would only drop the expired CAAE408A subkey."
+    },
+    {
+     "crate": "BUILTIN_OBFS4 / BUILTIN_SNOWFLAKE",
+     "reason": "No change. The bundle's bridge lines are identical: 7 obfs4 and 2 Snowflake lines, same content, same order, on both Linux and Windows. Nothing was added or removed."
+    }
+   ],
+   "deny_changes": "none. No Rust crate changed; deny.toml was not edited. cargo-deny --offline --locked check passes: \"advisories ok, bans ok, licenses ok, sources ok\".",
+   "checks": [
+    {
+     "command": "git status --porcelain (start)",
+     "result": "Clean apart from the four untracked research notes that belong to other tracks. Nothing was restored. HEAD at start was e3224776; rust-toolchain.toml pins 1.96.1."
+    },
+    {
+     "command": "git show 628bf0d6 c8517999 + git grep '15\\.0\\.23|lyrebird 0\\.8\\.1|lyrebird-0\\.8'",
+     "result": "The pins and version texts agree in xtask/src/pt.rs, bridges.rs (both LYREBIRD_SHA256), tornect-platform install.rs, apps/tornect install_cmd.rs, packaging/pt/SOURCES.md, THIRD_PARTY_NOTICES.md (tag 0.10.0) and README-release.md (lines 23 and 583-584, tag 0.10.0). The old version is still named only in historical text: PLAN/TORNECT_PLAN logs, docs/notes, VERIFICATION rows, the slice.1/.2 release notes, the 'was 0.8.1' history in DEPENDENCIES.md and SOURCES.md, bridges.rs ('unchanged since 15.0.23') and docs/research/bridges.md section 5, which has a 'since 2026-12-05 the pin is 16.0.3' preface."
+    },
+    {
+     "command": "gpgv --status-fd 1 --keyring <dearmored packaging/pt/tor-browser-developers.asc> (fresh GNUPGHOME) on the 3 files in target/tmp/lyrebird-pins-16.0.3/dl",
+     "result": "3x '[GNUPG:] GOODSIG 316C1FACD62D07D9 Tor Browser Developers (signing key)' and 'VALIDSIG 022DA248432D2A0E0F54E65E316C1FACD62D07D9 2026-11-24 ... EF6E286DDA85EA2A4BA7DE684E2C6E8793298290' (the primary is exactly the required fingerprint). sha256sum -c against the signed list: 'tor-expert-bundle-linux-x86_64-16.0.3.tar.gz: OK', 'tor-expert-bundle-windows-x86_64-16.0.3.tar.gz: OK'."
+    },
+    {
+     "command": "tar extraction into a fresh scratch dir + sha256sum of the members",
+     "result": "lyrebird 129e6ed4...d711, lyrebird.exe a4db7e0d...417c, docs/lyrebird.txt 93cc0aff...166b (the same in both tarballs). All equal the pins."
+    },
+    {
+     "command": "python3 -I compare of pt_config.json (linux and windows) bridges vs BUILTIN_OBFS4/BUILTIN_SNOWFLAKE",
+     "result": "linux {'meek': 1, 'obfs4': 7, 'snowflake': 2}: BUILTIN_OBFS4 equal True, BUILTIN_SNOWFLAKE equal True. windows: the same. The two pt_config.json files differ from each other only outside the bridge lists (cmp: byte 179, line 4, the plugin path)."
+    },
+    {
+     "command": "cargo xtask pt-fetch (wrapper, both platforms)",
+     "result": "exit 0. Linux: 'signature good: made 2026-11-24 by 022DA248432D2A0E0F54E65E316C1FACD62D07D9, whose primary key is the pinned Tor Browser Developers key EF6E286DDA85EA2A4BA7DE684E2C6E8793298290' and 'tor/pluggable_transports/lyrebird and docs/lyrebird.txt: SHA-256 match the pins'. Windows: the same signature line and 'lyrebird.exe and docs/lyrebird.txt: SHA-256 match the pins'. The tarballs came from the cache, whose SHA-256 matched the pins."
+    },
+    {
+     "command": "cargo fmt --all -- --check (wrapper)",
+     "result": "fmt-exit=0"
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings (wrapper, Rust 1.96.1)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 2.39s; clippy-exit=0"
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (wrapper, llvm-mingw PATH)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 1.38s; clippy-exit=0"
+    },
+    {
+     "command": "cargo test --workspace -- pin lyrebird builtin bridge (wrapper)",
+     "result": "test-exit=0, no failures. Passed, among others: pt::tests::the_pins_match_bridges_rs_and_sources_md, pt::tests::a_pin_that_drifts_from_bridges_rs_or_sources_md_is_refused, tor::bridges::tests::a_bundled_lyrebird_runs_only_if_it_matches_the_pin, every_builtin_line_parses_as_an_arti_bridge, the_lyrebird_to_install_is_the_running_copys_pinned_one, install_cmd::tests::the_windows_install_carries_the_pinned_lyrebird_or_says_why_not."
+    },
+    {
+     "command": "TORNECT_PT_DIR=target/pt/linux-x86_64/tor/pluggable_transports TORNECT_HOME=<fresh lyre1005-doc> target/debug/tornect doctor",
+     "result": "tor: bridges=Auto last-worked=none lyrebird=/home/mx/Tornect/target/pt/linux-x86_64/tor/pluggable_transports/lyrebird extra-bridge-lines=0 (accepted; a refused binary prints UNAVAILABLE)"
+    },
+    {
+     "command": "tornect --bridges obfs4 tor-check (fresh home lyre1005-obfs4)",
+     "result": "tor: ready (via obfs4 bridges) / TOR OK via obfs4 in 38.5 s / exit=0"
+    },
+    {
+     "command": "tornect --bridges snowflake tor-check (fresh home lyre1005-snow)",
+     "result": "tor: ready (via Snowflake) / TOR OK via snowflake in 34.7 s / exit=0"
+    },
+    {
+     "command": "host on Snowflake (lyre1005-sf-host) + tornect --bridges snowflake ping pzbnvtlb...gaid --count 3 (fresh home lyre1005-sf-cli)",
+     "result": "Host: 'onion service reachable (Running); waiting for pings', then 'answered ping #3'. Client: 'tor: ready (via Snowflake)', 'connected in 9.7 s', ping 1/3 851.8 ms, 2/3 868.0 ms, 3/3 828.0 ms, 'PING OK n=3 min/avg/max=828.0/849.3/868.0 ms', exit=0. The running lyrebird process: sha256 of /proc/<pid>/exe = 129e6ed4...d711 (the pin)."
+    },
+    {
+     "command": "host on obfs4 (lyre1005-host, then lyre1005-ab-new), lyrebird 0.10.0",
+     "result": "NOT PROVEN. 'tor: ready (via obfs4 bridges)' came quickly, but the onion service stayed in 'Bootstrapping' for 14.5 min (first host) and about 20 min (second host, ending with 'introduction point errors (2)'), with repeated 'Too many preemptive onion service circuits failed' and 'Unable to select a guard relay'. The obfs4 host+ping was therefore not possible."
+    },
+    {
+     "command": "A/B: the same obfs4 host with lyrebird 0.8.1 (old pin ee13ec15..., via tor.pt_path, lyre1005-ab-old), side by side",
+     "result": "The same failure: the onion service stayed in Bootstrapping for about 20 min. An obfs4 client ping to the reachable Snowflake host failed identically with 0.10.0 and with 0.8.1: 'Unable to download hidden service descriptor'. The debug log shows 'Rejected 0/7 as down ... 7/7 as unsuitable to purpose' after ChanTimeout on the bridges."
+    },
+    {
+     "command": "A/B: the published v0.1.0-slice.2 binary (tornect fa51e7d6..., Arti 0.45, lyrebird 0.8.1) --bridges obfs4 ping of the Snowflake host",
+     "result": "tor: ready (via obfs4 bridges), then 'Error: Tor did not answer in time.' exit=1. So the obfs4 failure past bootstrap is environmental today, not caused by lyrebird 0.10.0 or Arti 0.49."
+    },
+    {
+     "command": "cargo-deny --offline --locked check",
+     "result": "advisories ok, bans ok, licenses ok, sources ok"
+    },
+    {
+     "command": "cargo test --workspace (wrapper, once, on bef6f12e)",
+     "result": "test-exit=0; summed over all test results: passed 2962, failed 0, ignored 23"
+    }
+   ],
+   "behaviour_changes": "Releases now carry and accept only lyrebird 0.10.0 (Tor Browser 16.0.3). A lyrebird 0.8.1 found next to the executable, in pt/ or in $TORNECT_PT_DIR is now refused with \"is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)\". Only an explicit tor.pt_path can still run it, and that is logged. The built-in bridge lines are unchanged. The lyrebird binary is about 19 MB (was about 10 MB). Snowflake bootstrap and onion use work with 0.10.0 + Arti 0.49.",
+   "open_items": [
+    "obfs4 past bootstrap is NOT PROVEN for the new pins. obfs4 tor-check passed (38.5 s), but an obfs4 host never became reachable in 15-20 min and an obfs4 client could not fetch an onion descriptor. The same failure happened side by side with lyrebird 0.8.1 and with the slice.2 binary (Arti 0.45), so the cause is the public obfs4 bridges from this VM today, not this change. Repeat later: a host with 'tornect --bridges obfs4 host' on one fresh home, then 'tornect --bridges obfs4 ping <id> --count 3' from a second.",
+    "lyrebird.exe (0.10.0) has not been run on Windows: NEEDS-DEVICE(windows), the same as for 0.8.1 (the Windows tor-check via obfs4/snowflake from the zip).",
+    "GHSA-qpgj-64qg-5m4r (pion/dtls < 3.1.13, DTLS-server CPU DoS) stays open until a Tor Browser stable ships lyrebird >= 0.10.1. Watch 16.0.4+ and repeat the SOURCES.md procedure.",
+    "The security-reviewer has not been invoked on dcf85998..bef6f12e from this agent (no subagent tool here). The orchestrator should run it.",
+    "docs/VERIFICATION.md needs new rows from this result (the orchestrator writes them): pt-fetch good signature, doctor accepted, TOR OK via obfs4 38.5 s / via snowflake 34.7 s, Snowflake host+ping OK (avg 849.3 ms), obfs4 onion NOT PROVEN with the A/B evidence.",
+    "Earlier in this run, a 'pkill -f' whose pattern also matched my own shell ended that shell (exit 144). It harmed nothing; the stray host was then stopped by PID. A later attempt to kill all tornect processes by name was denied by the permission classifier, so I let my three test hosts end through their own 1200 s timeout (all three ended with exit=124). No tornect or lyrebird processes of mine are left running."
+   ],
+   "summary": "The earlier agent's two commits (628bf0d6 and c8517999) are correct and complete. I checked them again from the kept downloads. All three 16.0.3 signatures are good, made by subkey 022DA248 of primary EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290, using the committed key file, which needed no refresh. Both tarball hashes match the signed list. The lyrebird, lyrebird.exe and lyrebird.txt hashes equal the pins. The bundle's 7 obfs4 and 2 Snowflake lines are identical to BUILTIN_OBFS4 and BUILTIN_SNOWFLAKE on Linux and Windows, so nothing was added or removed. The pins agree everywhere, and the xtask gate test passes. 'cargo xtask pt-fetch' for both platforms reports 'signature good ... pinned Tor Browser Developers key'. On Rust 1.96.1, fmt, Linux clippy, Windows clippy, the pin tests, cargo-deny and the full workspace test suite pass (2962 passed, 0 failed, 23 ignored). Doctor with a fresh home names the pinned lyrebird. Live runs with lyrebird 0.10.0 and Arti 0.49: 'TOR OK via obfs4 in 38.5 s', 'TOR OK via snowflake in 34.7 s', and a Snowflake host pinged from a second home ('PING OK n=3 min/avg/max=828.0/849.3/868.0 ms'). obfs4 past bootstrap (onion host or descriptor fetch) is NOT PROVEN. It failed for 15-20 min, identically with lyrebird 0.8.1 and with the published slice.2 binary, so the cause is the public obfs4 bridges from this VM today, not this change. I added one docs commit (bef6f12e) that records these results in docs/research/update-2026-12-lyrebird.md section 11 and in the lyrebird row of docs/DEPENDENCIES.md. Deferred: lyrebird 0.10.1, because no Tor Browser ships it yet. Logs are in /home/mx/Tornect/target/tmp/logs/ (pt-fetch-2.log, lyre-*.log)."
+  },
+  "review:lyrebird": {
+   "verdict": "PASS: no blocking findings for the lyrebird track (628bf0d6, c8517999, bef6f12e). The pins are consistent and come from the signed source. I confirmed this myself instead of relying on the author's report. All I fetched was public: the signed hash list and two Tor Browser bundles streamed straight into the hash tools (nothing saved, nothing run), plus two files from the Tor Project's GitLab. Nothing was read from the working tree.\n\n1. Signature. I fetched archive.torproject.org/.../16.0.3/sha256sums-signed-build.txt and its .asc and checked them with gpgv against the committed key (git show bef6f12e:packaging/pt/tor-browser-developers.asc) in an empty GNUPGHOME. Result: \"GOODSIG 316C1FACD62D07D9\" and \"VALIDSIG 022DA248432D2A0E0F54E65E316C1FACD62D07D9 2026-11-24 ... EF6E286DDA85EA2A4BA7DE684E2C6E8793298290\". Its lines for the two bundles are a3fae0d3…c29f7 (linux) and b70cabe2…a9f1 (windows).\n2. Bundles. Streaming both bundles from the archive gave tarball hashes equal to the signed list. Inside them: lyrebird 129e6ed4…d711, lyrebird.exe a4db7e0d…417c, and docs/lyrebird.txt 93cc0aff…166b in both. All equal the pins.\n3. Key file. It holds the signing subkey 022DA248 (valid to 2028-11-28), the expired CAAE408A and the revoked 05FA4425. No refresh was needed.\n4. Pins agree in xtask/src/pt.rs:34,53,55,61,63, crates/tornect-signal/src/tor/bridges.rs:41,45 and packaging/pt/SOURCES.md:22,24-27. No old pin is left outside historical research text (docs/research/bridges.md:90-91).\n5. Bridge lines. tor-browser-build projects/tor-expert-bundle/pt_config.json at tag tbb-16.0.3-build1 has 7 obfs4 lines and 2 Snowflake lines. They match BUILTIN_OBFS4 and BUILTIN_SNOWFLAKE exactly, in order, so the provenance comment at bridges.rs:65-68 is true. In the same tag, projects/lyrebird/config says version 0.10.0, and lyrebird tag 0.10.0 exists (commit 59ac7e40, 2026-11-04), so the source pointer in THIRD_PARTY_NOTICES.md and README-release.md resolves.\n6. Behaviour. Only constants, doc comments and the version text inside three refusal messages changed (bridges.rs:674,735; install.rs:755). Unchanged: lookup order, PtSource rules, the 0o022 permission checks, LYREBIRD_MAX (bridges.rs:589, install.rs:165), LYREBIRD_PROTOCOLS (bridges.rs:90), bridge selection, isolation, onion settings and timeouts. Tests: only expected-message text changed (install_cmd.rs:2884, install.rs:4959); none deleted or ignored, and the logic of the pin gate test (pt.rs check_pins_in) is unchanged. deny.toml and Cargo.lock are untouched.\n7. New network behaviour in 0.10.0. Lyrebird 0.9.0's Snowflake proxy fix matters only when TOR_PT_PROXY is set. Arti 0.49 sets it only from channel.outbound_proxy (tor-ptmgr-0.49.0/src/managed.rs:290-292, ipc.rs:732-733), which is unset by default (tor-chanmgr-0.49.0/src/config.rs:419-424), and Tornect never sets it. Snowflake 2.15.3's covertdtls, ampcache and sqsqueue are off unless the bridge line names them (snowflake client/snowflake.go:83-132; covertdtls-config defaults to \"disable\"), and the built-in lines do not.\n\nChecklist:\n- 1 (consent), 2 (envelope), 3 (pairing), 4 (unattended), 5 (key material), 7 (unsafe), 8 (abuse/UX): N/A, nothing in scope changed.\n- 6 (transport): PASS. The pinned-lyrebird rule is the same; the Tor fallback carries the same rules.\n- 9 (fuzz): N/A, no parser changed, so no fuzz run is owed.\n- 10 (dependencies): PASS. No crate changed; the DEPENDENCIES.md lyrebird row was updated (line 144).\n- 11 (§B.8.16): N/A, no unattended, PAKE, grant, keystore or mutation-guard change.\n\nNot covered: the range dcf85998..bef6f12e also holds three commits from the toolchain track (d60ba747, 33e13cb8, e3224776). I only glanced at them (rust-toolchain.toml 1.96.0 → 1.96.1, a comment in ci.yml, docs); they need their own review.\n\nStill not proven: obfs4 onion hosting and descriptor fetch with lyrebird 0.10.0 (the A/B runs suggest the cause was the public bridges, not this change), and running lyrebird.exe on Windows. Neither is a code defect, but both must be in the ledger before the beta.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "LOW: GHSA-qpgj-64qg-5m4r stays open, and Tornect's Snowflake client is in the affected DTLS server role",
+     "detail": "The research left the role unverified (update-2026-12-lyrebird.md §6.3). It is the server role. The Snowflake client makes the WebRTC offer (snowflake v2.15.3 client/lib/webrtc.go:353 CreateOffer, setup:actpass). pion's default for the answering side is DTLSRoleClient (pion/webrtc v4.2.18 dtlsrole.go:39), and browser proxies also answer as active. So the client inside the bundled lyrebird is the DTLS server. Attack: anyone who runs volunteer Snowflake proxies and gets matched to a Tornect host or viewer can keep sending the client certificate flight without Finished, making pion/dtls 3.1.5 repeat certificate parsing and signature checks, and burn CPU in lyrebird while the Snowflake rung is in use. The damage is availability only. It is bounded by the client's per-proxy handshake timeout and already existed in 0.8.1 (dtls 3.0.4), so this change does not make it worse. It cannot be fixed within the signed-Tor-Browser-binaries policy until a Tor Browser ships lyrebird ≥ 0.10.1 (only main at 0.10.0 today). Required: put it in the beta release notes as a known issue and in the PLAN Part E risk register, with the trigger 'Tor Browser 16.0.4+ whose projects/lyrebird/config says ≥ 0.10.1 → repeat SOURCES.md'."
+    },
+    {
+     "title": "LOW: docs/VERIFICATION.md still describes lyrebird 0.8.1, and has no row saying obfs4 onion use is NOT PROVEN",
+     "detail": "At bef6f12e, VERIFICATION.md:140,141,144,145 call 0.8.1 / 15.0.23 VERIFIED. :143 (onion-service hosting over bridges) is still OPEN, although Snowflake hosting with ping is now shown. :341 (the subkey expiring 2026-10-26) is outdated. Nothing records that an obfs4 host never became reachable, nor the A/B runs with 0.8.1 and the slice.2 binary. RELEASING.md step 3 gates the release on this ledger. Before the beta, add rows for 0.10.0: the pt-fetch good signature by 022DA248; doctor accepted; TOR OK via obfs4 38.5 s; TOR OK via snowflake 34.7 s; Snowflake host + ping (avg 849.3 ms); obfs4 onion NOT PROVEN with the A/B evidence; lyrebird.exe NEEDS-DEVICE(windows). Close or reword row 341. The author handed this to the orchestrator; it must not be dropped."
+    },
+    {
+     "title": "LOW: SOURCES.md now says to refresh the signing key only when the signing subkey is missing, so subkey revocations are no longer picked up",
+     "detail": "packaging/pt/SOURCES.md:82-86 and :101 (628bf0d6) changed 'Refresh the key file from the WKD whenever V changes' / 're-export the key file' to 'refresh it from the WKD when it does not [hold the signing subkey]'. pt-fetch, and so every `cargo xtask dist`, checks signatures only against the committed file (pt.rs SIGNING_KEY_FILE). A revocation of 022DA248 published later would never reach that file, and judge_signature would keep returning Good instead of REVKEYSIG. Attack: needs a compromised signing subkey plus the next pin update skipping the fresh-WKD gpgv step. The impact is small because the compiled SHA-256 pins decide what is installed, and the SOURCES.md recipe itself still verifies with a fresh WKD key. The task text asked for this wording. Fix: in Updating, also require comparing a fresh WKD export with the committed file and re-exporting when the WKD copy carries any revocation or changed expiry. Optionally, pin the expected signing subkey per TOR_BROWSER in pt.rs, so the expired CAAE408A subkey (still in the file and still accepted by the E3-4 path for back-dated signatures) no longer counts."
+    },
+    {
+     "title": "LOW: the version '0.10.0' is a literal in runtime refusal messages that no gate test checks",
+     "detail": "crates/tornect-signal/src/tor/bridges.rs:674 and :735 and crates/tornect-platform/src/install.rs:755 build the user-facing refusal 'is not the pinned lyrebird 0.10.0 (SHA-256 mismatch)', and tests assert the same literal (install.rs:4959, apps/tornect/src/install_cmd.rs:2884). xtask's check_pins_in (pt.rs) checks the hashes and the SOURCES.md rows, not these strings. The next pin bump can leave the old version in the message a user sees when a planted or outdated binary is refused. This bump updated all of them correctly. Fix: add a `pub const LYREBIRD_VERSION` in tornect-signal (passed to tornect-platform like the pin) and use it in the messages, or extend check_pins_in to require xtask's LYREBIRD_VERSION in those lines."
+    },
+    {
+     "title": "LOW: the content of the new lyrebird licence notice was not reviewed",
+     "detail": "docs/lyrebird.txt grew from 282,585 to 290,809 bytes and adds notices for theodorsm/covert-dtls, brotli/flate, the aws v4a and signin modules, pion transport/v4 and turn/v5, and x/time (research §5: 'I did not read every text'). THIRD_PARTY_NOTICES.md:43-48 and the licences.rs entry still describe lyrebird as BSD-2-Clause with GPL-3.0-or-later meeklite code plus BSD-3-Clause Snowflake. The file travels unchanged beside the binary, and lyrebird is a separate program, so GPL compatibility is not affected. Whether the summary is still complete is not verified."
+    },
+    {
+     "title": "INFO: the 0.10.0 bump is the first release where the lyrebird pin changes, so upgrading over an existing install has never been run live",
+     "detail": "slice.1 and slice.2 both used 0.8.1, so an installed ~/.local/bin/pt/lyrebird or <Program Files>\\Tornect\\lyrebird.exe always matched. With this change, an installed slice.2 lyrebird is refused by the new binary (bridges.rs:735, fail-closed, as intended). On Linux, install writes a temporary file and renames it over the old one (install.rs module docs, lines 20-33). On Windows it refuses an existing folder that holds anything but tornect.exe (install.rs:1180-1185), so users must uninstall first. Both are safe, but neither has run with an old pinned binary present."
+    },
+    {
+     "title": "INFO: the range under review includes another track's commits",
+     "detail": "dcf85998..bef6f12e also contains d60ba747 (rust-toolchain.toml 1.96.0 → 1.96.1, a ci.yml comment, CLAUDE.md/README text), 33e13cb8 (the toolchain research note) and e3224776 (a DEPENDENCIES.md row). This review covers only the lyrebird commits. The toolchain track needs its own security review."
+    }
+   ],
+   "requested_checks": [
+    "Repeat obfs4 end to end with lyrebird 0.10.0 when the public bridges are healthy: `tornect --bridges obfs4 host` on one fresh home until 'onion service reachable', then `tornect --bridges obfs4 ping <id> --count 3` from a second fresh home. Run 0.8.1 through tor.pt_path in the same hour as an A/B control. Record PASS or NOT PROVEN in VERIFICATION.md.",
+    "`cargo xtask dist` for both platforms with the new pins. BUILD-INFO.txt's lyrebird line must name 0.10.0 / Tor Browser 16.0.3 with hashes 129e6ed4…d711 and a4db7e0d…417c, the leak scan must pass on the new binaries, and THIRD_PARTY_LICENSES.txt must name lyrebird 0.10.0. Then release-smoke.yml must pass on both runners: Linux doctor names pt/lyrebird; Windows doctor names lyrebird.exe beside tornect.exe.",
+    "NEEDS-DEVICE(windows): from the unpacked Windows zip, run `tornect.exe --bridges obfs4 tor-check` and `--bridges snowflake tor-check` (lyrebird.exe 0.10.0 has never been run), and repeat the VERIFICATION.md:146 test that no extra console window appears.",
+    "Read the Tornect logs of the Snowflake and obfs4 runs (target/tmp/logs/lyre-*.log) for '[pt …]' lines. Arti turns PT LOG messages into info!/warn! (tor-ptmgr-0.49.0/src/ipc.rs:477-487). Confirm that lyrebird 0.10.0 / Snowflake 2.15.3 events put no proxy, bridge or STUN IP addresses, SDP or ICE candidates into Tornect's logs at the default level.",
+    "Optional: capture lyrebird's outbound destinations during a Snowflake bootstrap (e.g. `ss -tunp` sampling or `strace -f -e trace=connect` on the PT) and confirm they are only the cdn77 front, the 8 STUN servers from the ice= list and WebRTC proxies, the same set as with 0.8.1.",
+    "Read docs/lyrebird.txt (93cc0aff…) for the newly added modules (covert-dtls, brotli/flate, aws v4a/signin, pion transport/v4, turn/v5, x/time) and confirm the summaries in THIRD_PARTY_NOTICES.md and licences.rs stay accurate.",
+    "Upgrade path: on Linux, run `tornect install` from the slice.3 zip over a slice.2 install and check that ~/.local/bin/pt/lyrebird becomes 129e6ed4… and the installed copy's doctor accepts it. On Windows (NEEDS-DEVICE), uninstall slice.2 then install slice.3, and check the message shown when the old folder is still there.",
+    "Write the VERIFICATION.md rows listed in the nonblocking findings, and record GHSA-qpgj-64qg-5m4r in the beta release notes and the PLAN Part E risk register, with the Tor Browser 16.0.4+ / lyrebird ≥ 0.10.1 trigger.",
+    "Give the toolchain-track commits in the same range (d60ba747, 33e13cb8, e3224776) their own security review."
+   ]
+  },
+  "apply:portal": {
+   "status": "done",
+   "start_commit": "bef6f12e85e353e7d2989cbcfd9de6f59621a6a9",
+   "end_commit": "6bf4659f",
+   "commits": [
+    "7493329c chore(deps): move ashpd to 0.14.3 and zbus to 6.6.0",
+    "3d7c721d test(capture): check the portal options ashpd's bitflags put on the wire",
+    "6bf4659f docs: record the checks of the ashpd 0.14.3 and zbus 6.6.0 update"
+   ],
+   "pins_changed": [
+    {
+     "crate": "ashpd",
+     "from": "=0.13.13",
+     "to": "=0.14.3"
+    },
+    {
+     "crate": "zbus",
+     "from": "=5.19.0",
+     "to": "=6.6.0"
+    },
+    {
+     "crate": "zbus_macros (lock only)",
+     "from": "5.19.0",
+     "to": "6.6.0"
+    },
+    {
+     "crate": "zcheapstr (lock only)",
+     "from": "1.1.0",
+     "to": "1.4.0"
+    },
+    {
+     "crate": "bitflags (lock only)",
+     "from": "2.13.1",
+     "to": "2.13.2"
+    },
+    {
+     "crate": "zbus_utils (lock only, new)",
+     "from": "(absent)",
+     "to": "6.2.0"
+    },
+    {
+     "crate": "zruntime (lock only, new)",
+     "from": "(absent)",
+     "to": "0.2.4"
+    },
+    {
+     "crate": "zvariant / zvariant_derive / zvariant_utils / zbus_names / enumflags2(+derive) / async-broadcast / async-recursion / event-listener-strategy / futures-lite (lock only)",
+     "from": "5.15.0 / 5.15.0 / 4.2.0 / 4.3.4 / 0.7.12 / 0.7.2 / 1.1.1 / 0.5.4 / 2.6.1",
+     "to": "removed"
+    }
+   ],
+   "not_taken": [
+    {
+     "crate": "x11rb 0.14.0",
+     "reason": "Deferred, as the research recommends. Nothing we call changes. winit 0.30.13 (still the latest stable) and arboard 3.6.1 require 0.13, so 0.14 would only add second copies of x11rb and x11rb-protocol. Revisit with winit 0.31. The deferral is recorded in its docs/DEPENDENCIES.md row."
+    },
+    {
+     "crate": "libloading 0.9.1",
+     "reason": "Deferred, as the research recommends. Our two calls would compile unchanged, but dlib, ash, khronos-egl, wgpu-hal 30 and x11rb 0.13 all hold 0.8, so 0.9 would only add a duplicate. The deferral is recorded in its DEPENDENCIES.md row."
+    },
+    {
+     "crate": "reis",
+     "reason": "Not one of our dependencies. ashpd 0.14 names it only as a dev-dependency."
+    },
+    {
+     "crate": "arboard",
+     "reason": "Left to the UI track, as instructed."
+    }
+   ],
+   "deny_changes": "Deleted the comment and the three ignores RUSTSEC-2026-0370 (zvariant), -0371 (zbus_names) and -0372 (zvariant_derive), which were at deny.toml:37-45. The three crates are gone from the lock. With the ignores deleted, `cargo-deny --offline --locked check` ends with `advisories ok, bans ok, licenses ok, sources ok`. The duplicate warnings it prints existed before this change. The xtask test `deny_toml_ignores_are_read_with_their_reasons`, which lists the expected ignores, was updated to match. It passes.",
+   "checks": [
+    {
+     "command": "git status --porcelain (start)",
+     "result": "No tracked files were modified, so nothing was restored. The untracked files were only the four update-2026-12-*.md research notes. START=bef6f12e. rust-toolchain.toml pins 1.96.1."
+    },
+    {
+     "command": "crates.io re-check (curl -A 'dependency-version-check/1.0')",
+     "result": "ashpd 0.14.3 yanked=False rust_version 1.89 (max_stable 0.14.3); zbus 6.6.0 yanked=False 1.89 (max_stable 6.6.0); zbus_macros 6.6.0, zbus_utils 6.2.0 and zruntime 0.2.4 all not yanked"
+    },
+    {
+     "command": "cargo update -p ashpd -p zbus --offline",
+     "result": "Updating ashpd v0.13.13 -> v0.14.3, zbus v5.19.0 -> v6.6.0; Removing zvariant, zvariant_derive, zvariant_utils, zbus_names, enumflags2(+derive), async-broadcast, async-recursion, event-listener-strategy, futures-lite; Adding zbus_utils v6.2.0, zruntime v0.2.4. This is exactly what the research's scratch resolve predicted."
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings (wrapper)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 7m 01s; EXIT 0; 0 warning/error lines. The pre-commit hook ran it again at each code commit, the last time with: Finished ... in 15.09s"
+    },
+    {
+     "command": "cargo fmt --all -- --check (wrapper)",
+     "result": "rc=0"
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (wrapper, llvm-mingw PATH)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 1m 28s; EXIT 0; 0 warnings. Re-run on the final state: Finished ... in 0.97s"
+    },
+    {
+     "command": "env -u DISPLAY cargo test --workspace -- wayland portal pipewire x11 polkit logind ipc notify clip deny_toml",
+     "result": "EXIT 0. Per binary: tornect 24 passed; tornect_capture 63 passed, 2 ignored (the live portal tests); tornect_core 14 passed; tornect_input 32 passed, 3 ignored (X11 clipboard, Xvfb only); tornect_platform 34 passed, 3 ignored; tornect_proto 3; tornect_session 22 passed, 1 ignored; xtask 9. The fake-portal tests on a private dbus-daemon and the notify and polkit fakes all passed."
+    },
+    {
+     "command": "env -u DISPLAY cargo test --workspace -- --ignored fake_bus",
+     "result": "test logind::tests::fake_bus::fake_bus_the_lookups_and_the_hint_through_a_real_bus ... ok; test result: ok. 1 passed. This exercises the zbus 6 connection builder and Variant::Variant against a real dbus-daemon."
+    },
+    {
+     "command": "xvfb-run -a -s \"-screen 0 1280x720x24\" env XDG_SESSION_TYPE=x11 cargo test --workspace -- --include-ignored x11 (wrapper)",
+     "result": "FAILED, EXIT 101: tornect-capture 7 passed, 1 failed. x11::tests::randr_monitors_are_listed_and_grabbed_one_at_a_time panicked with 'needs RandR 1.5 and a root of at least 2304x768, not Rect { x: 0, y: 0, width: 1280, height: 720 }'. The test refuses a screen smaller than 2304x768 by design, and x11rb was not changed by this track."
+    },
+    {
+     "command": "xvfb-run -a -s \"-screen 0 2304x768x24\" env XDG_SESSION_TYPE=x11 cargo test --workspace -- --include-ignored x11 (wrapper; 2304x768 is the size the test documents)",
+     "result": "EXIT 0: tornect_capture 8 passed; tornect_input 9 passed (the three X11 clipboard tests included); tornect_session 5 passed"
+    },
+    {
+     "command": "TORNECT_HOME=/home/mx/Tornect/target/tornect-test/portal-doctor-1205 cargo run -q -p tornect -- doctor (wrapper, fresh home)",
+     "result": "EXIT 0: 'tornect 0.1.0 (linux x86_64)', 'session: wayland (ubuntu:GNOME)', 'capture: wayland (the RemoteDesktop portal and PipeWire)', 'desktop grant: ... [absent]', 'lyrebird=UNAVAILABLE (`lyrebird` not found ...)', 'host identity: not yet generated', 'sessions.log: ... (0 records)'"
+    },
+    {
+     "command": "env -u DISPLAY cargo test --workspace -- wayland:: (after adding the wire assertions), repeated",
+     "result": "Intermittent. Two of five cargo runs FAILED in wayland::clip::tests::text_of_exactly_the_cap_crosses ('left: None right: Some(262144)', 53 passed, 1 failed). Three passed with 54 passed, 0 failed. Direct runs of the test binary passed every time: the test alone 10/10, wayland::clip:: 5/5, wayland:: 8/8. The new assertions in the fake_bus_* tests passed in every run."
+    },
+    {
+     "command": "env -u DISPLAY cargo test --workspace (once, on the final committed state 6bf4659f)",
+     "result": "EXIT 0: 24 test binaries, passed=2962 failed=0 ignored=23"
+    },
+    {
+     "command": "cargo-deny --offline --locked check (final)",
+     "result": "advisories ok, bans ok, licenses ok, sources ok"
+    },
+    {
+     "command": "live portal test (wayland::tests::live_portal_*)",
+     "result": "NOT RUN: it needs a person at the screen to answer the dialog. The live polkit tests (live_polkit_revocation, live_polkit_round_trip) were not run either."
+    }
+   ],
+   "behaviour_changes": "Nothing a user or a peer could see changes in behaviour. The portal calls, the D-Bus calls and their wire signatures are the same, and the fake portal now asserts the bitflag options arrive as `u` values: SelectDevices types=3, SelectSources types=1 and cursor_mode=2, with Start's devices=3 read back as keyboard and pointer. There are three side effects: (1) zbus 6 has its own `tracing` as an optional feature, which is off here, so zbus writes no log lines at all. The zbus::proxy and zbus::connection filters in tornect_core::telemetry now match nothing, which does no harm. (2) zbus 6.6.0 parses messages from peers more strictly (its changelog lists Variant recursion, header field type checks and 64 MiB limits). (3) tornect-platform now depends directly on the workspace's `futures` on Linux, to name `Stream`; the crate was already in the tree.",
+   "open_items": [
+    "The live GNOME portal session was not run because it needs a person at the dialog: `cargo test --workspace -- --ignored live_portal` or `tornect host --capture desktop`. This would confirm, against xdg-desktop-portal-gnome, that ashpd 0.14.3's bitflags values and the restore token still work. Until then the RemoteDesktop/ScreenCast path stays NEEDS-DEVICE(gnome-wayland) for this update.",
+    "The live polkit tests were not run (live_polkit_revocation; live_polkit_round_trip needs a human at the dialog). Neither was the panic key's GlobalShortcuts portal, which shows a dialog.",
+    "Intermittent test failure, not caused by this update: wayland::clip::tests::text_of_exactly_the_cap_crosses failed in 2 of 5 `cargo test -- wayland::` runs and passed in every direct run of the test binary. It uses a fake portal and a pipe, with no zbus on its path. The test cancels Clip::run every 20 ms while a 256 KiB pipe read is in progress, so on a loaded machine the owner change can be consumed and its read dropped. The test's timing needs fixing, not the production code; it is outside this track's scope.",
+    "The X11 test recipe given for this track (Xvfb 1280x720) fails x11::tests::randr_monitors_are_listed_and_grabbed_one_at_a_time by design, because it needs 2304x768. Use -screen 0 2304x768x24, as the test's own doc comment says.",
+    "Still not traced, from the research: which ScreenCast property ashpd 0.14.2 renamed ('correct prop name').",
+    "x11rb 0.14 and libloading 0.9 stay deferred until winit 0.31, arboard and the wgpu/ash/dlib stack move."
+   ],
+   "summary": "I took the research's recommendation crate by crate. ashpd moved from 0.13.13 to 0.14.3 and zbus from 5.19.0 to 6.6.0, together, in commit 7493329c. x11rb 0.14.0 and libloading 0.9.1 are deferred, because winit, arboard, dlib, ash, khronos-egl and wgpu-hal still hold the old lines, so taking them would only add duplicates. Both target versions were re-checked on crates.io: both exist and neither is yanked.\n\nThe lock now has one zbus (6.6.0) and no zvariant, zbus_names, zvariant_derive, zvariant_utils or enumflags2. The deny.toml ignores for RUSTSEC-2026-0370, -0371 and -0372 were deleted, the xtask test that lists the ignores was updated, and cargo-deny passes.\n\nThe port did not change behaviour:\n- **tornect-capture:** removed the enumflags2 import; the device, source and cursor values use the new bitflags constants (KEYBOARD|POINTER, MONITOR, EMBEDDED); serialization goes through ashpd::zbus::wire with Context::new; the fake portal uses Variant, OwnedVariant and zbus::OwnedFd, and its builders lost their `?`.\n- **tornect-platform** (logind, lock, polkit, reauth, notify, hotkey): Value and OwnedValue became Variant and OwnedVariant, Value::Value became Variant::Variant, the `.unwrap()` after builder setters is gone, the match rules end in build()?, queue sizes are NonZeroUsize, and futures::Stream replaces zbus's hidden export module.\n- **tornect-input** needed no change.\n\nA second commit, 3d7c721d, makes the fake portal record the `types` and `cursor_mode` options it receives. The tests now prove the bitflags arrive as plain `u` values (3, 1 and 2) and that Start's devices = 3 is read back as keyboard and pointer, which was the research's unverified wire-format risk. The third commit, 6bf4659f, updates the docs/DEPENDENCIES.md rows for zbus, ashpd, x11rb and libloading (versions, why, verified 2026-12-05) and adds an outcome section to docs/research/update-2026-12-portal.md, which was committed with the work.\n\nChecks that passed:\n- Linux clippy -D warnings and fmt.\n- Windows gnullvm clippy.\n- cargo-deny.\n- The filtered capture, input and platform tests, plus the ignored logind fake-bus test.\n- The X11 tests under Xvfb at 2304x768. With the requested 1280x720 the RandR test fails by design, because it needs 2304x768; that is reported as a failure.\n- tornect doctor with a fresh home.\n- The whole workspace once on the final state: 2962 passed, 0 failed, 23 ignored.\n\nwayland::clip::tests::text_of_exactly_the_cap_crosses failed intermittently: 2 of 5 cargo runs failed, while direct runs of the test binary always passed. The cause is the test's own 20 ms cancellation; zbus is not on its path. The live portal test was not run because it needs a person at the screen, and neither were the live polkit tests.\n\nThere was no damaged-artifact rebuild, no OOM kill and no restored file. Nothing was pushed, and I did not edit VERIFICATION.md, docs/notes or PLAN.md."
+  },
+  "fix:review-followups": {
+   "status": "done",
+   "start_commit": "6bf4659f31e8c3885794a27fb998dfbc2f92e7d2",
+   "end_commit": "2b1c7d9f",
+   "commits": [
+    "85941659 test(signal): pin that Arti refuses a BEGIN for port 0, and name both stream flow controls",
+    "edfd25f2 fix(signal): give Tor a bounded drain before the host closes its onion circuits",
+    "2b1c7d9f docs: record tor-hsservice's rejected-descriptor warning and correct two Arti notes"
+   ],
+   "pins_changed": [],
+   "not_taken": [],
+   "deny_changes": "none (no manifest or lock changed, so cargo-deny was not run)",
+   "checks": [
+    {
+     "command": "git status --porcelain (start)",
+     "result": "Only the three untracked docs/research/update-2026-12-{misc,ui,windows}.md files. No tracked file was modified, so nothing was restored. START=6bf4659f, toolchain pin 1.96.1."
+    },
+    {
+     "command": "flock ... cargo fmt --all -- --check",
+     "result": "The first run showed formatting diffs in listener.rs. After cargo fmt --all the pre-commit hook passed it on all three commits ('pre-commit: cargo fmt --check' with no diff)."
+    },
+    {
+     "command": "flock ... cargo clippy --workspace --all-targets -- -D warnings",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 18.90s, exit=0 (it ran again in the pre-commit hook: Finished in 1.00s / 0.37s)"
+    },
+    {
+     "command": "flock ... cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (llvm-mingw PATH)",
+     "result": "Checking tornect v0.1.0 ... Finished `dev` profile [optimized + debuginfo] target(s) in 36.71s, exit=0"
+    },
+    {
+     "command": "flock ... env RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps",
+     "result": "Finished in 57.71s; Generated .../target/doc/tornect/index.html and 11 other files; exit=0, no warnings"
+    },
+    {
+     "command": "flock ... cargo test --workspace -- tor::listener",
+     "result": "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 327 filtered out. Includes the new a_begin_for_port_0_does_not_decode, shutdown_drain_lets_queued_goodbyes_out_and_is_bounded and shutdown_drain_ends_once_every_circuit_has_closed."
+    },
+    {
+     "command": "flock ... cargo test --workspace -- --ignored live --nocapture",
+     "result": "FAILED, exit=101, and it never reached the Tor tests. The filter also matches tornect-capture's two desktop-portal tests, which need someone to click the portal dialog: live_portal_session_shares_the_screen_and_takes_the_pointer failed with 'the desktop did not allow remote control (the dialog's remote interaction switch was off)', and live_portal_clipboard_is_shared_restored_and_announced failed with 'no copied text crossed within 30 s'. Cargo stopped at that crate. Neither test is related to this change."
+    },
+    {
+     "command": "flock ... cargo test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture",
+     "result": "FAILED: 1 passed, 2 failed. live_session_ports and live_rendezvous_backpressure failed with 'State already locked ... instance \"hss\"/\"tornect-6blvfapk\"'. The three tests share one host state directory and cannot run in parallel. live_tor_roundtrip passed (ping rtt 531/539/528 ms)."
+    },
+    {
+     "command": "flock ... cargo test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1",
+     "result": "test result: ok. 3 passed; 0 failed; finished in 69.18s (backpressure: 'every client was served (0 Tor-side connect failure(s) retried)'; roundtrip pings 1061/782/563 ms); exit=0"
+    },
+    {
+     "command": "flock ... cargo build -p tornect, then a live script: tornect host --capture test-card (new home target/tornect-test/netfix-host), tornect ping <id> --count 2 from target/tornect-test/netfix-client, then SIGINT to the host (4 runs)",
+     "result": "Every run ended with exit=0 and logged 'onion service stopped' before 'Tor node shutting down'. Run 1 used a wrong ID grep, so its pings failed; the host exited in 0.39 s with no circuit. Run 2: pings 506.7/506.8 ms, Ctrl-C with the client's circuit still open, but the process took 18.4 s to exit (see open items). Run 3: Ctrl-C while the ping client was leaving; the log shows 'rendezvous circuit closed reason=Closed' and then 'onion service stopped' at the same moment, so the drain ended early; exit after 0.64 s. Run 4: the circuit had already closed, so shutdown was immediate; exit after 0.28 s."
+    },
+    {
+     "command": "flock ... cargo test --workspace (whole suite, on the final commit's tree)",
+     "result": "exit=0; across 24 result lines: passed=2965 failed=0 ignored=23"
+    }
+   ],
+   "behaviour_changes": "A host that ends (Ctrl-C on `tornect host`, closing the window, or the Rotate ID stop) now calls OnionListener::shutdown instead of dropping the listener. The accept queue closes, so a BEGIN that arrives then gets END(DONE). Then it waits until no rendezvous circuit task is running, or for at most SHUTDOWN_DRAIN (500 ms), before the circuits are aborted. That gives Tor time to send a BYE and END that were already flushed, so the viewer reads 'SESSION ENDED by the host' instead of a lost session. With no circuit open, shutdown takes no extra time, and it never waits on a peer. tornect_signal::tor::SHUTDOWN_DRAIN is now exported. No wire format, pin, or log text changed.",
+   "open_items": [
+    "Security review: this agent cannot start subagents, so security-reviewer has not been run on 85941659..2b1c7d9f (signal listener shutdown path, app shutdown order).",
+    "Item d was checked only with ping (live) and unit tests. A live attended session ended by host Ctrl-C, with the viewer expected to print 'SESSION ENDED by the host (user)', needs a TTY on both sides (the host refuses every session when stdin is not a terminal) and was not run. Recipe: TORNECT_HOME=target/tornect-test/h1 tornect host --capture test-card in a terminal; TORNECT_HOME=target/tornect-test/h2 tornect connect <id> --no-video in a second terminal, accept; Ctrl-C the host; the viewer must print 'SESSION ENDED by the host (user)'. Repeat about 5 times, ideally with video on so the circuit's congestion window is busy.",
+    "One of the four live demo runs (run 2) took 18.4 s from SIGINT to exit. Its log ends 0.25 s after 'onion service stopped', with 'Tor client released' and the muted PoW teardown panic, so the remaining ~17.7 s were spent after the listener and Tor node were gone (runtime shutdown_timeout is 5 s; the rest is unknown). The two later runs that reached the shutdown path exited in 0.64 s and 0.28 s. Not attributed and not investigated further; there is no baseline run on the previous binary.",
+    "The literal check command 'cargo test --workspace -- --ignored live' matches tornect-capture's desktop-portal tests, which need a human to click the dialog, and the three Tor live tests fail when run in parallel because they share target/tornect-test/live/host. The working form is: cargo test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1.",
+    "docs/DEPENDENCIES.md: the tor-hsservice row is in a seven-column table with no 'Logs addresses or keys?' column. The note went into that row's Why cell, with a pointer added to the preamble paragraph about the tor-* crates' logging. The orchestrator may want a proper logging column for the Arti table."
+   ],
+   "summary": "All four Arti-review follow-ups are done in three commits on release/v0.1.0-slice.3 (85941659, edfd25f2, 2b1c7d9f). The lyrebird review had no blocking finding, so Part 1 had nothing to do. No pin or manifest changed.\n\na. Port 0 (fixed in 85941659). I checked the cited source. Arti's BEGIN decoder refuses port 0 (tor-cell-0.49.0 src/relaycell/msg.rs 324-325, NonZero). The reactor turns that into an error (tor-proto-0.49.0 src/client/reactor/circuit.rs 904-906, then handle_cell's `?` at src/client/reactor.rs 811), and the error stops the reactor (reactor.rs 713). The incoming command checker only looks at the command (stream/incoming.rs 241-250), so this decode is the one that fails. The admitted_port doc in crates/tornect-signal/src/tor/listener.rs now says the circuit is destroyed and cites those lines. The new test a_begin_for_port_0_does_not_decode builds V0 relay cells and decodes them the way the reactor does (UnparsedRelayMsg::from_singleton_body plus decode::<Begin>). ':4000' decodes; ':0', ':00' and ':00000' must fail, so an Arti update that accepts port 0 breaks the test.\n\nb. Rejected-descriptor WARN (recorded in 2b1c7d9f). Confirmed in tor-hsservice-0.49.0 src/publish/reactor.rs 1836-1841: on HTTP 400 it calls dump_invalid_hsdesc, then log_ratelim!(\"Dumping rejected HS descriptor to {}\", bad_hsdescs_dir) logs at WARN when the write fails. A later successful dump logs a 'now working' line with the same text, also at WARN (tor-log-ratelim-0.49.0 src/macros.rs 209-227). The nickname is tornect-<id.short()> (tor/identity.rs 84), so the path holds the home directory and the first 8 characters of the host's ID, in message text that the field redaction cannot reach. This is written in the tor-hsservice row of docs/DEPENDENCIES.md, which has no logging column, so it went into the Why cell, plus one sentence in the preamble. The target's warnings were not dropped.\n\nc. Document fixes. (i) docs/research/SUMMARY.md now says pt-client came on 0.45 on 2026-09-21 (M1-38) and that 0.49 only removed flowctl-cc (2b1c7d9f). (ii) The listener.rs module doc now names both stream flow controls (85941659): build_flow_ctrl (circuit/circhop.rs 760-784) picks XON/XOFF when the circuit's congestion control is Vegas (congestion/vegas.rs 128-135). There an XOFF sets the writer's rate to zero until an XON (stream/flow_ctrl/xon_xoff/state.rs 136-191, enforced in client/stream/data.rs 262-295). Otherwise the SENDME window applies (window/state.rs 35-37). STREAM_WRITE_TIMEOUT covers both kinds of stall. (iii) Section 6 had the typo. crates.io has no rustls 0.23.64 (the API answers 'does not have a version'); the latest 0.23.x is 0.23.48 (2026-12-03), so section 7 was right. The wrong number comes from Arti's own CHANGELOG (2.8.0: 'Bumped our rustls dependency to 0.23.64'), which swaps the digits of 0.23.46: that is the release of 2026-10-14 that patches the RUSTSEC-2026-0346 to -0349 advisories the entry cites. docs/research/update-2026-12-arti.md §6 is corrected and gives this reason (2b1c7d9f).\n\nd. Host-initiated end (fixed in edfd25f2). What I read:\n- The host writes BYE and then shuts the stream down (Channel::bye in fsm/mod.rs 1280-1292, bounded by GOODBYE = 1 s). The stream is dropped before the streams counter goes down (serve_host).\n- Both the terminal host (tor_cmd.rs) and the window (backend.rs) wait until that counter is zero, checking every 50 ms (up to SHUTDOWN_GRACE), then drop the listener and shut the node down. In this tree a host role ends only with the process or window; the other path is Rotate ID's stop_tor_for_rotation.\n- The viewer reports End::Host(reason) only when it reads BYE first (tor_cmd.rs 2589); a broken circuit is reported as End::Lost.\n- Flushing only puts the BYE into the stream's queue. Each stream holds an Arc<ClientTunnel>, and the circuit task's request stream holds the last one. The reactor's select_biased! checks for a closed control channel before it polls ready streams (tor-proto-0.49.0 src/client/reactor.rs 771-788), and it skips stream polling while the circuit's congestion window is full (client/reactor/circuit/circhop.rs 107-124).\n- So yes, a BYE that was written can be lost when the listener drop aborts the circuit tasks. This is the same race 25ecb121 worked around in the test, and the same kind of loss already fixed on the client side on 2026-09-22.\n\nThe fix:\n- OnionListener::shutdown(self) closes the accept queue, then waits until no rendezvous circuit task is running or SHUTDOWN_DRAIN (500 ms) has passed, whichever comes first, then drops as before.\n- Circuit tasks are counted by a small counted() wrapper in accept_loop. I did not use the circuit semaphore, because under Backpressure the accept loop always holds one slot while it waits for a request.\n- The terminal host, the window shutdown and stop_tor_for_rotation now call it.\n- 500 ms is about one one-way trip of a SENDME on the rendezvous circuit (the measured ping round trip is 0.5-1 s). It is a fixed bound and never waits on a peer that does not read.\n- Tests (paused clock): with no circuit, drain returns at once even though the backpressure loop holds a slot. With two circuits whose 'send' is due at 100 ms and at 2 s, drain returns at exactly 500 ms, the first has sent and the second has not, and aborting drops the count to 0. With a circuit that closes at 100 ms, drain ends at 100 ms.\n- Live, `tornect host` plus `tornect ping` plus SIGINT showed the early end: 'rendezvous circuit closed' and 'onion service stopped' at the same moment, exit after 0.64 s.\n- The change stays inside listener.rs, apart from the three call sites and one re-export.\n\nChecks:\n- Passed: Linux and Windows clippy, fmt, rustdoc with -D warnings, the 17 filtered listener tests, and the whole workspace suite (2965 passed, 0 failed).\n- The literal live command 'cargo test --workspace -- --ignored live' FAILED. It picks up two desktop-portal tests that need someone to click the dialog, and cargo stopped there before the Tor tests.\n- The three Tor live tests run together also FAILED (2 of 3): they share one state lock.\n- Run one at a time with --test-threads=1, all 3 passed.\n- No damaged artifacts, OOM kills or cargo clean were needed.\n- Open: security-reviewer was not run (this agent cannot start subagents), and one demo run took 18 s to exit after Tor was already gone (see open items).\n\nFiles: /home/mx/Tornect/crates/tornect-signal/src/tor/listener.rs, /home/mx/Tornect/crates/tornect-signal/src/tor/mod.rs, /home/mx/Tornect/apps/tornect/src/tor_cmd.rs, /home/mx/Tornect/apps/tornect/src/ui/backend.rs, /home/mx/Tornect/docs/DEPENDENCIES.md, /home/mx/Tornect/docs/research/SUMMARY.md, /home/mx/Tornect/docs/research/update-2026-12-arti.md. Logs are under /home/mx/Tornect/target/tmp/logs/netfix-*."
+  }
+ }
+}

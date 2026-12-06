@@ -1,0 +1,378 @@
+{
+ "what": "Structured results returned by the agents of the 'audit-fixes' workflow, 2026-12-05/06, keyed by the agent's label. Each agent was told to report only what it ran, with the real last lines of each check. doc_changes_needed and open_items are the agents' own words to the orchestrator.",
+ "results": {
+  "fix:diagnostics-core": {
+   "head": "b403efa4497caea1a451e19a5c423aa3d1f5ec74",
+   "outcomes": [
+    {
+     "id": "core-storage-6",
+     "outcome": "fixed",
+     "commits": [
+      "b403efa4"
+     ],
+     "test": "crates/tornect-core/src/telemetry.rs: the_log_file_keeps_seven_days (before: 'assertion `left == right` failed ... left: 10 right: 7', old file name tornect.log.2026-12-05 beside 10 kept files), a_log_file_that_cannot_be_opened_stops_nothing (before: 'a log file that cannot be opened stops nothing: Io(Custom { kind: NotADirectory ... CreateDir ...})'), the_file_holds_our_info_and_every_warning_unless_a_filter_is_chosen (before: 'None []: \"a debug line\" kept'), the_log_file_names_nobody_at_info_and_debug (before: 'assertion `left == right` failed: None false' because the old file layer kept DEBUG lines under the default), every_info_line_of_ours_names_nobody (before: 'backend.rs: interpolated message \"{line}\"'; read: secure_screen::on_change returns one of two fixed notices, added to the read list). apps/tornect/src/main.rs: the_long_running_commands_keep_a_log_file (before, against a stub: 'assertion `left == right` failed: [\"tornect\"] left: None right: Some(\".../logs\")'), doctor_names_the_log_file_and_how_to_make_it_verbose (before: '\"/home/mx/Tornect/target/tmp/.tmpEk4F8V/logs\" missing'). apps/tornect/src/diagnostics.rs: the_report_says_a_log_file_is_kept_and_for_how_long (before: panicked at diagnostics.rs:343, no 'Log file' line). All pass after the fix.",
+     "notes": "telemetry: the file layer now uses RollingFileAppender::builder() (DAILY, prefix tornect, suffix log, max_log_files(7)), prunes at open and at each rotation; FILE_DEFAULT_FILTER = warn + info for tornect, tornect_core, _signal, _net, _proto, _session, _capture, _codec, _audio, _input, _platform, zbus::proxy=error. The file's filter is TORNECT_LOG, else --log, else that default (RUST_LOG only drives stderr now). Redaction of SENSITIVE_FIELDS and dropping of QUIET_TARGETS are unchanged and independent of --log-identifiers, as the old layer had them. A file that cannot be opened is recorded in the guard; init warns on stderr (error kind only, path in a redacted field) and goes on. telemetry::file_log_on() tells the window's diagnostics. main.rs: Paths are resolved before telemetry::init (nothing there logs; the Windows windows_home_allowed check and its error are unchanged and still end the run); log_options() gives file_dir = paths.log_dir for no subcommand, --background, gui (not --preview), host, connect and open-link (open-link may open the window: added beyond the task's list, say if unwanted); --no-log-file global flag, env TORNECT_NO_LOG_FILE with clap's FalseyValueParser. Audit of every info! call in crates/ and apps/: none puts an ID, device key, fingerprint, label, IP or bridge line in an unredacted field or a message; the three interpolated messages (monitors.rs monitor number/count, session host.rs bind length, backend.rs fixed secure-screen notice) are harmless; the new scanner test holds future info! calls to that. Live (debug build, fresh home target/tornect-test/diaglog1): 'tornect host --capture test-card' for 40 s wrote logs/tornect.2026-12-05.log, 12 lines (IPC endpoint, panic key, Tor client created, bootstrap, rung=direct, onion service launched address=<redacted> nickname=<redacted>, status, stopped, shutdown); grep for the host ID prefix, the device fingerprint, the device ID prefix, '/home/mx' and 'Linux' in it: 0 each. 'tornect id' and 'tornect doctor' wrote no file; '--no-log-file host' wrote none; TORNECT_NO_LOG_FILE=0 wrote one. With logs/ taken by a regular file, host printed 'WARN tornect_core::telemetry: no log file is kept this run: its directory could not be created (entity already exists) path=<redacted>' and went on (it then stopped at its own 'creating Tornect directories', which the broken home causes)."
+    },
+    {
+     "id": "core-storage-2",
+     "outcome": "fixed",
+     "commits": [
+      "9201c347"
+     ],
+     "test": "apps/tornect/src/ui/recognize.rs: a_saved_computer_asking_in_its_other_role_is_no_look_alike (before: recognize.rs:605 'assertion `left == right` failed: Workshop PC left: Some(\"Workshop PC\") right: None'; control: another key declaring the same name still fires, and the saved computer's key still fires against a paired device's name).",
+     "notes": "Named now carries the pin's host_device_pk; unpinned_sheet gets the HELLO-proved device key and compares against saved_set_except(Some(key)), which leaves out the saved computer whose pinned host_device_pk equals it (and a paired device of that key). saved()/connect_check are unchanged (no exclusion). Safety: host_device_pk was pinned after a SAS-confirmed pairing and HELLO proves possession of the asking key, so an attacker can only suppress the alarm against an entry it already is."
+    },
+    {
+     "id": "diagnostics-core-note-1",
+     "outcome": "fixed",
+     "commits": [
+      "9201c347"
+     ],
+     "test": "apps/tornect/src/ui/recognize.rs: the_default_name_alone_is_no_look_alike_of_this_computer (before: recognize.rs:628 'assertion `left == right` failed left: Some(\"Linux PC\") right: None').",
+     "notes": "The review's note on this computer's own default name (m2-state item (b), first half). Rule chosen, the narrowest that fixes it: only when this computer's name is exactly config::default_device_name() AND the declared name's skeleton equals it, this computer's two entries are compared without their name (their words and identicon rules still run). Still firing, and tested: a name of its own ('Study PC' vs 'study pc'), a longer name ('Linux PC 2', holds-the-name rule), and a saved paired device pinned under the default name. The recognizer tests' own computer was renamed from 'Linux PC' to 'Study PC' (a chosen name) in home(), and the three assertions that relied on 'Linux PC' were moved to it. m2-state (b)'s second case ('C2 viewer' against 'C2 host') is not explained by this change unless those homes had paired the other way round first."
+    },
+    {
+     "id": "core-storage-5",
+     "outcome": "fixed",
+     "commits": [
+      "a0fea574"
+     ],
+     "test": "crates/tornect-core/src/config.rs: unknown_keys_are_named_by_their_path (before, against a stub returning nothing: config.rs:1097 'left: [] right: [\"nested\", \"network.parnoid\", \"paranoid\", \"tor.lan_only\"]'; also checks the default file and a file with the optional keys set name none, a misplaced key says where it belongs, the warning is logged once per file and never holds the value). apps/tornect/src/main.rs: doctor_and_config_show_name_unknown_keys (before: main.rs:1502 'left: [] right: [\"config: unknown key network.parnoid (ignored)\", ...]').",
+     "notes": "No dependency: unknown_keys_set walks the parsed toml::Table against toml::Value::try_from(Config::default() with direct_port and pt_path set) plus the retired keys (which keep their own retired-key line). An unknown table is named alone. Output sorted by path (independent of toml's preserve_order). UnknownKey::line(): 'config: unknown key <path> (ignored)' or '... (ignored; it belongs under [network])' / '(... at the top, before any table)'. Config::load warns once per file and process (path only, never the value); tornect doctor prints the lines after the retired-key lines; tornect config show prints them first as '# ' comments so the output stays TOML. Nothing refuses to start. Live: a config with 'paranoid = true' at the top and '[network] parnoid = true' gave both WARN lines, both doctor lines and both comments in config show."
+    },
+    {
+     "id": "core-storage-4",
+     "outcome": "fixed",
+     "commits": [
+      "b2533193"
+     ],
+     "test": "crates/tornect-core/src/keystore.rs: first_run_identity_is_created_once_under_contention, 8 threads x 50 rounds (before: keystore.rs:350 'assertion `left == right` failed: round 0: a host ID not on disk left: TornectId(numqqrwe…) right: TornectId(q5ohxkuu…)'); put_writes_through_a_unique_temporary_file (before: 'called `Result::unwrap()` on an `Err` value: Io(Custom { kind: IsADirectory ... path: \".../a.secret.tmp\" })').",
+     "notes": "The race fix was small, so it is closed: SecretStore::put_new (default: check then put); FileSecretStore::put_new writes the whole secret to a unique temporary file, hard-links it under the name (refused when taken: exactly one writer wins, readers never see half a secret), removes the temporary name and syncs the directory; on a file system without hard links it falls back to check-then-rename. load_or_create_host_identity/_device_identity store with put_new and, when another start won, load its seed (created=false). put now writes through the atomic writer's path (shared replace_via + sync_parent) with a temporary name of its own (<name>.secret.<pid>-<counter>.tmp) and syncs the directory after the rename. write_private_file_atomic keeps its fixed <name>.tmp (config.rs's test relies on it). The window still loads identities before HostLock, which is now harmless for the identity. rotate_host_identity still overwrites via put."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "In the CLI section, replace the sentence 'For a bug report, add `--log debug`: without it this build writes only warnings and errors.' with: 'For a bug report, add `--log debug`: without it the terminal shows only warnings and errors, and the log file below holds the detail too.' Then add this paragraph after that section:\n\n**The log file.** The window, `tornect host` and `tornect connect` write a log file, one a day, named `tornect.<date>.log` (the date in UTC), and keep the last 7 days: older ones are deleted when a new one is opened. On Linux it is in `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\\Tornect\\logs\\` (with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside `sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines from INFO up and every warning. In its fields, names, labels, Tornect IDs, device keys and addresses read `<redacted>`, with or without `--log-identifiers`, but error texts are written as they are and can name a file path. To make it detailed, run `./tornect --log debug` (or `./tornect host --log debug`); for a window you open by a double-click on Windows, add a user environment variable `TORNECT_LOG` with the value `debug` (Start menu: \"Edit environment variables for your account\"), open Tornect, and delete the variable when you are done; on Linux, start it as `TORNECT_LOG=debug ./tornect`. To keep no log file at all, add `--no-log-file`, or set `TORNECT_NO_LOG_FILE=1`. To send it, attach that day's `tornect.<date>.log` to your report after reading it: it can hold file paths and error texts. The window's diagnostics report (Settings, About) says whether a log file is kept and for how long, not where."
+    },
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "Where the README explains config.toml (or in the doctor description), add: 'A key `config.toml` holds that no setting reads, misspelled or in the wrong table (for example `paranoid = true` above `[network]`), is ignored and named by its path in a warning, by `tornect doctor` and at the top of `tornect config show`, with the table it belongs in when there is one; fix it there, since the setting it meant keeps its default.'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add rows (branch fix/audit-slice3, dev VM, 2026-12-05): (1) core-storage-6 daily log file: VERIFIED (Linux) — unit tests the_log_file_keeps_seven_days, the_file_holds_our_info_and_every_warning_unless_a_filter_is_chosen, a_log_file_that_cannot_be_opened_stops_nothing, the_log_file_names_nobody_at_info_and_debug, every_info_line_of_ours_names_nobody, the_long_running_commands_keep_a_log_file, doctor_names_the_log_file_and_how_to_make_it_verbose, the_report_says_a_log_file_is_kept_and_for_how_long, plus the redaction e2e a_direct_session_logs_no_address_port_or_key, all ok; live: `TORNECT_HOME=target/tornect-test/diaglog1 tornect host --capture test-card` for 40 s wrote logs/tornect.2026-12-05.log (12 lines, address/nickname/state_dir/path <redacted>; the host ID prefix, device fingerprint, device ID prefix and home path absent), `id`/`doctor` wrote none, `--no-log-file` none; commit b403efa4. NEEDS-DEVICE(windows): a double-clicked window writes %LOCALAPPDATA%\\Tornect\\logs\\tornect.<date>.log, prunes to 7, and `TORNECT_LOG=debug` set as a user environment variable makes it verbose; recipe: double-click tornect.exe, connect once, close, open the folder `tornect doctor` names. (2) core-storage-5 unknown config keys: VERIFIED (Linux) — unknown_keys_are_named_by_their_path, doctor_and_config_show_name_unknown_keys ok; live doctor and config show printed 'config: unknown key network.parnoid (ignored)' and 'config: unknown key paranoid (ignored; it belongs under [network])'; commit a0fea574. (3) core-storage-2 look-alike alarm, cross-role and default name: VERIFIED (unit) — a_saved_computer_asking_in_its_other_role_is_no_look_alike, the_default_name_alone_is_no_look_alike_of_this_computer ok; commit 9201c347; NEEDS-DEVICE(two machines): the two-way Linux VM / Windows pairing shows no 'looks like your saved device' in the second direction. (4) core-storage-4 first-start identity race: VERIFIED (unit) — first_run_identity_is_created_once_under_contention (8 threads x 50 rounds), put_writes_through_a_unique_temporary_file ok; commit b2533193."
+    },
+    {
+     "file": "docs/notes/m2-state.md",
+     "change": "In the 2026-10-31 entry, item (b): append 'Explained and fixed on fix/audit-slice3 (9201c347, audit core-storage-2): the alarm compared a declared default name with this computer\\'s own default name, and, in a two-way test, with the other computer\\'s pinned host label; both are now left out (this computer\\'s entries are compared without their name when it still carries the default and the request declares it; the saved computer whose pinned host device key is the asking key is not compared). The \"C2 viewer\" against \"C2 host\" case is not explained by this.'"
+    },
+    {
+     "file": "docs/DEPENDENCIES.md",
+     "change": "tracing-appender row: note that the file log is now turned on by the app (window, host, connect, open-link) through RollingFileAppender::builder() with Rotation::DAILY, prefix 'tornect', suffix 'log' and max_log_files(7) (pruning at open and at each daily rotation; only files whose names start with 'tornect' and end with 'log' in the log directory are pruned, so sessions.log is untouched), instead of rolling::daily, which panics when the file cannot be created."
+    }
+   ],
+   "behaviour_changes": "Log file: the window (no subcommand, --background, gui except --preview), `tornect host`, `tornect connect` and `tornect open-link` now write <log_dir>/tornect.<YYYY-MM-DD>.log (UTC date; Linux ~/.local/share/tornect/logs, Windows %LOCALAPPDATA%\\Tornect\\logs, or <home>/logs with --home/TORNECT_HOME), at most 7 files, older ones deleted at open and at the daily rotation. Its filter: TORNECT_LOG, else --log, else INFO for Tornect crates and WARN for others (zbus::proxy=error); RUST_LOG no longer affects the file. Fields redacted and quiet network targets dropped, whatever --log-identifiers says (unchanged rule). New global flag --no-log-file / env TORNECT_NO_LOG_FILE (falsey values 0/false/no/off/n/f keep the file). An unopenable log file prints one WARN on stderr and Tornect continues. Paths are resolved before logging starts. `tornect doctor` prints three new lines about the log file (folder, retention, current count, who writes it, how to turn it off, how to get a debug log) and lines for unknown config keys; the window's diagnostics report has a new last line 'Log file: kept, one a day for the last 7 days (tornect doctor names its folder)' or 'Log file: none this run'. --log, --log-identifiers help texts mention the file. Config: an unknown or misplaced key in config.toml is warned once per file and process (path only), listed by doctor, and listed as '# ' comments at the top of `tornect config show`. Pairing sheet: no 'looks like your saved device' alarm when the asking key is the pinned host device key of a saved computer, nor against this computer's own default name when the request declares that default name. Keystore: first-start identity creation is atomic between processes (hard link of a complete temporary file); FileSecretStore::put uses a unique temporary file name and syncs the directory; a crash mid-put can now leave a <name>.secret.<pid>-<n>.tmp (0600 in the 0700 keys directory) instead of the old fixed name that the next put overwrote.",
+   "checks": [
+    {
+     "command": "git status --porcelain (start of work, /home/mx/Tornect/target/fix-wt)",
+     "result": "empty: no earlier agent's changes to restore"
+    },
+    {
+     "command": "cargo test --workspace --no-run (cold warm-up, wrapper, fix-target)",
+     "result": "Finished; EXIT 0"
+    },
+    {
+     "command": "cargo test --workspace -- <14 new test names> (before the fixes, stubs in place; app bin)",
+     "result": "test result: FAILED. 0 passed; 6 failed (diagnostics report, doctor_and_config_show, doctor_names_the_log_file, the_long_running_commands, the_default_name_alone, a_saved_computer_asking); EXIT 101"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- <8 core test names> (before the fixes, old telemetry code + new tests)",
+     "result": "tornect-core: test result: FAILED. 0 passed; 8 failed; EXIT 101"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- telemetry config keystore recognize diagnostics doctor the_long_running a_direct_session_logs_no_address identit (after)",
+     "result": "tornect bin: ok. 37 passed; tornect-core: ok. 48 passed; others ok (1, 1, 2, 13, 3 passed), a_direct_session_logs_no_address_port_or_key ok; EXIT 0"
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings",
+     "result": "first run: error: unnecessary qualification (telemetry.rs:822, test helper) -> fixed; second run: Finished `dev` profile in 33.40s, EXIT 0"
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (llvm-mingw PATH)",
+     "result": "Finished `dev` profile [optimized + debuginfo] target(s) in 9m 24s; EXIT 0"
+    },
+    {
+     "command": "git commit x4 through the wrapper (pre-commit: cargo fmt --all -- --check, cargo clippy --workspace --all-targets -- -D warnings), each commit's tree exactly its working tree",
+     "result": "all four: fmt check passed, clippy Finished (53.49s, 14.85s, 52.27s, 58.09s), EXIT 0"
+    },
+    {
+     "command": "cargo build --workspace",
+     "result": "Finished `dev` profile in 11m 18s; EXIT 0"
+    },
+    {
+     "command": "TORNECT_HOME=target/tornect-test/diaglog1 tornect id; tornect doctor (config with 'paranoid = true' at the top and '[network] parnoid = true')",
+     "result": "no log file written; stderr: 'WARN tornect_core::config: config: unknown key network.parnoid (ignored)' and '... paranoid (ignored; it belongs under [network])'; doctor printed both lines and 'log file: .../diaglog1/logs/tornect.<date>.log, one a day, the last 7 kept (0 there now)' plus the two help lines; config show began with the two '# config: unknown key ...' comments"
+    },
+    {
+     "command": "TORNECT_HOME=target/tornect-test/diaglog1 timeout -s INT 40 tornect host --capture test-card",
+     "result": "logs/tornect.2026-12-05.log, 12 lines, INFO of ours + one WARN, fields <redacted>; grep counts of host ID prefix, device fingerprint, device ID prefix, '/home/mx', 'Linux': 0 each"
+    },
+    {
+     "command": "tornect --no-log-file host / TORNECT_NO_LOG_FILE=1 host / TORNECT_NO_LOG_FILE=0 host (fresh home diaglog2, 5 s each)",
+     "result": "--no-log-file: logs/ empty; =0: tornect.2026-12-05.log written"
+    },
+    {
+     "command": "TORNECT_HOME=<home whose logs is a regular file> tornect host --capture test-card",
+     "result": "'WARN tornect_core::telemetry: no log file is kept this run: its directory could not be created (entity already exists) path=<redacted>', then host went on to its own 'Error: creating Tornect directories' (the broken home), exit 1"
+    }
+   ],
+   "open_items": [
+    "NEEDS-DEVICE(windows): the log file from a double-clicked window (no console) under %LOCALAPPDATA%\\Tornect\\logs, its pruning to 7 files, and TORNECT_LOG=debug set as a user environment variable; only cross-clippy ran for Windows.",
+    "NEEDS-DEVICE(two machines): the two-way Linux VM / Windows pairing without the false look-alike alarm in the second direction (unit-tested only).",
+    "With --log-identifiers (or TORNECT_LOG_IDENTIFIERS=1) on Windows, admin_helper's refusal WARN writes `error = %e`, whose text names a path and a SID, into the file as into the console; the file's field redaction does not cover an 'error' field. This is what the existing file layer did with the opt-in (kept as the task asked); a stricter file would need the file layer to drop or redact 'error' under the opt-in.",
+    "Message and error texts (fs_err errors quote paths) still reach the file as they reach the console; the new scanner test covers info! fields and interpolated messages only, not warn!/error! lines (which the console already shows by default).",
+    "tor/listener.rs 'onion service status' writes `problem` from describe_problem, whose fallback is Arti's `{other:?}` of a Problem variant; listed as harmless in the scanner, but re-read it after the Arti port (crates/tornect-signal/src/tor/ was out of bounds here).",
+    "Log files are created by tracing-appender with the process umask (0664 here) inside the 0700 log directory; on Windows they inherit the profile folder's ACL.",
+    "FileSecretStore::put_new falls back to check-then-rename where the file system has no hard links (e.g. FAT/exFAT), so the first-start race stays there; KeyringSecretStore uses the default (check then put), not atomic, but identity seeds use the file store.",
+    "A crash between a put's write and rename now leaves <name>.secret.<pid>-<n>.tmp (private) that no later put overwrites; nothing cleans these up.",
+    "open-link was given the log file beyond the task's list (it may open the window); drop it from keeps_log_file in apps/tornect/src/main.rs if unwanted.",
+    "The file layer's filter ignores RUST_LOG (only TORNECT_LOG and --log), per the task wording; the stderr layer still reads RUST_LOG.",
+    "m2-state item (b)'s second case ('C2 viewer' against 'C2 host') is not explained by the core-storage-2 change.",
+    "Full gate (cargo xtask verify) not run here, as instructed; runs after the rebase."
+   ]
+  },
+  "fix:signal-abuse": {
+   "head": "75ce49a963988dc6d6144367b88b4a210c3a0522",
+   "outcomes": [
+    {
+     "id": "signal-protocol-2",
+     "outcome": "fixed",
+     "commits": [
+      "2643bdf8",
+      "f1ad1dd3"
+     ],
+     "test": "From the earlier agent (2643bdf8): session_log::tests::fresh_keys_share_a_bounded_number_of_lines, which failed before the fix with \"100 lines for 100 fresh keys\" (session_log.rs:2079); fsm::tests::fresh_keys_on_an_empty_pairing_bucket_write_one_line, which failed with \"62 lines for 60 fresh keys\"; fsm::tests::refused_session_requests_write_one_line_and_leave_the_pins_alone, which failed with 10 SessionRequested records (logs fix-sigabuse-t1-before.log and t1-after.log). Mine (f1ad1dd3): fsm::tests::refused_unattended_requests_write_one_line_and_leave_the_pins_alone, which failed before the fix at fsm/tests.rs:3598 with the records listing `event: SessionRequested ... unattended: true` and then a SessionDenied line per request (fix-sigabuse-run1-before.log). Also unattended::tests::a_request_is_seen_once_past_the_gate_and_never_before; it uses the new UnattendedContext::seen field, so it could not be compiled before the fix.",
+     "notes": "I reviewed 2643bdf8 against item 1. In place and correct: a host-wide bucket per reason with a bounded distinct-key set (MAX_DISTINCT 1024); a hard cap of 16 per-device buckets, past which a device is counted host-wide; AggregatedReject.device is now an Option; the new SessionRecord field `distinct` is serialized only when set, so old lines keep their bytes, and a test shows the hash chain and read_all accepting the field; PairRefusal is split into PeerRateLimited and HostRateLimited; an attended SESSION_REQUEST is logged and touched only after the session limiter admits it. Missing (the second half of item 1): a paired device that set the unattended flag still got a session_requested line and a trusted-devices.toml rewrite on every signed SESSION_REQUEST, before any limiter, and each of its pre-PAKE refusals (NOT_GRANTED for a device without a grant) was a separate session_denied line. f1ad1dd3 closes that gap. The unattended hook now calls a new UnattendedContext::seen once the request has passed its gate and its host-wide budgets, just before the charge; serve_host then touches the device and writes session_requested. HostAudit::aggregates_session_reject aggregates BUSY plus the unattended refusals that come before a charge (NOT_GRANTED, LOCKED_OUT, HARD_LOCKED, UA_BUSY, UNSUPPORTED_SUITE, NOT_YET_ACTIVE, SUSPENDED), per device and reason, under the same per-device cap."
+    },
+    {
+     "id": "core-storage-1",
+     "outcome": "fixed",
+     "commits": [
+      "2643bdf8",
+      "f1ad1dd3"
+     ],
+     "test": "Same defect and same tests as signal-protocol-2. The core test fresh_keys_share_a_bounded_number_of_lines failed before 2643bdf8 with \"100 lines for 100 fresh keys\". The fsm test fresh_keys_on_an_empty_pairing_bucket_write_one_line failed with \"62 lines for 60 fresh keys\". a_host_wide_reject_line_reads_back_and_old_lines_keep_their_bytes checks that the chain verifies Valid with the new optional field and that an old line has no `distinct`.",
+     "notes": "The fix follows core-storage-1's verifier shape. The device is optional on an aggregated reject. `distinct` is optional, written only when set, and saturates at 1024, where it means \"at least\". Old lines keep their bytes, and the chain and the reader accept the new field. After 7da5c32e, RATE_LIMITED is also answered at HELLO; those refusals go to the same host-wide line, which fsm::tests::hello_acks_to_unpinned_keys_are_charged_to_the_pairing_limiter checks: one line with count 2, distinct 2 and no peer_device."
+    },
+    {
+     "id": "signal-protocol-1",
+     "outcome": "fixed",
+     "commits": [
+      "7da5c32e"
+     ],
+     "test": "fsm::tests::hello_acks_to_unpinned_keys_are_charged_to_the_pairing_limiter failed before the fix (fix-sigabuse-run3-before.log, tests.rs:3682): `left: [(HelloAck, None), (HelloAck, None), (HelloAck, None), (HelloAck, None)] right: [(HelloAck, None), (HelloAck, None), (PairReject, Some(6)), (PairReject, Some(6))]`. fsm::tests::a_pair_reject_in_place_of_hello_ack_ends_as_a_refused_pairing (the client half) failed with `protocol violation E_BAD_STATE: kind` (tests.rs:3745); that is also what a v0.1.0-slice.2 client does. fsm::tests::a_first_pairing_costs_one_admission is a guard for (c): host_burst 1 and per_peer_burst 1, the pairing succeeds, and it passed before and after. Golden vectors: golden_vector_pairing_exchange, golden_vector_attended_exchange and fuzz_seeds_match_the_golden_vectors_and_reach_a_session are unchanged and pass.",
+     "notes": "This is the stop-gap. For a key that is not pinned, serve_host runs the temp-ban check and PairingPolicy::admit before it builds HELLO_ACK (admit_pairing). The InFlight admission is passed into pair() and held until the pairing is decided, so an honest pairing costs one admission. A refused or banned key gets PAIR_REJECT{BANNED|IN_FLIGHT|RATE_LIMITED} in place of HELLO_ACK and is logged as before; HostRateLimited goes on the host-wide line. The client's greet() treats PAIR_REJECT received while it waits for HELLO_ACK exactly like a PAIR_REJECT after PAIR_REQUEST. On the orchestrator's questions: (a) Pings never reach HELLO. dispatch routes a stream by its first frame, and both `tornect ping` and the window's Check if reachable (ui/book.rs check -> ping_once -> tornect_signal::ping) send the TORNECT-PING/1 frame, so a ping is never charged and an empty bucket cannot refuse one. HELLO.pairing_state is advisory and the host does not trust it, so I did not use it. (b) A pinned key is never charged at HELLO; the test confirms a pinned key still gets HELLO_ACK when the bucket is empty, and a pinned key's re-pair is admitted in pair(). (c) Covered by the test above. (d) Reading this tree's pre-change client, recv_expect answers an unexpected kind with fail(E_BAD_STATE,\"kind\"): it sends ERROR and returns Violation at once, so a slice.2 client stops with a protocol error and does not hang. The before-run above shows exactly that. (e) The normal path's bytes are unchanged and the golden vectors pass. Number: a stranger now sees at most the host bucket's codes, 20 and then one per 30 s, about 23 within the client's 90 s PAIR_ACCEPT wait, roughly 2e-5 per pairing attempt instead of 0.2-1 %. Side effect: an attempt whose stream dies after HELLO_ACK now costs a token (3 per key per 5 min, 20 host-wide per 10 min). The changed existing tests are A17, host_timeouts_are_the_plan_values, protocol_violations_get_the_documented_codes (given a wide policy because it reuses one key) and the probe of the session-live popup test."
+    },
+    {
+     "id": "signal-protocol-4",
+     "outcome": "fixed",
+     "commits": [
+      "c398b679"
+     ],
+     "test": "fsm::tests::a_device_unpaired_after_its_hello_is_refused_at_its_request failed before the fix (run3-before, tests.rs:4290) with `left: SessionAccept right: Error`. fsm::tests::an_allow_for_a_device_unpaired_meanwhile_starts_nothing failed (tests.rs:4354) with `left: SessionAccept right: SessionReject`.",
+     "notes": "serve_host now reads the pin again after the SESSION_REQUEST's signature and body check. A device unpaired since gets chan.fail(E_BAD_STATE), the same answer an unpaired key gets for that frame, so its client reports the pairing lost; this happens before seen, touch or the audit line, and applies to both attended and unattended requests. The pin is read once more after the attended card's answer, before the token is minted: an Allow for a device unpaired meanwhile is SESSION_REJECT{DENIED}. The window's Remove changes the same TrustedDeviceStore instance (backend.rs:2327 shares deps.trusted)."
+    },
+    {
+     "id": "unattended-auth-1",
+     "outcome": "fixed",
+     "commits": [
+      "32f113d2"
+     ],
+     "test": "core unattended::tests::u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed failed before the fix (run1-before, core tests.rs:314) with `left: (true, 1) right: (false, 1)`, i.e. pending was still true after the failed settle write. signal unattended::tests::requests_refused_before_their_charge_leave_the_minute_alone (note 1) failed (run3-before, unattended.rs:2267) with `a request after ten that were not charged was refused with 0x0013`.",
+     "notes": "AttemptLimiter::settle no longer restores the pre-settle state when its log line or store write fails. The settlement stays in memory, State::runtime_write_owed is set, and Err(LimiterError::Store) is returned. write_locked clears the flag on success, housekeeping writes when the flag is set, and the wipe resets it. A crash before the owed write settles the charge as a failure at the next load, the conservative side. The charge path's rollback is unchanged. Notes 1-3: (1) The InFlight admission keeps its Instant, and its Drop removes that entry from Budgets::challenges when the request was never charged, so the per-minute budget counts only charged admissions. (2) InFlight::settle logs settle errors: a failed store write at WARN with peer = ?device (as the existing Drop path does), routine NotPending/NoGrant at DEBUG without the device; `settled` is still set. (3) A Settle::Ok write failure no longer leaves pending=true for a later Runtime write to persist. The host runs housekeeping only at start and reload, so in practice the next store write (record_session_start, any charge or settle) makes the owed write."
+    },
+    {
+     "id": "unattended-auth-3",
+     "outcome": "fixed",
+     "commits": [
+      "356282e6"
+     ],
+     "test": "apps unattended::tests::a_registration_upload_that_is_no_record_is_refused failed before the fix (run1-before, apps/tornect/src/unattended.rs:3446) with `a grant was made of a broken upload`. reg_finish_without_a_transaction_is_refused now sends a well-formed upload so that it still reaches the transaction check; with the old all-zero upload it got G_PRECONDITION after the fix (run7 log).",
+     "notes": "The IPC dispatch's RegFinish arm runs tornect_signal::auth::record_from_upload(&upload) before guard.reg_finish. A bad upload is refused with G_PRECONDITION \"the registration upload is not a valid OPAQUE record; nothing was changed\". The guard has not yet consumed the transaction at that point, so the same reg_txn can carry a good upload, which the test confirms. The window computes its upload in-process with the same code and is unchanged."
+    },
+    {
+     "id": "signal-protocol-3",
+     "outcome": "fixed",
+     "commits": [
+      "75ce49a9"
+     ],
+     "test": "messages::tests::the_stop_token_never_prints failed before the fix (run1-before, messages.rs:1713) with Debug output containing `stop_token: Some([171, 171, ...])`. It now checks that both Hello and ClientConfig print `<redacted>` and never `171`.",
+     "notes": "New type messages::StopToken([u8;32]). Its Debug prints `StopToken(<redacted>)` and its Drop zeroizes the bytes. It implements minicbor::bytes::EncodeBytes and DecodeBytes by delegating to [u8;32], so the wire form is unchanged: the golden vectors, every_body_roundtrips and the Hello proptest round trip all pass. Hello.stop_token and ClientConfig.stop_token are now Option<StopToken>, and the host passes token.as_bytes() to StopTokenCheck::observe. Zeroize-on-drop cannot be observed by a safe test. minicbor's decode path holds one intermediate [u8;32] copy that is not wiped."
+    },
+    {
+     "id": "unattended-auth-2",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Left alone because the fix is not small. §B.8.5.2 deliberately specifies a host-wide budget with no per-pk share, so a per-device cap is a spec change that needs a decision entry. The cap value also has to be weighed against reconnects and existing tests: the_in_flight_slot_is_released_once_the_pake_is_settled logs one device in 6 times within a minute. The impact is availability only, caused by a grantee who already has the password, and the grant can be revoked. Item 4 already narrows it: uncharged requests no longer use up the minute."
+    },
+    {
+     "id": "signal-abuse-note-1",
+     "outcome": "fixed",
+     "commits": [
+      "5740313d"
+     ],
+     "test": "tests::the_help_says_the_log_names_nobody_without_the_opt_in failed in the full-suite run fix-sigabuse-full1.log at main.rs:2007 with the old sentence \"missing\". It passed in run1 and in the full2 run.",
+     "notes": "The help text was missing a verb. The --log help now reads \"...and the log file (see --no-log-file) keeps Tornect's own info lines and every warning; for a bug report, run with `--log debug`, which the file follows too.\" The test checks both halves: the release default together with the log file's default, and how to get a bug-report log. The previous group's oversight is fixed in a commit of its own."
+    },
+    {
+     "id": "signal-abuse-note-2",
+     "outcome": "fixed",
+     "commits": [
+      "b32d7201"
+     ],
+     "test": "ui::backend::tests::no_request_reaches_the_window_while_a_session_is_live. On HEAD 2643bdf8, run alone 20 times: 20/20 ok (fix-sigabuse-flaky20-head.log). Run 20 times next to 6 busy loops: 0/20 failures (fix-sigabuse-flaky20-load-head.log). In the full-suite run full1 it failed once (backend.rs:6701, \"the watch saw the sheets\"). After the fix it passed in run1 and in the full2 run.",
+     "notes": "Commit 2643bdf8 does not cause it. The failing assertion comes before the audit-log read, backend.rs is unchanged since a141b29d, and the test code is the same there. The race is in the test. A sheet stays up only until the test's answering task answers it, after polling every 5 ms. A watch task (polling every 1 ms) that a loaded machine does not schedule in that window misses both sheets, even though the answering task saw and answered them, since `answered == [pairing, session]` passed. Fix: the answering task answers a sheet only once the watch has seen one, so the check that the watch works is deterministic. No product code changed. Measured failure rate: 0/40 outside the full suite, 1 of the 1 observed full-suite runs."
+    },
+    {
+     "id": "signal-abuse-note-3",
+     "outcome": "partly",
+     "commits": [
+      "7da5c32e"
+     ],
+     "test": "fsm::tests::fifty_bare_hellos_do_not_block_a_paired_device (A17, adapted) failed before the fix (run3-before, tests.rs:1758) with `HELLO 8 left: HelloAck right: PairReject`. fsm::tests::an_unpinned_key_gets_one_round_trip_for_its_pair_request failed with `60s` (tests.rs:3814). pairing::tests::requests_in_flight_at_once_are_capped_host_wide uses the new field. host_timeouts_are_the_plan_values now checks 20 s for an unpinned key and 60 s for a pinned key.",
+     "notes": "This is the verifier's missed point 1, the signaling slots. Past HELLO: PairingLimits::max_in_flight = MAX_PAIRING_IN_FLIGHT = 8 caps the pairing admissions held at once, so strangers past HELLO hold at most 8 of the 64 slots (MAX_LIVE_CIRCUITS); the session popup policy has usize::MAX. A further unpinned HELLO is refused RATE_LIMITED at once, without spending a token. An unpinned key's PAIR_REQUEST is awaited timeouts::PAIR_REQUEST = HELLO_ACK = 20 s, one round trip, because the client sends PAIR_REQUEST as soon as HELLO_ACK verifies and itself allows 20 s for HELLO_ACK. That replaces 60 s, so a held stranger slot lasts at most 20 s plus the 60 s popup. Why 8: one honest owner pairs one device at a time, and 8 leaves 56 slots for pinned keys after HELLO. Not fixed: before HELLO the host cannot tell keys apart, so a stranger can still hold slots by opening streams and sending nothing for FIRST_FRAME_DEADLINE (30 s) each. That part stays open; see open_items."
+    },
+    {
+     "id": "signal-abuse-note-4",
+     "outcome": "fixed",
+     "commits": [
+      "32f113d2"
+     ],
+     "test": "requests_refused_before_their_charge_leave_the_minute_alone (note 1) and u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed (note 3). Both failing lines are quoted under unattended-auth-1.",
+     "notes": "These are the unattended-auth domain's missed notes 1-3, done in the unattended-auth-1 commit. Note 4 (code nobody audited) was not in scope."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/PLAN.md (and the verbatim copy TORNECT_PLAN.md), §B.3, the SAS paragraph",
+     "change": "Replace \"Committing the nonce removes the client-side grind, because the MITM must fix its `host_nonce` before it learns `sas_nonce`; keeping the SAS input free of `PAIR_REQUEST` bytes removes the host-side grind.\" with: \"Committing the nonce removes the client-side grind, because the MITM must fix its `host_nonce` before it learns `sas_nonce`; keeping the SAS input free of `PAIR_REQUEST` bytes removes the host-side grind within one stream. It does not stop a MITM from evaluating the host's code on throw-away streams: it knows its own `sas_nonce`, so every `HELLO_ACK` tells it the host's code before it sends anything else, and it can drop each stream whose code misses its victim's. The host therefore admits a key it does not pin through the pairing limiter before it sends `HELLO_ACK` (temp-ban, one in flight per key, the per-key and host-wide buckets, at most 8 admissions held at once), holds that admission until the pairing is decided (an honest pairing costs one), and answers a refused key `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` in place of `HELLO_ACK`, which the client treats as a `PAIR_REJECT` after `PAIR_REQUEST`; a pinned key is not charged at `HELLO`, and pings never reach it. A stranger sees at most the host bucket's codes: 20, then one per 30 s, about 23 within a client's 90 s `PAIR_ACCEPT` wait (≈ 2·10⁻⁵ per pairing attempt). The complete fix, a host commitment in `HELLO_ACK` revealed only after the admission, is a wire change for v2.\""
+    },
+    {
+     "file": "docs/PLAN.md (and TORNECT_PLAN.md), §B.3, the host-side paragraph",
+     "change": "Replace \"small accept queue; unauthenticated peers get exactly one in-flight PAIR_REQUEST and a token-bucket rate limit; repeated rejects ⇒ temp-ban list persisted per client pk.\" with \"small accept queue; a peer whose key the host does not pin is admitted to pairing at its `HELLO`, before `HELLO_ACK`: exactly one in flight per key, at most 8 admitted at once host-wide, a token-bucket rate limit per key and host-wide, `PAIR_REJECT` in place of `HELLO_ACK` when refused, and 20 s after `HELLO_ACK` for its `PAIR_REQUEST`; repeated rejects ⇒ temp-ban list persisted per client pk.\""
+    },
+    {
+     "file": "docs/PLAN.md (and TORNECT_PLAN.md), §B.8.4.5 Timeouts sentence and table",
+     "change": "After \"(uncharged; the timer restarts at `PAIR_ACCEPT`/`PAIR_REJECT`, so a human comparing the SAS code — governed by the PAIR popup's own timeout — is never cut off)\" insert \", except that a key the host does not pin has 20 s after `HELLO_ACK` for its `PAIR_REQUEST` (one round trip, the client's own `HELLO_ACK` bound)\". Add a first table row: \"| `HelloVerified` (key not pinned) | before `HELLO_ACK` | temp-ban, then the pairing limiter (§B.3): refused ⇒ `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` + close (logged, aggregated); admitted ⇒ `HELLO_ACK`, the admission held until the pairing is decided |\". In the `SESSION_REQUEST` rows add: \"the pin is read again once the signature verifies (a device unpaired since ⇒ `E_BAD_STATE`) and, for the attended card, after its answer (unpaired meanwhile ⇒ `SESSION_REJECT{DENIED}`)\"."
+    },
+    {
+     "file": "docs/PLAN.md (and TORNECT_PLAN.md), §B.8.5.2",
+     "change": "Replace \"(A17: 50 bare `HELLO`s from random keys leave a granted device's login unaffected)\" with \"(A17: of 50 bare `HELLO`s from random keys at most 8 are admitted to pairing and held, the rest are refused at their `HELLO` (§B.3); a granted device's login is unaffected)\". After \"≤ 10 `AUTH_CHALLENGE`/min host-wide\" insert \"(a request that ends before its charge gives its place back: only charged admissions count)\"."
+    },
+    {
+     "file": "docs/PLAN.md (and TORNECT_PLAN.md), §B.8.13",
+     "change": "After \"`UnattendedRejected` (the pre-PAKE reject line, rate-aggregated: one line per reason per device per 60 s with `count`)\" insert \"; a refusal any key can get (the host-wide pairing bucket empty, the cap on admissions at once, the per-key table full) is one host-wide line per reason per 60 s with `count` and `distinct` (keys counted, at most 1024, read as 'at least') and no `peer_device`, and at most 16 devices have lines of their own per window, the others counted in the host-wide line; `distinct` is written only when set, so older lines keep their bytes and chain. As shipped, the aggregated pre-charge unattended refusals are `session_denied` lines (`NOT_GRANTED`, `LOCKED_OUT`, `HARD_LOCKED`, `UA_BUSY`, `UNSUPPORTED_SUITE`, `NOT_YET_ACTIVE`, `SUSPENDED`, aggregated like the attended `BUSY`); `session_requested` is written, and the device's `last_seen` touched, only once the request passed the session limiter (attended) or the gate and budgets (unattended)\"."
+    },
+    {
+     "file": "docs/PLAN.md (and TORNECT_PLAN.md), §B.8.15 row A17",
+     "change": "Expected column: \"the granted device still receives `AUTH_CHALLENGE`: uncharged `HelloVerified` streams never occupy the per-pk, host-wide or per-minute budgets (B.8.5.2); keys the host does not pin hold at most 8 streams past `HELLO`, the others are refused `PAIR_REJECT{RATE_LIMITED}` at once (§B.3)\"."
+    },
+    {
+     "file": "docs/notes/decisions.md, row M1-36",
+     "change": "Append to the Decision column: \"**Amended 2026-12-05 (signal-protocol-2, core-storage-1):** per-(device, reason) aggregation bounds one key, not fresh keys. A refusal any key can get (`PairRefusal::HostRateLimited`: the host-wide bucket empty, `max_in_flight` reached, the tracked-peer table full) goes to one host-wide bucket per reason (`RejectAggregator::note_host_wide`), one line per 60 s without `peer_device`, with `count` and `distinct` (≤ 1024; a new optional `SessionRecord` field, serialized only when set, so old lines keep their bytes and chain). At most 16 per-device buckets are open at once; a device past that is counted host-wide. The unattended refusals before a charge are aggregated like `BUSY` (`HostAudit::aggregates_session_reject`), and `session_requested` and the `trusted-devices.toml` touch happen only past the session limiter (attended) or the unattended gate and budgets (`UnattendedContext::seen`).\""
+    },
+    {
+     "file": "docs/notes/decisions.md, row M1-37",
+     "change": "Replace \"excluding `PAIR_REQUEST` bytes kills the host-side grind\" with \"excluding `PAIR_REQUEST` bytes kills the host-side grind within one stream (**corrected 2026-12-05, signal-protocol-1:** across throw-away streams the MITM still reads the host's code from each `HELLO_ACK`; that grind is bounded by admitting unpinned keys to the pairing limiter before `HELLO_ACK` (M1-9 amended), and the complete fix, a host commitment in `HELLO_ACK`, is a v2 wire change)\"."
+    },
+    {
+     "file": "docs/notes/decisions.md, row M1-9",
+     "change": "Append: \"**Amended 2026-12-05 (signal-protocol-1):** a key the host does not pin is now refused before `HELLO_ACK`. Its temp-ban and the limiter run at `HELLO`, the admission is held until the pairing is decided, and `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` replaces `HELLO_ACK`. The objection recorded here (a ban observable from a replayed `HELLO`) is weaker than the grind this closes: a ban says something only about the banned key, which the old path also told after an unsigned `PAIR_REQUEST`. `PairingLimits::max_in_flight` (8) caps the admissions held at once; an unpinned key's `PAIR_REQUEST` is awaited 20 s (`timeouts::PAIR_REQUEST`).\" Also amend the \"costs the host one signature, which the token buckets bound anyway\" rationale: the buckets now bound it, because they are charged before the signature."
+    },
+    {
+     "file": "docs/VERIFICATION.md, row A17 (line 45) and new rows",
+     "change": "A17 evidence: \"50 streams from random keys: the first 8 (`MAX_PAIRING_IN_FLIGHT`) are admitted at `HELLO` and held, the other 42 are refused `PAIR_REJECT{RATE_LIMITED}` at once; `hello_verified == 8`; the paired device is accepted within 5 s\". New rows, CI (unit) 2026-12-05 on branch fix/audit-slice3: signal-protocol-1 (`hello_acks_to_unpinned_keys_are_charged_to_the_pairing_limiter`, `a_pair_reject_in_place_of_hello_ack_ends_as_a_refused_pairing`, `a_first_pairing_costs_one_admission`, `an_unpinned_key_gets_one_round_trip_for_its_pair_request`, `requests_in_flight_at_once_are_capped_host_wide`); signal-protocol-2 / core-storage-1 (the four aggregation tests named in the outcomes); signal-protocol-4 (two tests); unattended-auth-1 (`u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed`, `requests_refused_before_their_charge_leave_the_minute_alone`); unattended-auth-3 (`a_registration_upload_that_is_no_record_is_refused`); signal-protocol-3 (`the_stop_token_never_prints`). NEEDS-DEVICE(windows) recipe: on the Windows machine with the new build, `tornect connect <VM id>` against a VM host started fresh (pairing allowed) ⇒ the code comparison and pairing work as before; then, with the VM host's pairing bucket emptied (21 pairing attempts from fresh homes within 10 min), a new home's `tornect connect` ⇒ \"pairing refused: RATE_LIMITED\" at once, and `tornect ping <VM id>` still answers; a v0.1.0-slice.2 client in the same state ⇒ a protocol-error message (E_BAD_STATE), no hang."
+    },
+    {
+     "file": "packaging/release notes for v0.1.0-slice.3",
+     "change": "Say: \"A computer on v0.1.0-slice.2 that asks a slice.3 host to pair while that host is refusing pairings (too many requests, a temp-ban, one already in flight) stops with a protocol error instead of 'refused'; update both computers. A new device now has 20 s after the host's first answer to send its pairing request (the client does so at once), and an attempt that broke off after that answer counts toward the 3-per-5-minutes limit per device.\""
+    }
+   ],
+   "behaviour_changes": "sessions.log, all keys and the bounding of paired devices' lines: a refusal any key gets (host bucket empty, the cap of 8 pairing admissions at once, per-key table full) is one host-wide pair_rejected line per reason per 60 s, with count and the new optional field distinct and no peer_device. At most 16 per-device aggregation buckets are open at once. Unattended refusals before a charge (NOT_GRANTED, LOCKED_OUT, HARD_LOCKED, UA_BUSY, UNSUPPORTED_SUITE, NOT_YET_ACTIVE, SUSPENDED) are now one aggregated session_denied line per device, reason and 60 s, with count and no label. They used to be one labelled line each; the Sessions page shows them as a single row with \\\"—\\\" in the With column, as it already did for BUSY. session_requested is written, and trusted-devices.toml's last_seen touched, only once an attended request passed the session limiter or an unattended one passed the gate and budgets; refused requests write neither. Pairing: a key the host does not pin is charged to the pairing limiter at its HELLO, and a refused or banned key gets PAIR_REJECT in place of HELLO_ACK. That key gets no code shown and no popup, and the client reports the refusal exactly as before. At most 8 pairing admissions are held at once. An unpinned key's PAIR_REQUEST is awaited 20 s instead of 60 s. An attempt that drops after HELLO_ACK now spends a token. A v0.1.0-slice.2 client refused at HELLO stops with a protocol error (E_BAD_STATE) instead of 'refused'. Ping and Check if reachable are unaffected. A device unpaired after its HELLO gets ERROR E_BAD_STATE at its SESSION_REQUEST (client: pairing lost). An Allow on the card of a device unpaired meanwhile is SESSION_REJECT DENIED. Unattended: a settle whose store write fails is kept in memory, its write owed, and logged at WARN; the device is no longer answered UA_BUSY until restart, and requests that end before their charge no longer use up the 10-per-minute budget. IPC RegFinish with an upload that is no OPAQUE record is refused G_PRECONDITION without consuming the transaction. Debug of HELLO and of the client config prints the stop token as StopToken(<redacted>), and the token is wiped on drop; the wire bytes are unchanged. The --log help now says the log file \\\"keeps\\\" Tornect's own info lines and every warning.",
+   "checks": [
+    {
+     "command": "git status --porcelain (start of work, /home/mx/Tornect/target/fix-wt)",
+     "result": "clean; HEAD 2643bdf8; nothing to restore"
+    },
+    {
+     "command": "loop20.sh: cargo test --workspace -- no_request_reaches_the_window_while_a_session_is_live, 20 times on HEAD 2643bdf8 (log fix-sigabuse-flaky20-head.log)",
+     "result": "run 1: ok ... run 20: ok (20/20)"
+    },
+    {
+     "command": "loop20load.sh: the same test binary, 20 runs next to 6 busy loops (fix-sigabuse-flaky20-load-head.log)",
+     "result": "failures under load: 0/20"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- <item 1c, 4, 5, 6 tests + help + flaky> (before the fixes; fix-sigabuse-run1-before.log)",
+     "result": "4 expected failures: a_registration_upload_that_is_no_record_is_refused (unattended.rs:3446), u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed (tests.rs:314), the_stop_token_never_prints (messages.rs:1713), refused_unattended_requests_write_one_line_and_leave_the_pins_alone (fsm/tests.rs:3598); the_help_says... ok; no_request_reaches... ok"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- fsm:: unattended:: session_log:: (after f1ad1dd3's fix; run2)",
+     "result": "signal 203 passed 0 failed; the remaining failures were only the not-yet-fixed item 4 and 5 tests"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- <item 2, 3, 4-signal tests> (before; run3-before)",
+     "result": "7 FAILED as expected (lines quoted in outcomes), a_first_pairing_costs_one_admission ok"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- fsm:: pairing:: (after the item 2 fix; run5)",
+     "result": "test result: FAILED. 192 passed; 2 failed (the two item-3 tests, fixed next); all item-2 and golden tests ok"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- fsm:: ui::backend::tests host::tests direct_host (after the item 3 fix; run6)",
+     "result": "ok. 166 passed; ok. 43 passed; ok. 181 passed"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- unattended:: fsm:: (after the item 4 fix + item 5 dispatch; run7)",
+     "result": "core ok 186 passed, signal ok 210 passed; apps 67 passed 1 failed (reg_finish_without_a_transaction_is_refused needed a well-formed upload; fixed in 356282e6)"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- unattended::tests messages:: fsm:: host::tests dispatch:: (items 5 and 6; run8)",
+     "result": "ok. 120 / 122 / 26 / 246 passed, 0 failed"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast (whole suite on 75ce49a9; fix-sigabuse-full2.log)",
+     "result": "exit 0; tornect 944 passed, tornect-core 374 passed, tornect-signal 354 passed, other crates all ok, 0 failed"
+    },
+    {
+     "command": "cargo clippy --workspace --all-targets -- -D warnings (final, on 75ce49a9)",
+     "result": "exit 0, Finished `dev` profile"
+    },
+    {
+     "command": "cargo fmt --all -- --check (final)",
+     "result": "exit 0"
+    },
+    {
+     "command": "pre-commit hook (fmt + clippy) on each of the 8 commits",
+     "result": "all passed"
+    },
+    {
+     "command": "Windows cross clippy (x86_64-pc-windows-gnullvm)",
+     "result": "not run: no code under cfg(windows) or code that compiles differently for Windows was touched"
+    }
+   ],
+   "open_items": [
+    "unattended-auth-2 is not fixed. A per-pk share of the 10-per-minute challenge budget changes §B.8.5.2, which needs a decision, and the cap must be chosen against reconnect behaviour and existing tests that log one device in 6 times a minute.",
+    "Slot exhaustion before HELLO remains. The host cannot tell keys apart before HELLO, so a stranger can still hold the 64 signaling slots by opening streams that send nothing for FIRST_FRAME_DEADLINE (30 s) each, and the owner's stream is then closed at accept. Proposed fix, in the two accept loops (apps/tornect/src/tor_cmd.rs about line 514 and ui/backend.rs about line 3159): when the pool is full, evict the oldest stream that has not yet sent its first frame instead of refusing the new one; or add a per-circuit cap on streams waiting for their first frame.",
+    "The proper fix for signal-protocol-1, a wire change for v2: HELLO_ACK carries host_sas_commit = SHA-256(\"tornect/v1/host-sas-commit\\0\" || host_sas_nonce). The host reveals host_sas_nonce in a new signed frame only after the limiter admits the PAIR_REQUEST, and SAS = HKDF(th_after(HELLO_ACK) || sas_nonce || host_sas_nonce). Golden vectors and fuzz seeds must be regenerated, and §B.3 and M1-37 amended.",
+    "Each pairing attempt that breaks off after HELLO_ACK now costs a token (3 per key per 5 min, 20 host-wide per 10 min); the window's retry wording could say so.",
+    "The host runs unattended housekeeping only at start and reload, so an owed settle write waits for the next store write (in practice the session start or the next charge). A periodic housekeeping, e.g. every 10 minutes, would bound that wait.",
+    "HostAudit aggregates session_denied by reason code, so a post-PAKE NOT_GRANTED or NOT_YET_ACTIVE (rare) is folded into the device's aggregated line too; the attempt keeps its own unattended_auth_succeeded line. The Sessions page shows aggregated lines with \"—\" and does not show the count.",
+    "A `tornect devices remove` run from a separate process edits the file only; the running CLI host's in-memory pin is not re-read, so signal-protocol-4's check covers the window path, which shares the store. This limitation predates these changes.",
+    "Not run here, and needed after the rebase: the full gate (cargo xtask verify), the security-reviewer on commits 2643bdf8..75ce49a9, and the live checks over Tor between the VM and the Windows machine (pairing, tornect ping and Check if reachable with an empty pairing bucket, and a slice.2 client against the new host). The recipe is in doc_changes_needed under VERIFICATION.md."
+   ]
+  }
+ }
+}
