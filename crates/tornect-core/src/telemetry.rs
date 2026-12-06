@@ -750,6 +750,25 @@ mod tests {
             "until",
             "why",
             "width",
+            // The direct path's give-up line (findings net-direct-5 and
+            // net-direct-4): which side, and the link's counts and flags.
+            "side",
+            "os_errors",
+            "os_too_large",
+            "inner_errors",
+            "v4_mapped_sends",
+            "no_source",
+            "send_gated",
+            "gated",
+            "quic_received",
+            "requests_sent",
+            "requests_received",
+            "validated",
+            "nominated",
+            "dialled",
+            "handshakes_refused",
+            "established",
+            "vpn_mode",
         ];
         // `(file, message)`: messages with `{…}`, each read: a monitor's
         // number and count, a refused bind's length, a fixed notice.
