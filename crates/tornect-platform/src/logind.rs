@@ -20,7 +20,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 /// A boxed future, as the other seams of this crate take them.
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -53,7 +53,7 @@ pub(crate) trait Logind: Send + Sync {
         path: &'a str,
         iface: &'a str,
         name: &'a str,
-    ) -> BoxFuture<'a, Result<OwnedValue, String>>;
+    ) -> BoxFuture<'a, Result<OwnedVariant, String>>;
 }
 
 impl Logind for zbus::Connection {
@@ -89,7 +89,7 @@ impl Logind for zbus::Connection {
         path: &'a str,
         iface: &'a str,
         name: &'a str,
-    ) -> BoxFuture<'a, Result<OwnedValue, String>> {
+    ) -> BoxFuture<'a, Result<OwnedVariant, String>> {
         Box::pin(async move {
             let reply = self
                 .call_method(
@@ -103,7 +103,7 @@ impl Logind for zbus::Connection {
                 .map_err(|e| format!("logind {iface}.{name}: {e}"))?;
             reply
                 .body()
-                .deserialize::<OwnedValue>()
+                .deserialize::<OwnedVariant>()
                 .map_err(|e| format!("logind {iface}.{name}: {e}"))
         })
     }
@@ -111,31 +111,31 @@ impl Logind for zbus::Connection {
 
 /// The string inside a property value (a variant of `s`, or a structure
 /// whose first field is one, as `User.Display`'s `(so)`).
-pub(crate) fn first_str(value: &Value<'_>) -> Option<String> {
+pub(crate) fn first_str(value: &Variant<'_>) -> Option<String> {
     match value {
-        Value::Str(s) => Some(s.to_string()),
-        Value::Value(inner) => first_str(inner),
-        Value::Structure(st) => st.fields().first().and_then(first_str),
+        Variant::Str(s) => Some(s.to_string()),
+        Variant::Variant(inner) => first_str(inner),
+        Variant::Structure(st) => st.fields().first().and_then(first_str),
         _ => None,
     }
 }
 
 /// The object path inside a property value (a variant of `o`, or a structure
 /// that holds one, as `User.Display`'s `(so)`).
-fn object_path(value: &Value<'_>) -> Option<OwnedObjectPath> {
+fn object_path(value: &Variant<'_>) -> Option<OwnedObjectPath> {
     match value {
-        Value::ObjectPath(path) => Some(OwnedObjectPath::from(path.to_owned())),
-        Value::Value(inner) => object_path(inner),
-        Value::Structure(st) => st.fields().iter().find_map(object_path),
+        Variant::ObjectPath(path) => Some(OwnedObjectPath::from(path.to_owned())),
+        Variant::Variant(inner) => object_path(inner),
+        Variant::Structure(st) => st.fields().iter().find_map(object_path),
         _ => None,
     }
 }
 
 /// The boolean inside a property value; `None` for anything else.
-pub(crate) fn boolean(value: &Value<'_>) -> Option<bool> {
+pub(crate) fn boolean(value: &Variant<'_>) -> Option<bool> {
     match value {
-        Value::Bool(b) => Some(*b),
-        Value::Value(inner) => boolean(inner),
+        Variant::Bool(b) => Some(*b),
+        Variant::Variant(inner) => boolean(inner),
         _ => None,
     }
 }
@@ -193,7 +193,7 @@ pub(crate) async fn desktop_session(
 
 /// `User.Display` of the user `uid`: `(so)`, the display session's id and
 /// object path.
-async fn display(bus: &impl Logind, uid: u32) -> Result<OwnedValue, String> {
+async fn display(bus: &impl Logind, uid: u32) -> Result<OwnedVariant, String> {
     let user = bus.user(uid).await?;
     bus.property(user.as_str(), USER, "Display").await
 }
@@ -203,7 +203,7 @@ pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use zbus::zvariant::ObjectPath;
+    use zbus::ObjectPath;
 
     use super::*;
 
@@ -213,12 +213,12 @@ pub(crate) mod tests {
     pub(crate) struct FakeLogind {
         pub(crate) by_pid: HashMap<u32, String>,
         pub(crate) users: HashMap<u32, String>,
-        pub(crate) properties: Mutex<HashMap<(String, String), Result<OwnedValue, String>>>,
+        pub(crate) properties: Mutex<HashMap<(String, String), Result<OwnedVariant, String>>>,
         pub(crate) reads: Mutex<Vec<(String, String)>>,
     }
 
     impl FakeLogind {
-        pub(crate) fn set(&self, path: &str, name: &str, value: Result<OwnedValue, String>) {
+        pub(crate) fn set(&self, path: &str, name: &str, value: Result<OwnedVariant, String>) {
             self.properties
                 .lock()
                 .unwrap()
@@ -226,8 +226,8 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn owned(value: Value<'_>) -> OwnedValue {
-        OwnedValue::try_from(value).unwrap()
+    pub(crate) fn owned(value: Variant<'_>) -> OwnedVariant {
+        OwnedVariant::try_from(value).unwrap()
     }
 
     fn path(p: &str) -> OwnedObjectPath {
@@ -235,8 +235,8 @@ pub(crate) mod tests {
     }
 
     /// `User.Display`'s `(so)`.
-    pub(crate) fn display_value(id: &str, p: &str) -> OwnedValue {
-        owned(Value::from((id, ObjectPath::try_from(p).unwrap())))
+    pub(crate) fn display_value(id: &str, p: &str) -> OwnedVariant {
+        owned(Variant::from((id, ObjectPath::try_from(p).unwrap())))
     }
 
     impl Logind for FakeLogind {
@@ -259,7 +259,7 @@ pub(crate) mod tests {
             path: &'a str,
             iface: &'a str,
             name: &'a str,
-        ) -> BoxFuture<'a, Result<OwnedValue, String>> {
+        ) -> BoxFuture<'a, Result<OwnedVariant, String>> {
             self.reads
                 .lock()
                 .unwrap()
@@ -296,8 +296,8 @@ pub(crate) mod tests {
         let mut bus = FakeLogind::default();
         if let Some(kind) = own_type {
             bus.by_pid.insert(PID, OWN.to_owned());
-            bus.set(OWN, "Type", Ok(owned(Value::from(kind))));
-            bus.set(OWN, "Id", Ok(owned(Value::from("2"))));
+            bus.set(OWN, "Type", Ok(owned(Variant::from(kind))));
+            bus.set(OWN, "Id", Ok(owned(Variant::from("2"))));
         }
         bus.users.insert(UID, USER_PATH.to_owned());
         bus.set(USER_PATH, "Display", Ok(display_value("1", DESK)));
@@ -319,7 +319,7 @@ pub(crate) mod tests {
         assert_eq!(session_id(&bus(None), PID, uid).await, Ok("1".to_owned()));
         // A session whose id is empty, and a user with no display session.
         let empty = bus(Some("x11"));
-        empty.set(OWN, "Id", Ok(owned(Value::from(""))));
+        empty.set(OWN, "Id", Ok(owned(Variant::from(""))));
         assert_eq!(
             session_id(&empty, PID, not_asked).await,
             Err("logind gave no session id".to_owned())
@@ -376,20 +376,20 @@ pub(crate) mod tests {
     /// Values are taken out of their variants; anything else is no answer.
     #[test]
     fn values_are_read_out_of_their_variants() {
-        assert_eq!(boolean(&Value::from(true)), Some(true));
+        assert_eq!(boolean(&Variant::from(true)), Some(true));
         assert_eq!(
-            boolean(&Value::Value(Box::new(Value::from(false)))),
+            boolean(&Variant::Variant(Box::new(Variant::from(false)))),
             Some(false)
         );
-        assert_eq!(boolean(&Value::from("true")), None);
-        assert_eq!(boolean(&Value::from(1u32)), None);
+        assert_eq!(boolean(&Variant::from("true")), None);
+        assert_eq!(boolean(&Variant::from(1u32)), None);
         let display = display_value("c2", "/org/freedesktop/login1/session/c2");
         assert_eq!(first_str(&display), Some("c2".to_owned()));
         assert_eq!(
             object_path(&display),
             Some(path("/org/freedesktop/login1/session/c2"))
         );
-        assert_eq!(object_path(&Value::from("not a path")), None);
+        assert_eq!(object_path(&Variant::from("not a path")), None);
     }
 
     /// logind on a D-Bus of its own (a private `dbus-daemon`, as the
@@ -403,8 +403,8 @@ pub(crate) mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        use zbus::OwnedObjectPath;
         use zbus::interface;
-        use zbus::zvariant::OwnedObjectPath;
 
         use super::super::*;
 
@@ -492,11 +492,8 @@ pub(crate) mod tests {
             let own_locked = Arc::new(AtomicBool::new(false));
             let desk_locked = Arc::new(AtomicBool::new(false));
             let _logind = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .name(LOGIN)
-                .unwrap()
                 .serve_at(MANAGER_PATH, Manager)
-                .unwrap()
                 .serve_at(
                     OWN,
                     Session {
@@ -505,7 +502,6 @@ pub(crate) mod tests {
                         locked: Arc::clone(&own_locked),
                     },
                 )
-                .unwrap()
                 .serve_at(
                     DESK,
                     Session {
@@ -514,14 +510,11 @@ pub(crate) mod tests {
                         locked: Arc::clone(&desk_locked),
                     },
                 )
-                .unwrap()
                 .serve_at(USER_PATH, User)
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
             let conn = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();

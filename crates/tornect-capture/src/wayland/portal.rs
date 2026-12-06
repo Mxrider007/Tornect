@@ -40,7 +40,6 @@ use ashpd::desktop::screencast::{
     CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
-use ashpd::enumflags2::BitFlags;
 use ashpd::zbus;
 use futures::StreamExt as _;
 use tokio::sync::{mpsc, watch};
@@ -715,7 +714,7 @@ async fn connect(bus: &Bus) -> zbus::Result<zbus::Connection> {
     match bus {
         Bus::Session => zbus::Connection::session().await,
         Bus::Address(address) => {
-            zbus::connection::Builder::address(address.as_str())?
+            zbus::connection::Builder::address(address.as_str())
                 .build()
                 .await
         }
@@ -791,7 +790,7 @@ async fn negotiate(
         .filter(|_| remote.version() >= 2);
     let token = token_file.and_then(read_token);
     let mut devices =
-        SelectDevicesOptions::default().set_devices(DeviceType::Keyboard | DeviceType::Pointer);
+        SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER);
     if token_file.is_some() {
         devices = devices
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -806,8 +805,8 @@ async fn negotiate(
             ))
         })?;
     let sources = SelectSourcesOptions::default()
-        .set_sources(BitFlags::from(SourceType::Monitor))
-        .set_cursor_mode(CursorMode::Embedded)
+        .set_sources(SourceType::MONITOR)
+        .set_cursor_mode(CursorMode::EMBEDDED)
         .set_multiple(false);
     step("SelectSources", screencast.select_sources(session, sources))
         .await?
@@ -879,7 +878,7 @@ async fn negotiate(
     )?;
     let input = started
         .devices()
-        .contains(DeviceType::Keyboard | DeviceType::Pointer);
+        .contains(DeviceType::KEYBOARD | DeviceType::POINTER);
     let clip = clip_requested
         .filter(|_| started.is_clipboard_enabled())
         .map(|(signals, path)| ClipReady {

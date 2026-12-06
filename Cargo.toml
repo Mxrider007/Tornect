@@ -131,10 +131,12 @@ windows-native-keyring-store = { version = "=1.1.0", default-features = false }
 # Milestone 1 — Linux OS re-authentication (§B.8.6.2, §B.8.8, §B.8.14). Pure-Rust
 # D-Bus client for polkit's `CheckAuthorization`: no libdbus, and no PAM headers
 # because polkit runs the PAM conversation out of process in its setuid
-# `polkit-agent-helper-1`. `async-io` off so the process keeps one runtime;
-# `blocking-api` off because `zbus::blocking` would spin up a second private
-# tokio runtime. Linux-only; `tornect-platform` gates it per target.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+# `polkit-agent-helper-1`. Only `tokio`, so the process keeps one runtime (zbus 6
+# has no blocking API and its `default-rt` would start a private one) and zbus's
+# optional `tracing` stays off. zbus 6 carries the former zvariant and zbus_names
+# crates itself; ashpd shares this one copy. Linux-only; `tornect-platform` gates
+# it per target.
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio"] }
 # Echo-off password prompt for `tornect unattended grant|set-password`
 # (§B.8.7.4: "passwords via TTY prompt, never argv"). Already in the tree as a
 # transitive dependency at this exact version; taking it as a direct one adds no
@@ -199,7 +201,7 @@ png = "=0.18.1"
 openh264 = { version = "=0.9.8", default-features = false, features = ["source"] }
 # Linux host: RemoteDesktop/ScreenCast portals (pure Rust over zbus/tokio),
 # PipeWire through dlopen (no headers on the dev VM), X11 fallback.
-ashpd = { version = "=0.13.13", default-features = false, features = ["tokio", "screencast", "remote_desktop", "global_shortcuts", "clipboard"] }
+ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "screencast", "remote_desktop", "global_shortcuts", "clipboard"] }
 libloading = "=0.8.9"
 # `randr` (pulls in `render`): the X11 capture lists the root's monitors with
 # RandR 1.5 `GetMonitors` and grabs the one shown (decision M1-75); the app's

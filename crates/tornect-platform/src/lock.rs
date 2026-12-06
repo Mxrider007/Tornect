@@ -64,7 +64,7 @@ const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Debug, Clone)]
 pub struct LockedHint {
     conn: zbus::Connection,
-    session: zbus::zvariant::OwnedObjectPath,
+    session: zbus::OwnedObjectPath,
 }
 
 #[cfg(target_os = "linux")]
@@ -178,15 +178,15 @@ mod tests {
     async fn the_hint_is_read_from_the_session_or_is_no_reading() {
         use crate::logind::BoxFuture;
         use crate::logind::tests::{FakeLogind, owned};
-        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+        use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
         const SESSION: &str = "/org/freedesktop/login1/session/_31";
         let bus = FakeLogind::default();
-        bus.set(SESSION, "LockedHint", Ok(owned(Value::from(true))));
+        bus.set(SESSION, "LockedHint", Ok(owned(Variant::from(true))));
         assert_eq!(read_hint(&bus, SESSION).await, Some(true));
-        bus.set(SESSION, "LockedHint", Ok(owned(Value::from(false))));
+        bus.set(SESSION, "LockedHint", Ok(owned(Variant::from(false))));
         assert_eq!(read_hint(&bus, SESSION).await, Some(false));
-        bus.set(SESSION, "LockedHint", Ok(owned(Value::from("yes"))));
+        bus.set(SESSION, "LockedHint", Ok(owned(Variant::from("yes"))));
         assert_eq!(read_hint(&bus, SESSION).await, None);
         bus.set(
             SESSION,
@@ -217,7 +217,7 @@ mod tests {
                 _: &'a str,
                 _: &'a str,
                 _: &'a str,
-            ) -> BoxFuture<'a, Result<OwnedValue, String>> {
+            ) -> BoxFuture<'a, Result<OwnedVariant, String>> {
                 Box::pin(std::future::pending())
             }
         }

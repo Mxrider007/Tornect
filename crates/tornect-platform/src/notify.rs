@@ -71,11 +71,11 @@ impl Notice {
 
     /// The `hints` argument of `Notify`.
     #[must_use]
-    pub fn hints(&self) -> HashMap<&'static str, zbus::zvariant::Value<'_>> {
+    pub fn hints(&self) -> HashMap<&'static str, zbus::Variant<'_>> {
         let mut hints = HashMap::new();
-        hints.insert("urgency", zbus::zvariant::Value::U8(self.urgency));
+        hints.insert("urgency", zbus::Variant::U8(self.urgency));
         if let Some(sound) = &self.sound {
-            hints.insert("sound-name", zbus::zvariant::Value::from(sound.as_str()));
+            hints.insert("sound-name", zbus::Variant::from(sound.as_str()));
         }
         hints
     }
@@ -193,14 +193,18 @@ impl NotificationBus for SessionBus {
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
                 .sender(NOTIFICATIONS)
-                .and_then(|b| b.path(NOTIFICATIONS_PATH))
-                .and_then(|b| b.interface(NOTIFICATIONS))
-                .and_then(|b| b.member("ActionInvoked"))
-                .map_err(|e| NotifyError(format!("match rule: {e}")))?
-                .build();
-            let stream = zbus::MessageStream::for_match_rule(rule, &self.conn, Some(8))
-                .await
-                .map_err(|e| NotifyError(format!("subscribing to ActionInvoked: {e}")))?;
+                .path(NOTIFICATIONS_PATH)
+                .interface(NOTIFICATIONS)
+                .member("ActionInvoked")
+                .build()
+                .map_err(|e| NotifyError(format!("match rule: {e}")))?;
+            let stream = zbus::MessageStream::for_match_rule(
+                rule,
+                &self.conn,
+                std::num::NonZeroUsize::new(8),
+            )
+            .await
+            .map_err(|e| NotifyError(format!("subscribing to ActionInvoked: {e}")))?;
             let (tx, rx) = mpsc::channel(4);
             tokio::spawn(forward_actions(stream, tx));
             Ok(rx)
@@ -259,7 +263,7 @@ impl NotificationBus for SessionBus {
 /// fails, or the receiver is dropped.
 async fn forward_actions<S>(mut stream: S, tx: mpsc::Sender<(u32, String)>)
 where
-    S: zbus::export::futures_core::Stream<Item = zbus::Result<zbus::Message>> + Unpin,
+    S: futures::Stream<Item = zbus::Result<zbus::Message>> + Unpin,
 {
     loop {
         tokio::select! {
@@ -339,11 +343,8 @@ mod tests {
         assert_eq!(notice.action_list(), vec!["block", "Block"]);
         let hints = notice.hints();
         assert_eq!(hints.len(), 2);
-        assert_eq!(hints["urgency"], zbus::zvariant::Value::U8(2));
-        assert_eq!(
-            hints["sound-name"],
-            zbus::zvariant::Value::from("dialog-warning")
-        );
+        assert_eq!(hints["urgency"], zbus::Variant::U8(2));
+        assert_eq!(hints["sound-name"], zbus::Variant::from("dialog-warning"));
 
         let invoke = bus.invoke.lock().unwrap().clone().unwrap();
         invoke.send((8, "block".to_owned())).await.unwrap();
@@ -384,7 +385,7 @@ mod tests {
         assert!(notice.action_list().is_empty());
         let hints = notice.hints();
         assert_eq!(hints.len(), 1);
-        assert_eq!(hints["urgency"], zbus::zvariant::Value::U8(1));
+        assert_eq!(hints["urgency"], zbus::Variant::U8(1));
         drop(shown);
         for _ in 0..100 {
             if !bus.closed.lock().unwrap().is_empty() {

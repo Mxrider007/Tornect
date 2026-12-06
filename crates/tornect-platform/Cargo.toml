@@ -28,6 +28,9 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
+# `Stream`, the item type of zbus's message streams (zbus re-exports it only
+# from a hidden macro-support module); already in the tree through signal.
+futures.workspace = true
 # The panic key's GlobalShortcuts portal (§B.8.7.4).
 ashpd.workspace = true
 # `open(O_NOFOLLOW | O_NONBLOCK)` for the `mimeapps.list` edit of `tornect install`

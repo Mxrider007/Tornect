@@ -326,7 +326,7 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
 
     use ashpd::desktop::CreateSessionOptions;
     use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
-    use zbus::export::futures_core::Stream;
+    use futures::Stream;
 
     const ID: &str = "tornect-panic";
     let bound = async {

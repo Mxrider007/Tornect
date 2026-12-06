@@ -174,10 +174,7 @@ impl SystemAuthority {
 
     fn subject(&self) -> Subject<'_> {
         let mut details = std::collections::HashMap::new();
-        details.insert(
-            "session-id",
-            zbus::zvariant::Value::from(self.session_id.as_str()),
-        );
+        details.insert("session-id", zbus::Variant::from(self.session_id.as_str()));
         Subject {
             kind: "unix-session",
             details,
@@ -187,10 +184,10 @@ impl SystemAuthority {
 
 /// `(sa{sv})` — a polkit subject.
 #[cfg(target_os = "linux")]
-#[derive(Debug, serde::Serialize, zbus::zvariant::Type)]
+#[derive(Debug, serde::Serialize, zbus::Type)]
 struct Subject<'a> {
     kind: &'a str,
-    details: std::collections::HashMap<&'a str, zbus::zvariant::Value<'a>>,
+    details: std::collections::HashMap<&'a str, zbus::Variant<'a>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -214,14 +211,14 @@ impl TemporaryAuthority for SystemAuthority {
     fn remembered(&self) -> BoxFuture<'_, Result<usize, PolkitError>> {
         Box::pin(async move {
             /// `(ss(sa{sv})tt)` — one temporary authorization.
-            #[derive(Debug, serde::Deserialize, zbus::zvariant::Type)]
+            #[derive(Debug, serde::Deserialize, zbus::Type)]
             #[allow(dead_code)] // only counted
             struct Temporary {
                 id: String,
                 action_id: String,
                 subject: (
                     String,
-                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                    std::collections::HashMap<String, zbus::OwnedVariant>,
                 ),
                 obtained: u64,
                 expires: u64,
@@ -250,14 +247,18 @@ impl TemporaryAuthority for SystemAuthority {
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
                 .sender(POLKIT)
-                .and_then(|b| b.path(AUTHORITY_PATH))
-                .and_then(|b| b.interface(AUTHORITY))
-                .and_then(|b| b.member("Changed"))
-                .map_err(|e| PolkitError(format!("match rule: {e}")))?
-                .build();
-            let stream = zbus::MessageStream::for_match_rule(rule, &self.conn, Some(16))
-                .await
-                .map_err(|e| PolkitError(format!("subscribing to Changed: {e}")))?;
+                .path(AUTHORITY_PATH)
+                .interface(AUTHORITY)
+                .member("Changed")
+                .build()
+                .map_err(|e| PolkitError(format!("match rule: {e}")))?;
+            let stream = zbus::MessageStream::for_match_rule(
+                rule,
+                &self.conn,
+                std::num::NonZeroUsize::new(16),
+            )
+            .await
+            .map_err(|e| PolkitError(format!("subscribing to Changed: {e}")))?;
             let (tx, rx) = tokio::sync::mpsc::channel(4);
             tokio::spawn(forward_changes(stream, tx));
             Ok(rx)
@@ -274,7 +275,7 @@ impl TemporaryAuthority for SystemAuthority {
 #[cfg(target_os = "linux")]
 async fn forward_changes<S, T, E>(mut stream: S, tx: tokio::sync::mpsc::Sender<()>)
 where
-    S: zbus::export::futures_core::Stream<Item = Result<T, E>> + Unpin,
+    S: futures::Stream<Item = Result<T, E>> + Unpin,
 {
     loop {
         tokio::select! {
@@ -442,7 +443,7 @@ mod tests {
     struct Quiet(Arc<std::sync::atomic::AtomicBool>);
 
     #[cfg(target_os = "linux")]
-    impl zbus::export::futures_core::Stream for Quiet {
+    impl futures::Stream for Quiet {
         type Item = Result<(), PolkitError>;
 
         fn poll_next(

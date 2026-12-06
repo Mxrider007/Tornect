@@ -48,7 +48,8 @@ use ashpd::desktop::Session;
 use ashpd::desktop::clipboard::{Clipboard, SelectionOwnerChanged, SetSelectionOptions};
 use ashpd::desktop::remote_desktop::RemoteDesktop;
 use ashpd::zbus;
-use ashpd::zbus::zvariant::{self, OwnedObjectPath};
+use ashpd::zbus::OwnedObjectPath;
+use ashpd::zbus::wire;
 use futures::{FutureExt as _, Stream, StreamExt as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::Instant;
@@ -215,8 +216,8 @@ fn signal_of(message: &zbus::Message) -> Option<Signal> {
 /// The object path of `session`, as its signals name it. ashpd keeps the
 /// path private; a session serialises as its path.
 pub(super) fn session_path(session: &Session<RemoteDesktop>) -> Option<String> {
-    let context = zvariant::serialized::Context::new_dbus(zvariant::LE, 0);
-    let data = zvariant::to_bytes(context, session).ok()?;
+    let context = wire::serialized::Context::new(wire::LE, 0);
+    let data = wire::to_bytes(context, session).ok()?;
     let (path, _) = data.deserialize::<OwnedObjectPath>().ok()?;
     Some(path.as_str().to_owned())
 }

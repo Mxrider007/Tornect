@@ -520,7 +520,7 @@ pub struct PolkitReAuth {
 
 /// `(bba{ss})` — polkit's `CheckAuthorization` answer.
 #[cfg(target_os = "linux")]
-#[derive(Debug, serde::Deserialize, zbus::zvariant::Type)]
+#[derive(Debug, serde::Deserialize, zbus::Type)]
 struct AuthorizationResult {
     is_authorized: bool,
     is_challenge: bool,
@@ -664,13 +664,13 @@ impl PolkitReAuth {
     async fn check(&self, action_id: &str) -> Result<(), ReAuthError> {
         use std::collections::HashMap;
 
-        use zbus::zvariant::Value;
+        use zbus::Variant;
 
         /// `(sa{sv})` — the polkit subject.
-        #[derive(serde::Serialize, zbus::zvariant::Type)]
+        #[derive(serde::Serialize, zbus::Type)]
         struct Subject<'a> {
             kind: &'a str,
-            details: HashMap<&'a str, Value<'a>>,
+            details: HashMap<&'a str, Variant<'a>>,
         }
 
         let conn = zbus::Connection::system()
@@ -686,8 +686,8 @@ impl PolkitReAuth {
             .unique_name()
             .ok_or_else(|| ReAuthError::Unavailable("D-Bus connection has no unique name".into()))?
             .to_string();
-        let mut subject_details: HashMap<&str, Value<'_>> = HashMap::new();
-        subject_details.insert("name", Value::from(unique.as_str()));
+        let mut subject_details: HashMap<&str, Variant<'_>> = HashMap::new();
+        subject_details.insert("name", Variant::from(unique.as_str()));
         let subject = Subject {
             kind: "system-bus-name",
             details: subject_details,

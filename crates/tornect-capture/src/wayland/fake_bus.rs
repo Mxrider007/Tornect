@@ -20,8 +20,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ashpd::zbus::zvariant::{self, ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use ashpd::zbus::{self, interface, message::Header};
+use ashpd::zbus::{
+    self, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, interface, message::Header,
+};
 
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
 const CLIPBOARD: &str = "org.freedesktop.portal.Clipboard";
@@ -122,28 +123,28 @@ impl FakeBus {
         let shared = Shared::default();
         let connection = runtime
             .block_on(async {
-                let mut builder = zbus::connection::Builder::address(address.as_str())?
-                    .name("org.freedesktop.portal.Desktop")?
+                let mut builder = zbus::connection::Builder::address(address.as_str())
+                    .name("org.freedesktop.portal.Desktop")
                     .serve_at(
                         DESKTOP,
                         Remote {
                             shared: Arc::clone(&shared),
                             script: script.clone(),
                         },
-                    )?
+                    )
                     .serve_at(
                         DESKTOP,
                         Cast {
                             shared: Arc::clone(&shared),
                         },
-                    )?;
+                    );
                 if script.has_clipboard {
                     builder = builder.serve_at(
                         DESKTOP,
                         Clip {
                             shared: Arc::clone(&shared),
                         },
-                    )?;
+                    );
                 }
                 builder.build().await
             })
@@ -189,9 +190,9 @@ impl FakeBus {
 
     /// Announce a new owner of the clipboard to `session`.
     pub(super) fn owner_changed(&self, session: &str, mime_types: &[&str], session_is_owner: bool) {
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-        options.insert("mime_types", Value::from(mime_types.to_vec()));
-        options.insert("session_is_owner", Value::from(session_is_owner));
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+        options.insert("mime_types", Variant::from(mime_types.to_vec()));
+        options.insert("session_is_owner", Variant::from(session_is_owner));
         let body = (ObjectPath::try_from(session).unwrap(), options);
         self.runtime()
             .block_on(self.connection.emit_signal(
@@ -206,7 +207,7 @@ impl FakeBus {
 
     /// The desktop ends `session` itself (`Session.Closed`).
     pub(super) fn close_session(&self, session: &str) {
-        let details: HashMap<&str, Value<'_>> = HashMap::new();
+        let details: HashMap<&str, Variant<'_>> = HashMap::new();
         self.runtime()
             .block_on(self.connection.emit_signal(
                 None::<&str>,
@@ -268,9 +269,9 @@ fn sender_id(header: &Header<'_>) -> String {
         .unwrap_or_default()
 }
 
-fn text(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn text(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     match options.get(key).map(|v| &**v) {
-        Some(Value::Str(s)) => Some(s.as_str().to_owned()),
+        Some(Variant::Str(s)) => Some(s.as_str().to_owned()),
         _ => None,
     }
 }
@@ -280,8 +281,8 @@ fn text(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 async fn respond(
     connection: &zbus::Connection,
     header: &Header<'_>,
-    options: &HashMap<String, OwnedValue>,
-    results: HashMap<&str, Value<'_>>,
+    options: &HashMap<String, OwnedVariant>,
+    results: HashMap<&str, Variant<'_>>,
 ) -> zbus::fdo::Result<OwnedObjectPath> {
     let token = text(options, "handle_token").unwrap_or_default();
     let path =
@@ -300,7 +301,7 @@ async fn respond(
     Ok(path)
 }
 
-fn null_fd() -> zvariant::OwnedFd {
+fn null_fd() -> zbus::OwnedFd {
     OwnedFd::from(std::fs::File::open("/dev/null").unwrap()).into()
 }
 
@@ -325,7 +326,7 @@ impl Remote {
         &self,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "RemoteDesktop.CreateSession");
         let token = text(&options, "session_handle_token").unwrap_or_default();
@@ -340,7 +341,7 @@ impl Remote {
             )
             .await?;
         lock(&self.shared).session = Some(session.clone());
-        let results = HashMap::from([("session_handle", Value::from(session))]);
+        let results = HashMap::from([("session_handle", Variant::from(session))]);
         respond(connection, &header, &options, results).await
     }
 
@@ -349,7 +350,7 @@ impl Remote {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
         _session: OwnedObjectPath,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let restore = text(&options, "restore_token");
         note(
@@ -365,19 +366,19 @@ impl Remote {
         #[zbus(connection)] connection: &zbus::Connection,
         _session: OwnedObjectPath,
         _parent_window: String,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "RemoteDesktop.Start");
-        let stream = HashMap::from([("size", Value::from((1280i32, 800i32)))]);
+        let stream = HashMap::from([("size", Variant::from((1280i32, 800i32)))]);
         let mut results = HashMap::from([
-            ("devices", Value::from(3u32)),
-            ("streams", Value::from(vec![(42u32, stream)])),
-            ("restore_token", Value::from(FRESH_TOKEN)),
+            ("devices", Variant::from(3u32)),
+            ("streams", Variant::from(vec![(42u32, stream)])),
+            ("restore_token", Variant::from(FRESH_TOKEN)),
         ]);
         if lock(&self.shared).requested_clipboard {
             results.insert(
                 "clipboard_enabled",
-                Value::from(self.script.clipboard_enabled),
+                Variant::from(self.script.clipboard_enabled),
             );
         }
         respond(connection, &header, &options, results).await
@@ -386,7 +387,7 @@ impl Remote {
     fn notify_keyboard_keycode(
         &self,
         _session: OwnedObjectPath,
-        _options: HashMap<String, OwnedValue>,
+        _options: HashMap<String, OwnedVariant>,
         keycode: i32,
         state: u32,
     ) {
@@ -413,7 +414,7 @@ impl Cast {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
         _session: OwnedObjectPath,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "ScreenCast.SelectSources");
         respond(connection, &header, &options, HashMap::new()).await
@@ -422,8 +423,8 @@ impl Cast {
     fn open_pipe_wire_remote(
         &self,
         _session: OwnedObjectPath,
-        _options: HashMap<String, OwnedValue>,
-    ) -> zvariant::OwnedFd {
+        _options: HashMap<String, OwnedVariant>,
+    ) -> zbus::OwnedFd {
         note(&self.shared, "ScreenCast.OpenPipeWireRemote");
         null_fd()
     }
@@ -457,17 +458,21 @@ impl Clip {
         1
     }
 
-    fn request_clipboard(&self, _session: OwnedObjectPath, _options: HashMap<String, OwnedValue>) {
+    fn request_clipboard(
+        &self,
+        _session: OwnedObjectPath,
+        _options: HashMap<String, OwnedVariant>,
+    ) {
         note(&self.shared, "Clipboard.RequestClipboard");
         lock(&self.shared).requested_clipboard = true;
     }
 
-    fn set_selection(&self, _session: OwnedObjectPath, options: HashMap<String, OwnedValue>) {
+    fn set_selection(&self, _session: OwnedObjectPath, options: HashMap<String, OwnedVariant>) {
         let types = match options.get("mime_types").map(|v| &**v) {
-            Some(Value::Array(types)) => types
+            Some(Variant::Array(types)) => types
                 .iter()
                 .filter_map(|t| match t {
-                    Value::Str(s) => Some(s.as_str().to_owned()),
+                    Variant::Str(s) => Some(s.as_str().to_owned()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -477,14 +482,14 @@ impl Clip {
         note(&self.shared, format!("Clipboard.SetSelection {types}"));
     }
 
-    fn selection_read(&self, _session: OwnedObjectPath, mime_type: String) -> zvariant::OwnedFd {
+    fn selection_read(&self, _session: OwnedObjectPath, mime_type: String) -> zbus::OwnedFd {
         note(&self.shared, format!("Clipboard.SelectionRead {mime_type}"));
         let (reader, mut writer) = std::io::pipe().unwrap();
         writer.write_all(&lock(&self.shared).selection).unwrap();
         OwnedFd::from(reader).into()
     }
 
-    fn selection_write(&self, _session: OwnedObjectPath, serial: u32) -> zvariant::OwnedFd {
+    fn selection_write(&self, _session: OwnedObjectPath, serial: u32) -> zbus::OwnedFd {
         note(&self.shared, format!("Clipboard.SelectionWrite {serial}"));
         let (mut reader, writer) = std::io::pipe().unwrap();
         let shared = Arc::clone(&self.shared);
