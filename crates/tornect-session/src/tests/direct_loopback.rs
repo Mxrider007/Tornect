@@ -41,7 +41,7 @@ use crate::services::{
 };
 
 /// The app's bind wait for the media stream (`MEDIA_BIND_WAIT`).
-const BIND_WAIT: Duration = Duration::from_secs(30);
+const BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
 /// A loopback machine that notes the address of every socket it binds, so
 /// a test knows the ports a log must not name.

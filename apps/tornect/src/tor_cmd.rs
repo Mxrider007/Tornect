@@ -20,7 +20,7 @@ use tornect_core::keystore::{
 };
 use tornect_core::session_log::SessionMode;
 use tornect_core::{Config, DeviceIdentity, HostIdentity, Paths, TornectId};
-use tornect_net::CandidateKind;
+use tornect_net::{CandidateKind, Route};
 use tornect_proto::services::Welcome;
 use tornect_proto::{ALL_MONITORS, HostStats, ProtoError, QualityInfo, monitor_status};
 use tornect_session::services::{
@@ -69,12 +69,13 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// 90 s idle timeout, and often enough to notice a host `BYE` within seconds.
 const SESSION_PING_EVERY: Duration = Duration::from_secs(10);
 
-/// How long `tornect connect` waits for the host to answer its media bind: the
-/// host's own first-picture deadline (10 s) plus a Tor round trip or two. A
-/// direct bind waits as long, never only the punch window: the host's source
-/// can take a desktop dialog's time to open (design `direct` §4, revision 1
-/// blocker 1).
-const MEDIA_BIND_WAIT: Duration = Duration::from_secs(30);
+/// How long `tornect connect` waits for the host to answer its media bind
+/// ([`tornect_capture::MEDIA_BIND_WAIT`], 90 s): the host's desktop dialog
+/// ([`tornect_capture::OPEN_DIALOG_WAIT`], derived from it so that it ends
+/// first), then the host's first-picture deadline (10 s) and a Tor round
+/// trip or two (finding session-media-1). A direct bind waits as long, never
+/// only the punch window (design `direct` §4, revision 1 blocker 1).
+const MEDIA_BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
 /// How long an onion media stream opened beside the path phase stays
 /// usable (design `direct` §4 `ONION_PREOPEN_MAX`), counted from the start
@@ -1839,7 +1840,7 @@ where
                 Some(Err(DirectBindFailed {
                     error,
                     after: AfterBind::End,
-                })) => return Err(End::NoPicture(bind_failed(error))),
+                })) => return Err(End::NoPicture(bind_failed_on(error, Some(route)))),
             }
         }
         PathChoice::Tor { why, elapsed } => (why, elapsed),
@@ -1855,7 +1856,7 @@ where
         let stream = preopen.take(&open_onion).await?;
         MediaViewer::bind(stream, onion, MEDIA_BIND_WAIT)
             .await
-            .map_err(bind_failed)
+            .map_err(|e| bind_failed_on(e, None))
     };
     match unless_interrupted(opened, interrupted).await {
         None => Err(End::You),
@@ -2044,12 +2045,25 @@ where
     })
 }
 
-/// A bind that failed, as `MEDIA FAILED` and the window's "No picture" say
-/// it: a host of another version reads "binding the media stream: the other
-/// computer runs a different version of Tornect; use the same version on
-/// both" (the quality design §3.5).
+/// A bind that failed, the path left out: the words the tests read.
+#[cfg(test)]
 pub(crate) fn bind_failed(e: ViewerError) -> anyhow::Error {
     anyhow::Error::new(e).context("binding the media stream")
+}
+
+/// A bind that failed, as `MEDIA FAILED` and the window's "No picture" say
+/// it, with the path it ran on (finding session-media-1): `Some(route)` the
+/// direct connection, `None` Tor, so a report from either side says which
+/// was in use. A host of another version reads "binding the media stream
+/// over Tor: the other computer runs a different version of Tornect; use
+/// the same version on both" (the quality design §3.5).
+pub(crate) fn bind_failed_on(e: ViewerError, direct: Option<Route>) -> anyhow::Error {
+    let on = match direct {
+        Some(route) if route.same_site => "binding the media stream on the direct connection (lan)",
+        Some(_) => "binding the media stream on the direct connection (internet)",
+        None => "binding the media stream over Tor",
+    };
+    anyhow::Error::new(e).context(on)
 }
 
 /// `work`, unless the first Ctrl-C comes first (`None`): opening and binding
@@ -4776,7 +4790,7 @@ mod tests {
         assert_eq!(*ends.lock().unwrap(), vec![bound.end]);
         assert_eq!(
             bound.end,
-            PathEnd::Direct(tornect_net::Route {
+            PathEnd::Direct(Route {
                 same_site: true,
                 ipv6: false
             })
@@ -5206,7 +5220,7 @@ mod tests {
         assert_eq!(
             *ends.lock().unwrap(),
             vec![
-                PathEnd::Direct(tornect_net::Route {
+                PathEnd::Direct(Route {
                     same_site: true,
                     ipv6: false
                 }),
@@ -5715,6 +5729,44 @@ mod tests {
         assert_eq!(
             unbound_line(&End::You),
             "MEDIA ENDED (by you, before the first picture)"
+        );
+    }
+
+    /// Finding session-media-1: a failed bind says which path it ran on,
+    /// and a timeout says what a person at the other computer can do.
+    #[test]
+    fn a_failed_bind_names_its_path_and_what_to_do() {
+        let lan = Route {
+            same_site: true,
+            ipv6: false,
+        };
+        let internet = Route {
+            same_site: false,
+            ipv6: false,
+        };
+        let said = |direct| {
+            format!(
+                "{:#}",
+                bind_failed_on(ViewerError::Timeout(MEDIA_BIND_WAIT), direct)
+            )
+        };
+        let over_tor = said(None);
+        assert!(
+            over_tor.starts_with("binding the media stream over Tor: the other computer did not start its picture within 90 s"),
+            "{over_tor}"
+        );
+        assert!(over_tor.contains("screen-sharing dialog"), "{over_tor}");
+        assert!(
+            said(Some(lan))
+                .starts_with("binding the media stream on the direct connection (lan): "),
+            "{}",
+            said(Some(lan))
+        );
+        assert!(
+            said(Some(internet))
+                .starts_with("binding the media stream on the direct connection (internet): "),
+            "{}",
+            said(Some(internet))
         );
     }
 }

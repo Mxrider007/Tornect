@@ -129,6 +129,21 @@ const SELECT_BURST: u32 = 4;
 const OWED_ANSWERS: usize = 8;
 /// A `Bind` frame: the type byte, the session id, the MAC, the preset.
 const BIND_LEN: usize = 1 + SESSION_ID_LEN + 32 + 1;
+/// How long capture may take, after the bind, to deliver its first picture
+/// ([`MediaLimits::first_frame_deadline`]).
+pub const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a source's open runs before the host says it is slow
+/// ([`MediaLimits::slow_open_notice`]).
+pub const SLOW_OPEN_NOTICE: Duration = Duration::from_secs(5);
+
+// The viewer's bind wait covers the host's desktop dialog and then its first
+// picture (finding session-media-1): the pair is derived in
+// `tornect_capture`, and this holds it to the host's own deadline.
+const _: () = assert!(
+    tornect_capture::OPEN_DIALOG_WAIT.as_secs() + FIRST_FRAME_DEADLINE.as_secs()
+        < tornect_capture::MEDIA_BIND_WAIT.as_secs()
+);
+
 /// What a `Video` frame adds to its access unit: the type byte, `seq`,
 /// `flags` and `ts_ms`. An access unit longer than `MAX_FRAME` less this
 /// cannot be framed.
@@ -187,6 +202,10 @@ pub struct MediaLimits {
     /// wait (25 s), so a viewer hears the host's answer before it gives up.
     /// A picture that comes later is said as the host's news (H3).
     pub switch_answer: Duration,
+    /// How long a source's open may run before the host says, once, that
+    /// it is slow ([`MediaBackend::open_is_slow`] and a warning): on Wayland
+    /// the desktop's dialog is waiting for a person.
+    pub slow_open_notice: Duration,
 }
 
 impl Default for MediaLimits {
@@ -194,7 +213,7 @@ impl Default for MediaLimits {
         Self {
             bind_deadline: Duration::from_secs(10),
             max_waiting: 8,
-            first_frame_deadline: Duration::from_secs(10),
+            first_frame_deadline: FIRST_FRAME_DEADLINE,
             // Caps on the derived windows (the quality design §3.1): Best
             // performance's 20 fps over a 1.5 s span needs 30 in flight, Best
             // quality's 4 Mbit/s 750 000 bytes. (At 8 in flight, a Tor round
@@ -212,6 +231,7 @@ impl Default for MediaLimits {
             stats_every: Duration::from_secs(1),
             switch_interval: Duration::from_secs(1),
             switch_answer: Duration::from_secs(15),
+            slow_open_notice: SLOW_OPEN_NOTICE,
         }
     }
 }
@@ -288,6 +308,15 @@ pub trait MediaBackend: Send + Sync {
     ) -> Option<Box<dyn InputSink>> {
         let _ = (session_id, elevation);
         self.open_injector()
+    }
+
+    /// The open of session `session_id`'s source has run for
+    /// [`MediaLimits::slow_open_notice`] and goes on (once per open): on a
+    /// Wayland desktop its screen-sharing dialog is waiting for a person.
+    /// The window may say so; the default does nothing (the host has logged
+    /// a warning already).
+    fn open_is_slow(&self, session_id: &str) {
+        let _ = session_id;
     }
 
     /// The source just opened is for a view-only session: let go of anything
@@ -1306,11 +1335,28 @@ impl MediaHost {
         let (cancel, cancelled) = watch::channel(false);
         let ends_the_open = EndsTheOpen(cancel);
         let backend = Arc::clone(&self.backend);
-        let opened = tokio::select! {
-            biased;
-            _ = end.changed() => None,
-            opened = tokio::task::spawn_blocking(move || backend.open_source(request, cancelled)) => {
-                Some(opened)
+        let mut open = tokio::task::spawn_blocking(move || backend.open_source(request, cancelled));
+        let notice = tokio::time::sleep(self.limits.slow_open_notice);
+        tokio::pin!(notice);
+        let mut said = false;
+        // The same open throughout: the notice only says it is slow.
+        let opened = loop {
+            tokio::select! {
+                biased;
+                _ = end.changed() => break None,
+                opened = &mut open => break Some(opened),
+                () = &mut notice, if !said => {
+                    said = true;
+                    tracing::warn!(
+                        session = %session_id,
+                        path = path_name(path),
+                        secs = self.limits.slow_open_notice.as_secs(),
+                        "the screen is still opening: on a Linux desktop its screen-sharing \
+                         dialog may be waiting; allow it there with remote interaction \
+                         switched on (or use Grant screen sharing in the window first)"
+                    );
+                    self.backend.open_is_slow(&session_id);
+                }
             }
         };
         // The session is over, or the open is done and nothing waits on it.
@@ -1826,6 +1872,15 @@ struct Stream {
     route: Route,
     preset: QualityPreset,
     path: TransportKind,
+}
+
+/// The fixed name of a media stream's path, for the host's lines.
+fn path_name(path: TransportKind) -> &'static str {
+    match path {
+        TransportKind::TorRelay => "tor",
+        TransportKind::Lan => "direct-lan",
+        TransportKind::Direct => "direct",
+    }
 }
 
 /// The quality table's row for a stream claimed on `path`: a LAN stream

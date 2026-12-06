@@ -61,7 +61,7 @@ const ONE_WAY: Duration = Duration::from_millis(500);
 const PUNCH: Duration = Duration::from_secs(4);
 
 /// The app's bind wait for the media stream (`MEDIA_BIND_WAIT`).
-const BIND_WAIT: Duration = Duration::from_secs(30);
+const BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
 /// The design's bound for a home × home session (§12.4 row 1).
 const HOME_BOUND: Duration = Duration::from_millis(2500);
