@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use tornect_core::session_log::{PathSummary, TransportKind};
 use tornect_net::checklist::{
     GRACE_MAX, MAX_PROBE_BYTES, MAX_REQUESTS_PER_TARGET, MAX_RESPONSES_PER_SOURCE,
-    MAX_UNVALIDATED_BYTES,
+    MAX_RETRIGGERS_PER_TARGET, MAX_UNVALIDATED_BYTES,
 };
 use tornect_net::link::CLOSE_WAIT;
 use tornect_net::mem::{
@@ -712,6 +712,36 @@ async fn home_and_home_go_direct_through_stun() {
             ran.summary
         );
         assert_eq!(ran.asked, (GATHERED, GATHERED));
+    }
+}
+
+/// Finding net-direct-1: home × home (two port-restricted NATs) over a slow
+/// circuit, 2.5 s one way, with a punch window raised to 10 s. The host
+/// learns the viewer's srflx candidate about 2.5 s before the viewer learns
+/// the host's, so the host's four scheduled requests (0, 0.5, 1 and 2 s)
+/// all reach the viewer's box before the viewer has sent anything through
+/// it, and that box drops them. The viewer's requests come later through
+/// the host's box, which the host's own requests opened: the host answers
+/// them, and the viewer validates the host. The host re-checks the viewer's
+/// srflx address in reaction to those authenticated requests (a bounded
+/// triggered check), so it validates the viewer too and the session goes
+/// direct, whichever side dials.
+#[tokio::test(start_paused = true)]
+async fn home_and_home_go_direct_when_the_host_probes_first_by_seconds() {
+    for (viewer, host) in orders() {
+        let lab = Lab::new(1);
+        let (v, _) = lab.viewer_home(|b| b);
+        let (h, _) = lab.host_home(|b| b);
+        let mut opts = NatOpts::new(viewer, host);
+        opts.one_way = Duration::from_millis(2500);
+        opts.viewer_options.punch_timeout = Duration::from_secs(10);
+        opts.host_options.punch_timeout = Duration::from_secs(10);
+        let ran = run(&lab, v, h, &opts).await;
+        let (route, winner, _) = ran.direct();
+        assert_eq!(route, INTERNET_V4, "{viewer} {host}");
+        assert_eq!(winner, CandidateKind::Srflx, "{viewer} {host}");
+        assert_eq!(ran.transport, Some(TransportKind::Direct));
+        assert_eq!(ran.says(), ("direct", Some("srflx"), false));
     }
 }
 
@@ -1643,14 +1673,16 @@ async fn host_candidates(session: &mut ClientSession<LaggedDuplex>) -> Vec<Candi
 }
 
 /// §12.4 "malicious peer lists 16 victim addresses + spoofs → ≤ 480 B per
-/// victim, ≤ 5 760 B total, ≤ 2:1, zero QUIC bytes to victims, zero
+/// victim, ≤ 5 760 B total, ≤ 2:1," (560 B and 7 040 B since the re-checks
+/// of finding net-direct-1), zero QUIC bytes to victims, zero
 /// responses to unadmitted sources". A viewer played by hand lists 16
 /// public victims as its candidates; then, knowing the session's probe key,
 /// it forges a dozen requests from each victim to the host, and some from
 /// sources the host must not answer (a privileged port, the SSDP, PCP,
 /// mDNS and LLMNR ports, a multicast address). What reached the victims,
-/// read at their sockets and on the wire: at most four requests and eight
-/// responses each (480 B), at most 5 760 B of probes from the host in all,
+/// read at their sockets and on the wire: at most four requests, two
+/// re-checks and eight responses each (560 B), at most 7 040 B of probes
+/// from the host in all,
 /// at most two bytes per forged byte, no QUIC datagram; nothing at all to
 /// the refused sources. The host offered its own address, asked no STUN
 /// server and no router, and its summary says `no-path`.
@@ -1766,7 +1798,7 @@ async fn a_peer_listing_victims_and_forging_requests_draws_bounded_probes() {
             .collect();
         let answered = read.iter().filter(|r| **r).count();
         assert!(answered <= MAX_RESPONSES_PER_SOURCE, "{answered} responses");
-        assert!(read.len() - answered <= MAX_REQUESTS_PER_TARGET);
+        assert!(read.len() - answered <= MAX_REQUESTS_PER_TARGET + MAX_RETRIGGERS_PER_TARGET);
         responses += answered;
     }
     assert!(responses > 0, "the forged requests reached the host");

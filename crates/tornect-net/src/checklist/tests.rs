@@ -187,8 +187,9 @@ fn the_budget_constants_are_the_designs() {
     assert_eq!(MAX_IN_FLIGHT, 8);
     assert_eq!(MAX_TARGETS, ProbeGate::CAPACITY);
     assert_eq!(MAX_TARGETS, 20);
-    assert_eq!(MAX_UNVALIDATED_BYTES, 480);
-    assert_eq!(MAX_PROBE_BYTES, 5760);
+    assert_eq!(MAX_RETRIGGERS_PER_TARGET, 2);
+    assert_eq!(MAX_UNVALIDATED_BYTES, 560);
+    assert_eq!(MAX_PROBE_BYTES, 7040);
     assert_eq!(SAME_SITE_SCHEDULE.sends, [ms(0), ms(200), ms(400), ms(800)]);
     assert_eq!(SAME_SITE_SCHEDULE.fail, ms(1200));
     assert_eq!(
@@ -622,6 +623,58 @@ fn triggered_checks_are_one_per_request_and_four_per_address() {
     }
     assert_eq!((responses, requests), (7, MAX_REQUESTS_PER_TARGET));
     assert_eq!(list.stats().triggered_sent, 4);
+}
+
+/// Finding net-direct-1: a signalled target whose scheduled requests were
+/// all sent, or whose schedule failed, draws one triggered re-check per
+/// authenticated request answered from it, at most
+/// [`MAX_RETRIGGERS_PER_TARGET`] in all, outside its four-request budget;
+/// a target with scheduled requests left keeps its schedule. Across two
+/// port-restricted NATs this is how the side that probed first (its
+/// requests dropped by the peer's box before the peer had sent anything)
+/// still gets a round trip of its own.
+#[test]
+fn a_spent_signalled_target_is_rechecked_by_the_peers_requests() {
+    let t0 = Instant::now();
+    let (mut list, gate) = checklist(PunchRole::Controlled, TornectRole::Host, Scope::Internet);
+    let peer = Peer::of(TornectRole::Host);
+    let b = addr("93.184.216.34:50000");
+    list.add_remote(cand(CandidateKind::Srflx, "93.184.216.34:50000"));
+    list.remote_done();
+    list.local_done();
+    let request_from_b = |list: &mut Checklist, at: Instant| {
+        let (_, request) = peer.request();
+        sends(&list.on_datagram(b, Some(ip(OWN_V4)), &request, at))
+    };
+    // On its schedule: answered, no extra check.
+    let log = drive(&mut list, t0, t0 + ms(600));
+    assert_eq!(send_times(&log, b, t0), [ms(0), ms(500)]);
+    let out = request_from_b(&mut list, t0 + ms(600));
+    assert_eq!(out.len(), 1);
+    assert!(peer.read(&out[0].2).response);
+    // Every scheduled request sent (the peer's box dropped them all).
+    let log = drive(&mut list, t0 + ms(600), t0 + ms(2400));
+    assert_eq!(send_times(&log, b, t0), [ms(1000), ms(2000)]);
+    let mut checks = Vec::new();
+    for at in [2500, 3500, 3600] {
+        let out = request_from_b(&mut list, t0 + ms(at));
+        assert!(peer.read(&out[0].2).response, "{at}");
+        checks.extend(
+            out.iter()
+                .skip(1)
+                .map(|(to, src, bytes)| (*to, *src, peer.read(bytes))),
+        );
+    }
+    assert_eq!(checks.len(), 2, "two re-checks, then none");
+    for (to, src, check) in &checks {
+        assert_eq!((*to, *src, check.response), (b, None, false));
+    }
+    assert_eq!(list.stats().triggered_sent, 2);
+    assert_eq!(list.stats().requests_sent, 6);
+    assert!(!list.is_validated(b));
+    list.on_datagram(b, None, &peer.response(&checks[0].2.txid), t0 + ms(3700));
+    assert!(list.is_validated(b));
+    assert!(gate.admits(b));
 }
 
 /// At most four addresses are learned; a fifth unknown source is answered
@@ -1469,7 +1522,7 @@ fn record(
 
 fn check_budgets(ledger: &Ledger, list: &Checklist, gate: &ProbeGate) -> Result<(), TestCaseError> {
     for count in ledger.requests_to.values() {
-        prop_assert!(*count <= MAX_REQUESTS_PER_TARGET);
+        prop_assert!(*count <= MAX_REQUESTS_PER_TARGET + MAX_RETRIGGERS_PER_TARGET);
     }
     for count in ledger.responses_to.values() {
         prop_assert!(*count <= MAX_RESPONSES_PER_SOURCE);
@@ -1495,6 +1548,8 @@ fn check_budgets(ledger: &Ledger, list: &Checklist, gate: &ProbeGate) -> Result<
     for t in &list.targets {
         prop_assert!(list.filter.admit(t.addr));
         prop_assert!(t.requests <= MAX_REQUESTS_PER_TARGET);
+        prop_assert!(t.retriggers <= MAX_RETRIGGERS_PER_TARGET);
+        prop_assert!(t.retriggers == 0 || t.origin == Origin::Signalled);
     }
     Ok(())
 }
@@ -1503,8 +1558,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// Whatever arrives, in any order and at any time: no address gets
-    /// more than four requests, eight responses or 480 bytes; the session
-    /// sends at most 5760 bytes and 64 responses; every send goes to an
+    /// more than four requests and two re-checks, eight responses or 560
+    /// bytes; the session sends at most 7040 bytes and 64 responses; every send goes to an
     /// admitted address; a response answers a request that came from its
     /// destination, once per txid; each datagram fed draws at most one
     /// response and one triggered check of its size (2:1); only our own
