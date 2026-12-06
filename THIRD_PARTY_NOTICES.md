@@ -49,8 +49,8 @@ The Snowflake client code inside it is BSD-3-Clause.
 
 ## OpenH264 (`openh264` / `openh264-sys2` crates, built from source)
 
-Cisco OpenH264 2.6.0 and its Rust bindings are BSD-2-Clause
-(`openh264-sys2-0.9.8/upstream/LICENSE`). Tornect builds the codec from source;
+Cisco OpenH264 2.7.0 and its Rust bindings are BSD-2-Clause
+(`openh264-sys2-0.9.10/upstream/LICENSE`). Tornect builds the codec from source;
 Cisco's MPEG LA patent coverage applies only to Cisco's own binary module
 (see `docs/research/slice.md` §3; the plan defers the decision to M8).
 
