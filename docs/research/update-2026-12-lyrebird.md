@@ -293,6 +293,33 @@ commit `59ac7e400c384773f5584dbe366516ad04a33d9f`, signed tag, 2026-11-04). A wr
    `docs/research/bridges.md`: version, bundle, tag text (section 8).
 5. Run `cargo xtask pt-fetch`, then the live checks above; record results in `docs/VERIFICATION.md`.
 
+## 11. Adoption results (2026-12-05, build VM, Rust 1.96.1, Arti 0.49.0)
+
+The pins were adopted in `628bf0d6` and `c8517999`. Re-checked afterwards from the kept downloads:
+three `GOODSIG` / `VALIDSIG 022DA248…` (primary `EF6E…8290`) with the committed key file in an empty
+`GNUPGHOME`, both tarball hashes `OK` against the signed list, the member and notice hashes equal to
+the pins. The bundles' `pt_config.json` differ between Linux and Windows only outside the bridge
+lists; on both, the 7 obfs4 and 2 Snowflake lines equal `BUILTIN_OBFS4` / `BUILTIN_SNOWFLAKE` in
+content and order (nothing added or removed). `cargo xtask pt-fetch` (both platforms): "signature
+good: made 2026-11-24 by 022DA248…, whose primary key is the pinned Tor Browser Developers key".
+
+Live, with the fetched lyrebird 0.10.0 through `TORNECT_PT_DIR` and fresh homes:
+
+- `tornect doctor`: `tor: bridges=Auto last-worked=none lyrebird=…/target/pt/linux-x86_64/tor/pluggable_transports/lyrebird`
+  (the pinned binary accepted). The `lyrebird` process Arti launched hashed to `129e6ed4…`.
+- `tornect --bridges obfs4 tor-check`: `TOR OK via obfs4 in 38.5 s`.
+- `tornect --bridges snowflake tor-check`: `TOR OK via snowflake in 34.7 s`.
+- Snowflake end to end: a host on Snowflake was reachable about 90 s after start; `tornect --bridges
+  snowflake ping <id> --count 3` from a second home: `connected in 9.7 s`, `PING OK n=3
+  min/avg/max=828.0/849.3/868.0 ms`.
+- obfs4 past bootstrap: **not proven**. Two hosts on obfs4 (15 and 20 minutes) never left
+  `Bootstrapping` for their onion service, and an obfs4 client could not fetch the Snowflake host's
+  descriptor ("Rejected … 7/7 as unsuitable to purpose" after channel timeouts to the bridges). The
+  same failure happened, side by side, with the previous lyrebird 0.8.1 (hash `ee13ec15…`, through
+  `tor.pt_path`) and with the published `v0.1.0-slice.2` binary (Arti 0.45, lyrebird 0.8.1), so it is
+  not caused by lyrebird 0.10.0 or by Arti 0.49: the public obfs4 bridges did not carry circuits from
+  this VM at the time. Repeat the obfs4 host + ping later before calling obfs4 verified.
+
 ## Sources
 
 - https://aus1.torproject.org/torbrowser/update_3/release/downloads.json
