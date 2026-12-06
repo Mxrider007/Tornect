@@ -92,7 +92,10 @@ screen-sharing dialog: pick the screen and turn on **Allow Remote Interaction**
 keyboard), then Share. Tornect keeps the grant, so later sessions start without
 the dialog. Do it ahead, in the window's "Screen sharing on this desktop" card
 (**Grant screen sharing**); otherwise the dialog appears when a viewer's picture
-starts, and someone at this screen must answer it within 30 s. `tornect doctor`
+starts, and someone at this screen must answer it within 75 s. The viewer waits
+90 s; after that it says that the other computer did not start its picture and
+that someone there may need to answer its screen-sharing dialog, with remote
+interaction switched on, or use Grant screen sharing first. `tornect doctor`
 names the file that holds the grant; **Revoke** in the window, or deleting that
 file, takes it back. A Wayland desktop shares the one screen picked in that
 dialog.
@@ -208,6 +211,14 @@ folder. Files you download from the other computer go to your Downloads ›
 Tornect. A file dropped on the picture window is sent, on Windows and X11 (not
 on Wayland).
 
+When a folder or file cannot be shared, the window says why: the other
+computer's account cannot open or read it, it is not in the places the other
+computer shares, or it is Tornect's own. Folders that account cannot open are
+not listed. Files can be sent only from this computer's shared places: on
+Windows, its own drives, not removable or network drives. A computer on
+`v0.1.0-slice.2` that views this one shows the first two reasons as "This
+folder cannot be opened." or "it could not be copied.".
+
 Your own clipboard goes to the computer you view only while **Share my
 clipboard** (Settings › Sharing, `[viewer] clipboard_sync`, off by default) or
 the picture window's Clipboard switch is on; in the first session with a
@@ -267,7 +278,10 @@ delete the variable when you are done; on Linux, start it as
 or set `TORNECT_NO_LOG_FILE=1`. To send it, attach that day's
 `tornect.<date>.log` to your report after reading it: it can hold file paths
 and error texts. The window's diagnostics report (Settings, About) says whether
-a log file is kept and for how long, not where.
+a log file is kept and for how long, not where. When a session that tried a
+direct connection goes over Tor instead, each computer's log file gets one line,
+`direct path given up`, with counts only (no address, port or ID): send that
+line from both computers with your report.
 
 ## Direct connections
 
@@ -347,6 +361,13 @@ session; `direct_port = <port>` under `[network]` (1024 or above) fixes it, for
 a firewall rule or a port forwarded by hand. Behind some routers and
 carrier-grade NATs no direct path can be found: the session then goes over
 Tor.
+
+**VPNs.** When a route of this computer goes through a VPN tunnel or virtual
+adapter, or IPv4 and IPv6 leave by different network adapters, direct
+connections over the internet use the tunnel only. `tornect doctor`'s
+`network:` line then names the cause after `VPN mode:`, and when such a session
+finds no direct path, `tornect connect` adds it to the route line: `ROUTE tor
+no-path (VPN mode here: …; tornect doctor explains)`.
 
 ## Where Tor is blocked
 
