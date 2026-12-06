@@ -19,9 +19,11 @@ use tornect_core::session_log::{SessionEvent, SessionLog, SessionRecord, Transpo
 use tornect_core::{Config, DeviceIdentity, Paths};
 use tornect_net::{
     AddrClass, CandidateKind, IfaceAddr, IfaceKind, MapEvent, MapEvents, MappingLedger, NetEnv,
-    RealNet, RouteSources, SHUTDOWN_RELEASE_WAIT, TornectRole,
+    RealNet, RouteSources, SHUTDOWN_RELEASE_WAIT, TornectRole, VpnCause,
 };
-use tornect_session::{DirectSettings, INTERNET_DIRECT, Mine, PathEnd, ViewerDirect};
+use tornect_session::{
+    DirectSettings, FallbackWhy, INTERNET_DIRECT, Mine, PathEnd, TorWhy, ViewerDirect,
+};
 use tornect_signal::consent::{TransportKnob, TransportPolicy};
 use tornect_signal::tor::Rung;
 
@@ -706,6 +708,27 @@ pub fn route_line(end: &PathEnd) -> String {
     format!("ROUTE {}", end.route_words())
 }
 
+/// [`route_line`], with the VPN rule named when it is why a direct attempt
+/// found no path or no address here (finding net-direct-4): `ROUTE tor
+/// no-path (VPN mode here: <cause>; tornect doctor explains)`. Words only:
+/// the reason's name, its wire code and the host's summary are unchanged.
+#[must_use]
+pub fn route_line_with(end: &PathEnd, vpn: Option<VpnCause>) -> String {
+    let line = route_line(end);
+    match (end, vpn) {
+        (
+            PathEnd::Tor(TorWhy::Fallback(
+                FallbackWhy::NoPath { .. } | FallbackWhy::HereNoAddresses,
+            )),
+            Some(cause),
+        ) => format!(
+            "{line} (VPN mode here: {}; tornect doctor explains)",
+            cause.words()
+        ),
+        _ => line,
+    }
+}
+
 /// The viewer's `PATH` line (design `direct` §3.5): the kind of the host
 /// candidate that won (`-` on Tor) and the time from the accept to the open
 /// direct stream or to `TOR_FALLBACK`, in whole milliseconds.
@@ -781,11 +804,15 @@ pub fn network_line(addrs: &[IfaceAddr], sources: &RouteSources) -> String {
     if clauses.is_empty() {
         clauses.push("no usable address");
     }
-    if tornect_net::local::vpn_mode(addrs, sources) {
-        clauses.push("VPN mode (direct connections use the tunnel only)");
-    }
+    // The rule says which of its two causes holds (finding net-direct-4).
+    let vpn = tornect_net::local::vpn_cause(addrs, sources).map(|cause| {
+        format!(
+            "VPN mode: {} (direct connections over the internet use the tunnel only)",
+            cause.words()
+        )
+    });
     let mut line = String::from("network:");
-    for (i, clause) in clauses.iter().enumerate() {
+    for (i, clause) in clauses.iter().copied().chain(vpn.as_deref()).enumerate() {
         let _ = write!(line, "{}{clause}", if i == 0 { " " } else { ", " });
     }
     line
@@ -1188,7 +1215,49 @@ mod tests {
         };
         assert_eq!(
             network_line(&tunnel, &through_tunnel),
-            "network: private IPv4 present, VPN mode (direct connections use the tunnel only)"
+            "network: private IPv4 present, VPN mode: a route goes through a tunnel or virtual \
+             adapter (direct connections over the internet use the tunnel only)"
+        );
+        // Finding net-direct-4: IPv4 and IPv6 on two physical adapters stay
+        // VPN mode, and doctor says that this is why.
+        let split = vec![
+            addr(private.into(), AddrClass::Private, IfaceKind::Physical, 2),
+            addr(global.into(), AddrClass::Global, IfaceKind::Physical, 3),
+        ];
+        let two_adapters = RouteSources {
+            v4: Some(private),
+            v6: Some(global),
+        };
+        assert_eq!(
+            network_line(&split, &two_adapters),
+            "network: private IPv4 present, global IPv6 present (stable, not hardware-derived), \
+             VPN mode: IPv4 and IPv6 leave by different network adapters (direct connections \
+             over the internet use the tunnel only)"
+        );
+    }
+
+    /// Finding net-direct-4: the `ROUTE` line names VPN mode and its cause
+    /// when it is why no path or no address was found here, and is the
+    /// plain line otherwise.
+    #[test]
+    fn the_route_line_says_when_vpn_mode_is_why() {
+        let no_path = PathEnd::Tor(TorWhy::Fallback(FallbackWhy::NoPath { heard: false }));
+        assert_eq!(
+            route_line_with(&no_path, Some(VpnCause::SplitFamilies)),
+            "ROUTE tor no-path (VPN mode here: IPv4 and IPv6 leave by different network \
+             adapters; tornect doctor explains)"
+        );
+        let none_here = PathEnd::Tor(TorWhy::Fallback(FallbackWhy::HereNoAddresses));
+        assert_eq!(
+            route_line_with(&none_here, Some(VpnCause::Tunnel)),
+            "ROUTE tor here-no-addresses (VPN mode here: a route goes through a tunnel or \
+             virtual adapter; tornect doctor explains)"
+        );
+        assert_eq!(route_line_with(&no_path, None), "ROUTE tor no-path");
+        let quic = PathEnd::Tor(TorWhy::Fallback(FallbackWhy::Quic));
+        assert_eq!(
+            route_line_with(&quic, Some(VpnCause::Tunnel)),
+            "ROUTE tor quic"
         );
     }
 

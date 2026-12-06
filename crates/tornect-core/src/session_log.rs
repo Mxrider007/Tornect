@@ -408,6 +408,9 @@ pub struct PathCounts {
     pub handshakes_refused: u64,
     /// A QUIC connection passed the peer check.
     pub established: bool,
+    /// The side was in VPN mode: global remotes go only through a tunnel,
+    /// or nowhere (finding net-direct-4).
+    pub vpn_mode: bool,
 }
 
 /// Who performed a local change (§B.8.9 `created_by`, §B.8.13 `by`).

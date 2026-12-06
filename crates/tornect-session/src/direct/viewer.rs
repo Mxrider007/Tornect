@@ -51,7 +51,7 @@ use tokio::time::Instant;
 use tornect_core::DeviceIdentity;
 use tornect_net::{
     CandidateKind, DirectFail, DirectLink, DirectParams, Established, LinkNews, LinkStats,
-    LocalBatch, NetEnv, QuicStream, Route, Scope, TornectRole,
+    LocalBatch, NetEnv, QuicStream, Route, Scope, TornectRole, VpnCause,
 };
 use tornect_signal::HandshakeError;
 use tornect_signal::consent::SessionToken;
@@ -172,6 +172,9 @@ pub enum PathChoice {
         why: TorWhy,
         /// From the accept to the fallback (the CLI's `PATH` line).
         elapsed: Duration,
+        /// Why this side was in VPN mode, when its link ran in it (the
+        /// CLI's `ROUTE` line says so, finding net-direct-4).
+        vpn: Option<VpnCause>,
     },
     /// The session carries no media; `TOR_FALLBACK{NO_MEDIA}` was sent.
     NoMedia,
@@ -488,7 +491,7 @@ impl ViewerDirect {
                 }
             }
             Decision::Tor { reason, why } => {
-                send_fallback(session, &mut stop, reason, why, accepted).await
+                send_fallback(session, &mut stop, reason, why, accepted, None).await
             }
             Decision::LanRefused => PathChoice::End(bye::NO_LAN_PATH),
             Decision::Try { scope, lan_only } => {
@@ -822,8 +825,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send,
     F: Future<Output = ()>,
 {
+    let mut vpn = None;
     if let Some(link) = link {
         let stats = link.link.stats();
+        vpn = stats.vpn;
         tracing::debug!(?stats, reason = why.cli_name(), "direct path failed");
         log_given_up("viewer", why.cli_name(), &path_counts(&stats));
         // Dropped on a stop, the close has shut the link already.
@@ -841,7 +846,7 @@ where
         tracing::debug!(reason = why.cli_name(), "no same-site path");
         return PathChoice::End(bye::NO_LAN_PATH);
     }
-    send_fallback(session, stop, why.code(), why, at.accepted).await
+    send_fallback(session, stop, why.code(), why, at.accepted, vpn).await
 }
 
 /// The session ended, broke or the caller stopped during the attempt: the
@@ -859,6 +864,7 @@ async fn send_fallback<S, F>(
     reason: Option<u32>,
     why: TorWhy,
     accepted: Instant,
+    vpn: Option<VpnCause>,
 ) -> PathChoice
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -875,7 +881,7 @@ where
                 ms = elapsed.as_millis(),
                 "media over Tor"
             );
-            PathChoice::Tor { why, elapsed }
+            PathChoice::Tor { why, elapsed, vpn }
         }
     }
 }
@@ -939,6 +945,7 @@ mod tests {
         let tor = PathChoice::Tor {
             why: TorWhy::OldHost,
             elapsed: Duration::ZERO,
+            vpn: None,
         };
         assert_eq!(tor.path_end(), Some(PathEnd::Tor(TorWhy::OldHost)));
         assert_eq!(PathChoice::NoMedia.path_end(), Some(PathEnd::NoMedia));

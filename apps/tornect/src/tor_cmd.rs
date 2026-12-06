@@ -20,7 +20,7 @@ use tornect_core::keystore::{
 };
 use tornect_core::session_log::SessionMode;
 use tornect_core::{Config, DeviceIdentity, HostIdentity, Paths, TornectId};
-use tornect_net::{CandidateKind, Route};
+use tornect_net::{CandidateKind, Route, VpnCause};
 use tornect_proto::services::Welcome;
 use tornect_proto::{ALL_MONITORS, HostStats, ProtoError, QualityInfo, monitor_status};
 use tornect_session::services::{
@@ -1627,6 +1627,9 @@ pub(crate) struct BoundMedia<O> {
     /// What opens the services stream on the direct connection: with
     /// direct media, when the host offers services.
     pub direct_services: Option<DirectServices>,
+    /// Why this computer was in VPN mode when its direct attempt fell back
+    /// to Tor (the `ROUTE` line says so, finding net-direct-4).
+    pub vpn: Option<VpnCause>,
 }
 
 impl<O> std::fmt::Debug for BoundMedia<O> {
@@ -1780,7 +1783,7 @@ where
     let choice = preopen
         .beside(direct.viewer.choose_path(session, direct.mine, true, stop))
         .await;
-    let (why, elapsed) = match into_path(choice)? {
+    let (why, elapsed, vpn) = match into_path(choice)? {
         PathChoice::Direct(mut media) => {
             preopen = Preopen::None;
             // The direct binding is built by the path phase, which knows
@@ -1806,6 +1809,7 @@ where
                         elapsed,
                         onion_services: false,
                         direct_services: services,
+                        vpn: None,
                     });
                 }
                 // A `lan_only` session never falls back: it ends as one
@@ -1835,7 +1839,11 @@ where
                         Some(Err(e)) => return Err(End::Lost(e)),
                         Some(Ok(())) => {}
                     }
-                    (TorWhy::Fallback(FallbackWhy::Quic), accepted.elapsed())
+                    (
+                        TorWhy::Fallback(FallbackWhy::Quic),
+                        accepted.elapsed(),
+                        None,
+                    )
                 }
                 Some(Err(DirectBindFailed {
                     error,
@@ -1843,7 +1851,7 @@ where
                 })) => return Err(End::NoPicture(bind_failed_on(error, Some(route)))),
             }
         }
-        PathChoice::Tor { why, elapsed } => (why, elapsed),
+        PathChoice::Tor { why, elapsed, vpn } => (why, elapsed, vpn),
         // `decide`'s first rule: a session with media is never `NoMedia`.
         _ => {
             return Err(End::NoPicture(anyhow::anyhow!(
@@ -1867,6 +1875,7 @@ where
             elapsed,
             onion_services: true,
             direct_services: None,
+            vpn,
         }),
         Some(Err(e)) => Err(End::NoPicture(e)),
     }
@@ -1944,7 +1953,7 @@ where
         }
     };
     println!("{}", bound_line(&bound.media.bound()));
-    println!("{}", crate::direct::route_line(&bound.end));
+    println!("{}", crate::direct::route_line_with(&bound.end, bound.vpn));
     println!("{}", crate::direct::path_line(bound.winner, bound.elapsed));
     let services = Services {
         node,

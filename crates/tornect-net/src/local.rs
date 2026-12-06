@@ -509,11 +509,52 @@ pub(crate) fn owner(addrs: &[IfaceAddr], ip: IpAddr) -> Option<&IfaceAddr> {
     addrs.iter().find(|a| canon_ip(a.ip) == canon_ip(ip))
 }
 
+/// Why the VPN rule is on ([`vpn_cause`]), for `doctor` and the viewer's
+/// route line (finding net-direct-4). The rule itself stays: a VPN adapter
+/// that reports itself as Ethernet under an unmarked name is classed
+/// Physical, and the split-families test is what keeps its IPv6 off the
+/// physical interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VpnCause {
+    /// A route source lies on an interface that is not Physical (a tunnel,
+    /// a virtual adapter) or on no listed interface.
+    Tunnel,
+    /// IPv4 and IPv6 leave by two different physical interfaces.
+    SplitFamilies,
+}
+
+impl VpnCause {
+    /// The cause's fixed name (`tunnel`, `split-families`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tunnel => "tunnel",
+            Self::SplitFamilies => "split-families",
+        }
+    }
+
+    /// The cause in a person's words, for `doctor` and the route line.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Tunnel => "a route goes through a tunnel or virtual adapter",
+            Self::SplitFamilies => "IPv4 and IPv6 leave by different network adapters",
+        }
+    }
+}
+
 /// Whether the VPN rule is on (design §7.2): a route source lies on an
 /// interface that is not Physical, or on no listed interface, or the two
 /// families leave by different interfaces.
 #[must_use]
 pub fn vpn_mode(addrs: &[IfaceAddr], sources: &RouteSources) -> bool {
+    vpn_cause(addrs, sources).is_some()
+}
+
+/// Why the VPN rule is on ([`vpn_mode`]), the tunnel first; `None` when
+/// it is off.
+#[must_use]
+pub fn vpn_cause(addrs: &[IfaceAddr], sources: &RouteSources) -> Option<VpnCause> {
     let owners = [sources.v4.map(IpAddr::V4), sources.v6.map(IpAddr::V6)]
         .map(|src| src.map(|ip| owner(addrs, ip)));
     if owners
@@ -521,11 +562,13 @@ pub fn vpn_mode(addrs: &[IfaceAddr], sources: &RouteSources) -> bool {
         .flatten()
         .any(|o| o.is_none_or(|a| a.iface_kind != IfaceKind::Physical))
     {
-        return true;
+        return Some(VpnCause::Tunnel);
     }
     match owners {
-        [Some(Some(v4)), Some(Some(v6))] => v4.iface_index != v6.iface_index,
-        _ => false,
+        [Some(Some(v4)), Some(Some(v6))] if v4.iface_index != v6.iface_index => {
+            Some(VpnCause::SplitFamilies)
+        }
+        _ => None,
     }
 }
 

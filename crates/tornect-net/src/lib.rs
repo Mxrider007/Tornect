@@ -48,7 +48,7 @@ pub use link::{
     DialFailure, DirectFail, DirectLink, DirectParams, Established, LinkCounters, LinkNews,
     LinkStats, LocalBatch, QuicStream, Route,
 };
-pub use local::{IfaceAddr, IfaceKind, RouteSources};
+pub use local::{IfaceAddr, IfaceKind, RouteSources, VpnCause};
 pub use mapping::{
     LedgerEntry, MAP_LEASE, MAP_RELEASE_CAP, MapEvent, MapEvents, MapFail, MapProtocols,
     MapRequest, MapVia, Mapping, MappingHandle, MappingLedger, NoMapper, PortMapper, RealMapper,

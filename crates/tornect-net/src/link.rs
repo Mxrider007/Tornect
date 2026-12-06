@@ -218,6 +218,10 @@ pub struct LinkStats {
     pub commands_dropped: u64,
     /// The gathering's counters.
     pub gather: GatherStats,
+    /// Why this side is in VPN mode (design §7.2), when it is: global
+    /// remotes then go only through the tunnel, or nowhere (finding
+    /// net-direct-4).
+    pub vpn: Option<local::VpnCause>,
 }
 
 /// How the one dial failed.
@@ -421,7 +425,8 @@ impl DirectLink {
             .await
             .map_err(|_| DirectFail::NoAddresses)?;
         let sources = env.route_sources();
-        let vpn = local::vpn_mode(&addrs, &sources);
+        let vpn_cause = local::vpn_cause(&addrs, &sources);
+        let vpn = vpn_cause.is_some();
         let hosts: Vec<std::net::SocketAddr> =
             local::select_host_candidates(&addrs, &sources, 0, params.scope, vpn)
                 .into_iter()
@@ -517,6 +522,7 @@ impl DirectLink {
 
         let shared = Arc::new(Shared::default());
         shared.update(|s| {
+            s.vpn = vpn_cause;
             s.controlling = punch == PunchRole::Controlling;
             s.dual_stack = dual_stack;
             s.offered = offered.len();

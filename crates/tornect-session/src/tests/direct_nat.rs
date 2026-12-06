@@ -39,7 +39,8 @@ use tornect_net::mem::{
 use tornect_net::udp::PROBE_LEN;
 use tornect_net::{
     AddrClass, Candidate, CandidateKind, GATHER_BUDGET, IfaceKind, MAP_LEASE, MapProtocols,
-    ProbeKey, QuicIdentity, Route, RouteSources, Scope, TornectRole, class, endpoint_config,
+    ProbeKey, QuicIdentity, Route, RouteSources, Scope, TornectRole, VpnCause, class,
+    endpoint_config,
 };
 use tornect_signal::HandshakeError;
 use tornect_signal::consent::{TransportKnob, TransportPolicy};
@@ -520,6 +521,7 @@ enum Went {
     Tor {
         why: TorWhy,
         elapsed: Duration,
+        vpn: Option<VpnCause>,
     },
 }
 
@@ -549,7 +551,7 @@ impl Ran {
 
     fn tor(&self) -> (TorWhy, Duration) {
         match self.went {
-            Went::Tor { why, elapsed } => (why, elapsed),
+            Went::Tor { why, elapsed, .. } => (why, elapsed),
             Went::Direct { .. } => panic!("not Tor: {:?}", self.went),
         }
     }
@@ -639,7 +641,7 @@ async fn run_fixture<T>(
         // The viewer's `BYE` follows its `TOR_FALLBACK` at once: the host
         // FSM tells its half of the fallback as it reads it, so the end line
         // still names the viewer's reason.
-        PathChoice::Tor { why, elapsed } => Went::Tor { why, elapsed },
+        PathChoice::Tor { why, elapsed, vpn } => Went::Tor { why, elapsed, vpn },
         other => panic!("neither direct nor Tor: {other:?}"),
     };
     let from_viewer = Arc::clone(&fx.from_viewer);
@@ -1256,7 +1258,7 @@ async fn twenty_percent_loss_between_homes() {
                 assert!(elapsed < PUNCH, "seed {seed}: {elapsed:?}");
                 assert_eq!(ran.says().0, "direct", "seed {seed}");
             }
-            Went::Tor { why, elapsed } => {
+            Went::Tor { why, elapsed, .. } => {
                 assert!(elapsed >= PUNCH, "seed {seed}: {elapsed:?}");
                 assert!(elapsed <= PUNCH + CLOSE_WAIT, "seed {seed}: {elapsed:?}");
                 let name = match why {
@@ -1368,6 +1370,39 @@ async fn a_split_tunnel_viewer_offers_no_global_ipv6() {
             "the host offered its IPv6 address"
         );
         assert!(lab.sent_by(&[ip(VIEWER_V6)]).is_empty());
+    }
+}
+
+/// Finding net-direct-4: a viewer whose IPv4 and IPv6 leave by two different
+/// physical adapters (Ethernet with IPv4 only, Wi-Fi with IPv6) stays in VPN
+/// mode, so it asks no STUN server and no router and probes no global
+/// address; its fallback now says that VPN mode, and which cause, is why,
+/// and the host's end line has no VPN mode of its own.
+#[tokio::test(start_paused = true)]
+async fn split_families_fall_back_and_say_vpn_mode_is_why() {
+    for (viewer, host) in orders() {
+        let lab = Lab::new(1);
+        let (mut v, _) = lab.viewer_home(|b| b);
+        let wifi = lab.net.segment(LinkSpec::LAN);
+        let _firewall = lab.net.nat(NatBox::firewall(wifi, lab.internet));
+        v.addrs.push(MemAddr::new(wifi, "2a01:4f8:1:1::10/64"));
+        v.sources = Some(RouteSources {
+            v4: Some(Ipv4Addr::new(192, 168, 1, 10)),
+            v6: Some("2a01:4f8:1:1::10".parse().unwrap()),
+        });
+        let (h, _) = lab.host_home(|b| b);
+        let ran = run(&lab, v, h, &NatOpts::new(viewer, host)).await;
+        let Went::Tor { why, vpn, .. } = ran.went else {
+            panic!("not Tor: {:?}", ran.went);
+        };
+        assert!(
+            matches!(why, TorWhy::Fallback(FallbackWhy::NoPath { .. })),
+            "{why:?}"
+        );
+        assert_eq!(vpn, Some(VpnCause::SplitFamilies));
+        assert_eq!(ran.asked.0, Asked::of(1, 1, 0, 0), "no STUN, no router");
+        let counts = ran.summary.counts.expect("the host's link counts");
+        assert!(!counts.vpn_mode, "the host is not in VPN mode");
     }
 }
 
@@ -1582,7 +1617,7 @@ async fn a_one_and_a_half_second_signalling_delay() {
                 assert!(elapsed < PUNCH, "{elapsed:?}");
                 assert_eq!(ran.says().0, "direct");
             }
-            Went::Tor { why, elapsed } => {
+            Went::Tor { why, elapsed, .. } => {
                 assert_eq!(why, TorWhy::Fallback(FallbackWhy::Quic));
                 assert!(
                     elapsed >= PUNCH && elapsed <= PUNCH + CLOSE_WAIT,
