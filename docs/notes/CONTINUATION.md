@@ -11,9 +11,10 @@ Continue building Tornect from this repository (https://github.com/Mxrider007/To
 pre-release `v0.1.0-slice.3`, the first beta meant for a test between two machines. **Everything the old
 machine knew is in git; nothing else carries over:** no build directory, no session memory, no local branch,
 no test homes. **Push state when this was written:** `origin/main` is the commit that brought this version
-of the file: the merge `f338c112` with documentation commits on top, landed as a fast-forward of the pull
-request 2 (`release/v0.1.0-slice.3`); nothing was left unpushed. Check `git status -sb` and `git log
---oneline -5` first.
+of the file: the merge `f338c112` with documentation commits and one corrected test (`e122a7af`) on top. The
+pull request 2 (`release/v0.1.0-slice.3`) landed as a fast-forward and shows as merged; the branch of that
+name on GitHub is kept at the same commit as `main` and is no longer needed. Nothing was left unpushed.
+Check `git status -sb` and `git log --oneline -5` first.
 
 The owner's goal for this run (2026-12-05, in the owner's words): "please compile and do a beta release on
 github so I can start testing with you we will use this linux vm and another remote machine on a different
@@ -116,12 +117,18 @@ GNOME on Wayland, a virtual GPU): find out the same facts here and replace that 
   23 ignored; cargo-deny `advisories ok, bans ok, licenses ok, sources ok` (advisory database `7720381ba964` of
   2026-12-04 23:15 UTC); the Windows gnullvm lint without a warning; `cargo fetch --locked` and a clean tree.
   The known flaky clipboard test did not fail (0 of 6 runs, none of them under load).
-- **CI on the pull request 2:** three runs on the dependency work were green (Gate on Linux, the Windows
-  gnullvm lint, the native Windows tests; on `c8517999`, `e3224776` and `6bf4659f`). On the merge `f338c112` the
-  Windows lint had passed and the other jobs were still running when this was written, and the documentation
-  commits after it started a new run: read the latest one (`gh run list --branch main --limit 3`) before
-  relying on it. The macOS job may fail without failing the run (it is not a target
-  yet); its known band is 43 to 46 failing tests, all loopback addresses, timing or the missing GPU backend.
+- **CI:** three runs on the dependency work were green (Gate on Linux, the Windows gnullvm lint, the native
+  Windows tests; on `c8517999`, `e3224776` and `6bf4659f`). The first run of the merged code that finished
+  (run 47615094754 on `8c2ea10e`, the head of the pull request 2): Gate on Linux passed, the Windows gnullvm
+  lint passed, and **the native Windows tests failed in one test** (2805 passed, 1 failed, 12 ignored):
+  `unattended::tests::set_level_none_sends_only_the_elevation` compared a whole grant across a store write,
+  and the store moves a grant's flush time when a second turns between two writes. The fault was the
+  test's, older than this work; it was reproduced on the old VM with a second forced between the writes and
+  corrected in `e122a7af` (the test only, no product code). `main` was moved to `8c2ea10e` on 2026-12-06 at
+  the owner's word, and the correction was pushed after it: **no CI run with the corrected test had
+  finished when this was written**, so read the latest one (`gh run list --branch main --limit 3`) before
+  relying on it. The macOS job may fail without failing the run (it is not a target yet); its known band is
+  43 to 46 failing tests, all loopback addresses, timing or the missing GPU backend (46 in that run).
 - **Security review:** the two Tor tracks were reviewed (Arti: one blocking finding, answered in part by the
   upgrade check; lyrebird: pass). The first round of fixes was reviewed on the merge on 2026-12-06, statically, by a hostile
   reviewer: **changes requested: three medium findings, no critical or high, none of them fixed** (NEXT 2).
