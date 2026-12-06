@@ -251,7 +251,7 @@ detail too.
 
 **The log file.** The window, `tornect host` and `tornect connect` write a log
 file, one a day, named `tornect.<date>.log` (the date in UTC), and keep the
-last 7 days: older ones are deleted when a new one is opened. On Linux it is in
+last 7 of them: older ones are deleted when a new one is opened. On Linux it is in
 `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\`
 (with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside
 `sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines
@@ -598,7 +598,9 @@ in the source lists each one). What has run live:
 - For a bug report, run with `--log debug`: without it the terminal shows only
   warnings and errors, and the log file (*The command line* above) holds
   Tornect's own INFO lines too. Fields that name someone stay redacted on the
-  terminal unless `--log-identifiers` is given, and in the log file always.
+  terminal unless `--log-identifiers` is given, and in the log file whatever
+  that switch says, except error texts, which are written as they are (*The
+  log file* above).
 - A computer on `v0.1.0-slice.2` that asks a computer on this build to pair
   while this one is refusing pairings (too many requests, a temp-ban, one
   already in flight) stops with a protocol error instead of "refused": update
