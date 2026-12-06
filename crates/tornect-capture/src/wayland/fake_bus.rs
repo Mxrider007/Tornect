@@ -269,6 +269,15 @@ fn sender_id(header: &Header<'_>) -> String {
         .unwrap_or_default()
 }
 
+/// A `u` option: ashpd's bitflags (`types`, `cursor_mode`) must reach the
+/// portal as plain `u32`s, the signature the portal's XML gives them.
+fn number(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<u32> {
+    match options.get(key).map(|v| &**v) {
+        Some(Variant::U32(n)) => Some(*n),
+        _ => None,
+    }
+}
+
 fn text(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     match options.get(key).map(|v| &**v) {
         Some(Variant::Str(s)) => Some(s.as_str().to_owned()),
@@ -353,9 +362,10 @@ impl Remote {
         options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let restore = text(&options, "restore_token");
+        let types = number(&options, "types");
         note(
             &self.shared,
-            format!("RemoteDesktop.SelectDevices restore={restore:?}"),
+            format!("RemoteDesktop.SelectDevices types={types:?} restore={restore:?}"),
         );
         respond(connection, &header, &options, HashMap::new()).await
     }
@@ -416,7 +426,12 @@ impl Cast {
         _session: OwnedObjectPath,
         options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
-        note(&self.shared, "ScreenCast.SelectSources");
+        let types = number(&options, "types");
+        let cursor = number(&options, "cursor_mode");
+        note(
+            &self.shared,
+            format!("ScreenCast.SelectSources types={types:?} cursor_mode={cursor:?}"),
+        );
         respond(connection, &header, &options, HashMap::new()).await
     }
 

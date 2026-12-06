@@ -1338,15 +1338,19 @@ mod tests {
         remember_token(&token, Some("old-token"));
         let (portal, opened) = Portal::open(bus_setup(&bus, Some(&token), false)).unwrap();
         assert!(!opened.clipboard);
+        // `devices` = 3 in `Start`'s results: keyboard and pointer.
+        assert!(opened.input);
         assert!(portal.take_clip_link().is_none());
         drop(opened);
         drop(portal);
+        // Keyboard | pointer = 3, monitor = 1, the cursor embedded = 2: plain
+        // `u` options on the wire.
         assert_eq!(
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices restore=Some(\"old-token\")",
-                "ScreenCast.SelectSources",
+                "RemoteDesktop.SelectDevices types=Some(3) restore=Some(\"old-token\")",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",
                 "Session.Close",
@@ -1382,8 +1386,8 @@ mod tests {
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices restore=None",
-                "ScreenCast.SelectSources",
+                "RemoteDesktop.SelectDevices types=Some(3) restore=None",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
                 "Clipboard.RequestClipboard",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",
