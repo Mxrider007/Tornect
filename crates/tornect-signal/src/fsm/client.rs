@@ -99,8 +99,9 @@ pub struct ClientConfig {
     pub feats: Vec<String>,
     /// Caps to request.
     pub caps: Caps,
-    /// The emergency stop token for this host, if the user entered a stop code (§B.8.7.4).
-    pub stop_token: Option<[u8; 32]>,
+    /// The emergency stop token for this host, if the user entered a stop code (§B.8.7.4):
+    /// `Debug` prints it `<redacted>`, and it is wiped when dropped.
+    pub stop_token: Option<messages::StopToken>,
     /// Highest protocol version this build speaks.
     pub v_max: u8,
 }
@@ -893,7 +894,7 @@ where
         device_pk: HostSigner::public_key(identity),
         name: normalize_label(&cfg.name),
         feats: clamp_feats(&cfg.feats),
-        stop_token: cfg.stop_token,
+        stop_token: cfg.stop_token.clone(),
         pairing_state: u8::from(known.is_some()),
     };
     chan.send(&hello, Some(identity)).await?;

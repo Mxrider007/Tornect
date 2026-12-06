@@ -1155,7 +1155,7 @@ where
     // `HELLO_ACK` so that frame already carries it. A v2 host picks here.
     let version = tornect_core::PROTOCOL_VERSION.min(hello.v_max);
     if let Some(token) = &hello.stop_token {
-        deps.stop_token.observe(token).await;
+        deps.stop_token.observe(token.as_bytes()).await;
     }
     let device = DeviceId::from_bytes(hello.device_pk);
     let viewer_dir1 = hello.feats.iter().any(|f| f == messages::feats::DIR1);

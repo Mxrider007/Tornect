@@ -155,7 +155,7 @@ impl RawClient {
             device_pk: HostSigner::public_key(&self.identity),
             name: "raw".into(),
             feats: vec![],
-            stop_token,
+            stop_token: stop_token.map(Into::into),
             pairing_state: 0,
         }
     }
