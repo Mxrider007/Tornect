@@ -116,7 +116,11 @@ GNOME on Wayland, a virtual GPU): find out the same facts here and replace that 
   23 ignored; cargo-deny `advisories ok, bans ok, licenses ok, sources ok` (advisory database `7720381ba964` of
   2026-12-04 23:15 UTC); the Windows gnullvm lint without a warning; `cargo fetch --locked` and a clean tree.
   The known flaky clipboard test did not fail (0 of 6 runs, none of them under load).
-- **CI on the pull request 2:** @@CI@@ The macOS job may fail without failing the run (it is not a target
+- **CI on the pull request 2:** three runs on the dependency work were green (Gate on Linux, the Windows
+  gnullvm lint, the native Windows tests; on `c8517999`, `e3224776` and `6bf4659f`). On the merge `f338c112` the
+  Windows lint had passed and the other jobs were still running when this was written, and the documentation
+  commits after it started a new run: read the latest one (`gh run list --branch main --limit 3`) before
+  relying on it. The macOS job may fail without failing the run (it is not a target
   yet); its known band is 43 to 46 failing tests, all loopback addresses, timing or the missing GPU backend.
 - **Security review:** the two Tor tracks were reviewed (Arti: one blocking finding, answered in part by the
   upgrade check; lyrebird: pass). The first round of fixes was reviewed on the merge on 2026-12-06, statically, by a hostile
