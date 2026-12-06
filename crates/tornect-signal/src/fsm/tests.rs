@@ -3566,6 +3566,48 @@ async fn refused_session_requests_write_one_line_and_leave_the_pins_alone() {
     assert!(!pins.exists(), "trusted-devices.toml was rewritten");
 }
 
+/// signal-protocol-2 (the paired half, unattended): a paired device's
+/// unattended `SESSION_REQUEST`s that are refused before their PAKE is
+/// charged (here: no grant) write no `session_requested` line each, do not
+/// rewrite `trusted-devices.toml`, and their refusals share one aggregated
+/// line: the unattended flag is no way around the session limiter's bound.
+#[tokio::test]
+async fn refused_unattended_requests_write_one_line_and_leave_the_pins_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let log = Arc::new(SessionLog::new(tmp.path().join("sessions.log")));
+    let audit = Arc::new(HostAudit::new(log.clone()));
+    host.deps.audit = audit.clone();
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    host.trusted.pin(device, "Laptop of Ana").unwrap();
+    let pins = tmp.path().join("trusted-devices.toml");
+    std::fs::remove_file(&pins).unwrap();
+    for _ in 0..10 {
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut raw = raw_unattended_request(&host, CLIENT_SEED, b).await;
+        let rx = raw.recv().await.unwrap();
+        assert_eq!(rx.env.kind, Kind::SessionReject);
+        let body: messages::SessionReject = decode_body(&rx.env.body).unwrap();
+        assert_eq!(body.reason, reject::NOT_GRANTED);
+        drop(raw);
+        let _ = task.await;
+    }
+    audit.flush();
+    let records = log.read_all().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.event == LogEvent::SessionRequested),
+        "{records:?}"
+    );
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].event, LogEvent::SessionDenied);
+    assert_eq!(records[0].detail.as_deref(), Some("NOT_GRANTED"));
+    assert_eq!(records[0].count, Some(10));
+    assert!(!pins.exists(), "trusted-devices.toml was rewritten");
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);

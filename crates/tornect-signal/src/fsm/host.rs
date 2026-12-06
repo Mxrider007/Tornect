@@ -14,7 +14,7 @@
 //! [`super::timeouts`]; every violation answers `ERROR` once and closes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ed25519_dalek::VerifyingKey;
@@ -198,6 +198,16 @@ pub struct UnattendedContext<'a> {
     pub activity: &'a dyn SessionActivity,
     /// `sessions.log` (`HostDeps::audit`), for the line of a suppressed popup.
     pub audit: &'a dyn HandshakeAudit,
+    /// Called once the request passed the hook's pre-PAKE gate and its
+    /// host-wide budgets, right before its charge: only then does the device
+    /// count as seen (`TrustedDeviceStore::touch`) and is the request's
+    /// `session_requested` line written. A request refused before that leaves
+    /// its refusal only, aggregated
+    /// ([`HostAudit::aggregates_session_reject`](super::HostAudit::aggregates_session_reject)),
+    /// so a paired key cannot write a line and rewrite `trusted-devices.toml`
+    /// per request (signal-protocol-2). A hook that accepts without calling it
+    /// gets both before its accept.
+    pub seen: &'a (dyn Fn() + Sync),
 }
 
 /// What the unattended handler decided.
@@ -1246,10 +1256,15 @@ where
     let unattended = request.unattended.is_some();
     // The device counts as seen, and its request is logged, once a limiter
     // let the request through: for an attended one the session limiter below,
-    // whose refusals are aggregated, so a paired key cannot write a line and
-    // rewrite `trusted-devices.toml` per request (signal-protocol-2). An
-    // unattended one is logged before its PAKE and its own budgets.
+    // for an unattended one the hook's gate and budgets
+    // (`UnattendedContext::seen`). The refusals before that are aggregated, so
+    // a paired key cannot write a line and rewrite `trusted-devices.toml` per
+    // request, with the unattended flag or without (signal-protocol-2).
+    let was_seen = AtomicBool::new(false);
     let seen = || {
+        if was_seen.swap(true, Ordering::SeqCst) {
+            return;
+        }
         deps.trusted.touch(&device);
         deps.audit.record(AuditEvent::SessionRequested {
             device,
@@ -1259,7 +1274,6 @@ where
     };
 
     let (proof, caps, helper) = if unattended {
-        seen();
         let th_after_request = chan.th();
         let verdict = deps
             .unattended
@@ -1275,6 +1289,7 @@ where
                 local_allow: &*deps.local_allow,
                 activity: &*deps.activity,
                 audit: &*deps.audit,
+                seen: &seen,
             })
             .await?;
         match verdict {
@@ -1300,6 +1315,7 @@ where
                 });
             }
             UnattendedVerdict::Admin { result, effect } => {
+                seen();
                 let ok = result.ok;
                 // The answer goes out before the effect is applied. A
                 // `master_off` or `revoke_all` fires the kill switch, and the
@@ -1325,6 +1341,7 @@ where
             // `HELPER_TASK_BUDGET`, the session starts at none and stays
             // there, never signed at a level it does not have.
             UnattendedVerdict::Accept { proof, caps } => {
+                seen();
                 if unattended_needs_helper(&proof, &cfg.levels.offered()) {
                     let started = tokio::time::timeout(
                         HELPER_TASK_BUDGET,

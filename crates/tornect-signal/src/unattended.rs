@@ -944,6 +944,11 @@ impl UnattendedAuth {
             }
         };
 
+        // Past the gate, the budgets and every check that needs no charge: the
+        // request counts as seen and is logged now (signal-protocol-2), before
+        // its charge's own line.
+        (ctx.seen)();
+
         // ---- charge (write-ahead, fsynced) — only then may KE2 be written ----
         let charged = match self.limiter.charge(&device) {
             Ok(c) => c,
@@ -1577,11 +1582,25 @@ mod tests {
         }
     }
 
+    /// The `UnattendedContext::seen` of a request nobody watches.
+    static UNSEEN: fn() = || {};
+
     async fn run(
         env: &Env,
         password: &str,
         block: &dyn crate::consent::BlockWindow,
         allow: &dyn crate::consent::LocalAllow,
+    ) -> (Result<UnattendedVerdict, HandshakeError>, Option<Vec<u8>>) {
+        run_watched(env, password, block, allow, &UNSEEN).await
+    }
+
+    /// [`run`], telling `seen` when the hook counts the request as seen.
+    async fn run_watched(
+        env: &Env,
+        password: &str,
+        block: &dyn crate::consent::BlockWindow,
+        allow: &dyn crate::consent::LocalAllow,
+        seen: &(dyn Fn() + Sync),
     ) -> (Result<UnattendedVerdict, HandshakeError>, Option<Vec<u8>>) {
         let device_pk = *env.device.public_key_bytes();
         let ctx_bytes = auth::context(&TH_REQ, auth::SUITE_OPAQUE, intent::SESSION);
@@ -1611,6 +1630,7 @@ mod tests {
                 local_allow: allow,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen,
             })
             .await;
         let k = client_key.lock().unwrap().clone();
@@ -1670,6 +1690,7 @@ mod tests {
                 local_allow: &allow,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
             })
             .await
             .expect("admin exchange completes")
@@ -2212,6 +2233,7 @@ mod tests {
                     local_allow: &DenyAll,
                     activity: &crate::fsm::host::NoSession,
                     audit: &crate::fsm::NoAudit,
+                    seen: &UNSEEN,
                 })
                 .await
         };
@@ -2295,6 +2317,7 @@ mod tests {
                         local_allow: &DenyAll,
                         activity: &crate::fsm::host::NoSession,
                         audit: &crate::fsm::NoAudit,
+                        seen: &UNSEEN,
                     })
                     .await;
                 match verdict {
@@ -2404,6 +2427,7 @@ mod tests {
                     local_allow: &DenyAll,
                     activity: &crate::fsm::host::NoSession,
                     audit: &crate::fsm::NoAudit,
+                    seen: &UNSEEN,
                 })
                 .await
         };
@@ -2546,6 +2570,7 @@ mod tests {
                 local_allow: &held,
                 activity: &crate::fsm::host::NoSession,
                 audit: &audit,
+                seen: &UNSEEN,
             });
             // Bounded: without the watch the held window never ends.
             let (verdict, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -2658,6 +2683,7 @@ mod tests {
             local_allow: &DenyAll,
             activity: &crate::fsm::host::NoSession,
             audit: &crate::fsm::NoAudit,
+            seen: &UNSEEN,
         });
         tokio::select! {
             _ = handshake => panic!("the hanging exchange cannot end the handshake"),
@@ -2731,6 +2757,7 @@ mod tests {
                 local_allow: &DenyAll,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
             })
             .await
             .unwrap();
@@ -2772,6 +2799,7 @@ mod tests {
                         local_allow: &DenyAll,
                         activity: &crate::fsm::host::NoSession,
                         audit: &crate::fsm::NoAudit,
+                        seen: &UNSEEN,
                     })
                     .await,
                 None::<Vec<u8>>,
@@ -2781,6 +2809,55 @@ mod tests {
             panic!("expected Reject");
         };
         assert_eq!(r.reason, reject::UNSUPPORTED_SUITE);
+    }
+
+    /// signal-protocol-2: the hook counts a request as seen (the host then
+    /// touches the device and writes its `session_requested` line) once it
+    /// passed the gate and the budgets, right before its charge, and never a
+    /// request the gate refused: those leave their aggregated refusal only.
+    #[tokio::test]
+    async fn a_request_is_seen_once_past_the_gate_and_never_before() {
+        let env = env(PW);
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let count = || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let caps = Caps::default();
+        let req = request(2, None);
+        struct NeverCalled;
+        impl crate::fsm::AuthExchange for NeverCalled {
+            fn challenge<'a>(
+                &'a mut self,
+                _: AuthChallenge,
+            ) -> BoxFuture<'a, Result<(AuthResponse, [u8; 32]), HandshakeError>> {
+                panic!("the PAKE ran for a request the gate refused");
+            }
+        }
+        let verdict = env
+            .auth
+            .handle(UnattendedContext {
+                device: env.device,
+                label: "Laptop",
+                request: &req,
+                th_after_request: TH_REQ,
+                host_pk: HOST_PK,
+                host_caps: &caps,
+                exchange: &mut NeverCalled,
+                block_window: &TimerOnlyWindow,
+                local_allow: &DenyAll,
+                activity: &crate::fsm::host::NoSession,
+                audit: &crate::fsm::NoAudit,
+                seen: &count,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(verdict, UnattendedVerdict::Reject(_)));
+        assert_eq!(seen.load(Ordering::SeqCst), 0, "refused at the gate");
+
+        let (verdict, _) = run_watched(&env, PW, &TimerOnlyWindow, &DenyAll, &count).await;
+        assert_accepted(verdict, "the granted device");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "seen once");
     }
 
     /// Design `direct` §8.2, decision M1-86: with a transport knob the grant's

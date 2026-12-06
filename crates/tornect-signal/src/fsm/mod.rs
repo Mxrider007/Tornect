@@ -441,8 +441,9 @@ impl HandshakeAudit for NoAudit {
 /// logged locally", §B.8.13 field rules).
 ///
 /// Every event is one line, except the rejects a peer can provoke without a
-/// human in the loop — `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` and
-/// `SESSION_REJECT{BUSY}` — which are rate-aggregated the way the plan
+/// human in the loop — `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}`,
+/// `SESSION_REJECT{BUSY}` and the unattended refusals before a charge
+/// ([`HostAudit::aggregates_session_reject`]) — which are rate-aggregated the way the plan
 /// aggregates pre-PAKE rejects: one line per (device, reason) per
 /// [`RejectAggregator::WINDOW`], stamped with the first occurrence and
 /// carrying `count`, so one key cannot fill the log at the circuit rate. A
@@ -504,6 +505,29 @@ impl HostAudit {
             messages::pair_reject::BANNED
                 | messages::pair_reject::IN_FLIGHT
                 | messages::pair_reject::RATE_LIMITED
+        )
+    }
+
+    /// Whether a session reject with `reason` is aggregated rather than written
+    /// per stream: the attended `BUSY` of the session limiter, and the
+    /// unattended refusals of a request before its PAKE is charged (the gate,
+    /// the host-wide budgets, a record or a charge that cannot be used), which
+    /// a paired key can provoke at the circuit rate (signal-protocol-2).
+    /// `NOT_GRANTED` and `NOT_YET_ACTIVE` can also follow a PAKE that
+    /// succeeded; that attempt has its own `unattended_auth_succeeded` line.
+    #[must_use]
+    pub const fn aggregates_session_reject(reason: u16) -> bool {
+        use messages::reject;
+        matches!(
+            reason,
+            reject::BUSY
+                | reject::NOT_GRANTED
+                | reject::LOCKED_OUT
+                | reject::HARD_LOCKED
+                | reject::UA_BUSY
+                | reject::UNSUPPORTED_SUITE
+                | reject::NOT_YET_ACTIVE
+                | reject::SUSPENDED
         )
     }
 
@@ -638,14 +662,12 @@ impl HandshakeAudit for HostAudit {
                     None => record,
                 }
             }
-            AuditEvent::SessionDenied {
-                device,
-                reason: messages::reject::BUSY,
-                ..
-            } => {
+            AuditEvent::SessionDenied { device, reason, .. }
+                if Self::aggregates_session_reject(reason) =>
+            {
                 let closed = lock(&self.session_denials).note(
                     device,
-                    messages::reject::BUSY,
+                    reason,
                     self.mono(),
                     trusted::unix_now(),
                 );
