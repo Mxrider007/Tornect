@@ -1557,6 +1557,222 @@
     "docs/DEPENDENCIES.md: the tor-hsservice row is in a seven-column table with no 'Logs addresses or keys?' column. The note went into that row's Why cell, with a pointer added to the preamble paragraph about the tor-* crates' logging. The orchestrator may want a proper logging column for the Arti table."
    ],
    "summary": "All four Arti-review follow-ups are done in three commits on release/v0.1.0-slice.3 (85941659, edfd25f2, 2b1c7d9f). The lyrebird review had no blocking finding, so Part 1 had nothing to do. No pin or manifest changed.\n\na. Port 0 (fixed in 85941659). I checked the cited source. Arti's BEGIN decoder refuses port 0 (tor-cell-0.49.0 src/relaycell/msg.rs 324-325, NonZero). The reactor turns that into an error (tor-proto-0.49.0 src/client/reactor/circuit.rs 904-906, then handle_cell's `?` at src/client/reactor.rs 811), and the error stops the reactor (reactor.rs 713). The incoming command checker only looks at the command (stream/incoming.rs 241-250), so this decode is the one that fails. The admitted_port doc in crates/tornect-signal/src/tor/listener.rs now says the circuit is destroyed and cites those lines. The new test a_begin_for_port_0_does_not_decode builds V0 relay cells and decodes them the way the reactor does (UnparsedRelayMsg::from_singleton_body plus decode::<Begin>). ':4000' decodes; ':0', ':00' and ':00000' must fail, so an Arti update that accepts port 0 breaks the test.\n\nb. Rejected-descriptor WARN (recorded in 2b1c7d9f). Confirmed in tor-hsservice-0.49.0 src/publish/reactor.rs 1836-1841: on HTTP 400 it calls dump_invalid_hsdesc, then log_ratelim!(\"Dumping rejected HS descriptor to {}\", bad_hsdescs_dir) logs at WARN when the write fails. A later successful dump logs a 'now working' line with the same text, also at WARN (tor-log-ratelim-0.49.0 src/macros.rs 209-227). The nickname is tornect-<id.short()> (tor/identity.rs 84), so the path holds the home directory and the first 8 characters of the host's ID, in message text that the field redaction cannot reach. This is written in the tor-hsservice row of docs/DEPENDENCIES.md, which has no logging column, so it went into the Why cell, plus one sentence in the preamble. The target's warnings were not dropped.\n\nc. Document fixes. (i) docs/research/SUMMARY.md now says pt-client came on 0.45 on 2026-09-21 (M1-38) and that 0.49 only removed flowctl-cc (2b1c7d9f). (ii) The listener.rs module doc now names both stream flow controls (85941659): build_flow_ctrl (circuit/circhop.rs 760-784) picks XON/XOFF when the circuit's congestion control is Vegas (congestion/vegas.rs 128-135). There an XOFF sets the writer's rate to zero until an XON (stream/flow_ctrl/xon_xoff/state.rs 136-191, enforced in client/stream/data.rs 262-295). Otherwise the SENDME window applies (window/state.rs 35-37). STREAM_WRITE_TIMEOUT covers both kinds of stall. (iii) Section 6 had the typo. crates.io has no rustls 0.23.64 (the API answers 'does not have a version'); the latest 0.23.x is 0.23.48 (2026-12-03), so section 7 was right. The wrong number comes from Arti's own CHANGELOG (2.8.0: 'Bumped our rustls dependency to 0.23.64'), which swaps the digits of 0.23.46: that is the release of 2026-10-14 that patches the RUSTSEC-2026-0346 to -0349 advisories the entry cites. docs/research/update-2026-12-arti.md §6 is corrected and gives this reason (2b1c7d9f).\n\nd. Host-initiated end (fixed in edfd25f2). What I read:\n- The host writes BYE and then shuts the stream down (Channel::bye in fsm/mod.rs 1280-1292, bounded by GOODBYE = 1 s). The stream is dropped before the streams counter goes down (serve_host).\n- Both the terminal host (tor_cmd.rs) and the window (backend.rs) wait until that counter is zero, checking every 50 ms (up to SHUTDOWN_GRACE), then drop the listener and shut the node down. In this tree a host role ends only with the process or window; the other path is Rotate ID's stop_tor_for_rotation.\n- The viewer reports End::Host(reason) only when it reads BYE first (tor_cmd.rs 2589); a broken circuit is reported as End::Lost.\n- Flushing only puts the BYE into the stream's queue. Each stream holds an Arc<ClientTunnel>, and the circuit task's request stream holds the last one. The reactor's select_biased! checks for a closed control channel before it polls ready streams (tor-proto-0.49.0 src/client/reactor.rs 771-788), and it skips stream polling while the circuit's congestion window is full (client/reactor/circuit/circhop.rs 107-124).\n- So yes, a BYE that was written can be lost when the listener drop aborts the circuit tasks. This is the same race 25ecb121 worked around in the test, and the same kind of loss already fixed on the client side on 2026-09-22.\n\nThe fix:\n- OnionListener::shutdown(self) closes the accept queue, then waits until no rendezvous circuit task is running or SHUTDOWN_DRAIN (500 ms) has passed, whichever comes first, then drops as before.\n- Circuit tasks are counted by a small counted() wrapper in accept_loop. I did not use the circuit semaphore, because under Backpressure the accept loop always holds one slot while it waits for a request.\n- The terminal host, the window shutdown and stop_tor_for_rotation now call it.\n- 500 ms is about one one-way trip of a SENDME on the rendezvous circuit (the measured ping round trip is 0.5-1 s). It is a fixed bound and never waits on a peer that does not read.\n- Tests (paused clock): with no circuit, drain returns at once even though the backpressure loop holds a slot. With two circuits whose 'send' is due at 100 ms and at 2 s, drain returns at exactly 500 ms, the first has sent and the second has not, and aborting drops the count to 0. With a circuit that closes at 100 ms, drain ends at 100 ms.\n- Live, `tornect host` plus `tornect ping` plus SIGINT showed the early end: 'rendezvous circuit closed' and 'onion service stopped' at the same moment, exit after 0.64 s.\n- The change stays inside listener.rs, apart from the three call sites and one re-export.\n\nChecks:\n- Passed: Linux and Windows clippy, fmt, rustdoc with -D warnings, the 17 filtered listener tests, and the whole workspace suite (2965 passed, 0 failed).\n- The literal live command 'cargo test --workspace -- --ignored live' FAILED. It picks up two desktop-portal tests that need someone to click the dialog, and cargo stopped there before the Tor tests.\n- The three Tor live tests run together also FAILED (2 of 3): they share one state lock.\n- Run one at a time with --test-threads=1, all 3 passed.\n- No damaged artifacts, OOM kills or cargo clean were needed.\n- Open: security-reviewer was not run (this agent cannot start subagents), and one demo run took 18 s to exit after Tor was already gone (see open items).\n\nFiles: /home/mx/Tornect/crates/tornect-signal/src/tor/listener.rs, /home/mx/Tornect/crates/tornect-signal/src/tor/mod.rs, /home/mx/Tornect/apps/tornect/src/tor_cmd.rs, /home/mx/Tornect/apps/tornect/src/ui/backend.rs, /home/mx/Tornect/docs/DEPENDENCIES.md, /home/mx/Tornect/docs/research/SUMMARY.md, /home/mx/Tornect/docs/research/update-2026-12-arti.md. Logs are under /home/mx/Tornect/target/tmp/logs/netfix-*."
+  },
+  "apply:refresh": {
+   "status": "done",
+   "start_commit": "2b1c7d9f886aada05784b0b315b5ea68723dddae",
+   "end_commit": "d9604031df860bddde588341feec460fbc75568c",
+   "commits": [
+    "99ef27ad chore(deps): move wgpu to 30.0.2, pollster to 1.0.3, qrcode to 0.15.0 and arboard to 3.7.0",
+    "d0256be2 chore(deps): move netdev to 0.48.1 and keyring-core to 1.1.0",
+    "ae17e0d6 chore(deps): take the remaining workspace pins and refresh the lock (group C and the lock refresh in one commit; see summary)",
+    "0c14034e chore(fuzz): move the fuzz pins with the workspace and re-seed its lock",
+    "48811fac test(ui): stop reading the accessibility tree in hash order",
+    "d9604031 docs: record the December dependency refresh and its research"
+   ],
+   "pins_changed": [
+    {
+     "crate": "wgpu",
+     "from": "=30.0.1",
+     "to": "=30.0.2 (lock: wgpu-core, wgpu-hal, wgpu-types, naga, wgpu-core-deps-windows-linux-android, wgpu-core-deps-emscripten moved explicitly with --precise 30.0.2; naga-types and wgpu-naga-bridge 30.0.1 -> 30.0.2 came with the lock refresh)"
+    },
+    {
+     "crate": "pollster",
+     "from": "=1.0.1",
+     "to": "=1.0.3"
+    },
+    {
+     "crate": "qrcode",
+     "from": "=0.14.1",
+     "to": "=0.15.0"
+    },
+    {
+     "crate": "arboard",
+     "from": "=3.6.1",
+     "to": "=3.7.0 (now on windows-sys 0.61.2, was 0.60.2)"
+    },
+    {
+     "crate": "netdev",
+     "from": "=0.46.3",
+     "to": "=0.48.1 (features per target unchanged; gateway stays off on Windows)"
+    },
+    {
+     "crate": "keyring-core",
+     "from": "=1.0.0",
+     "to": "=1.1.0"
+    },
+    {
+     "crate": "anyhow",
+     "from": "1.0.104",
+     "to": "1.0.105"
+    },
+    {
+     "crate": "thiserror",
+     "from": "2.0.20",
+     "to": "2.0.21"
+    },
+    {
+     "crate": "serde_json",
+     "from": "1.0.151",
+     "to": "1.0.154 (lock already 1.0.154 since Arti 0.49)"
+    },
+    {
+     "crate": "toml",
+     "from": "1.1.4",
+     "to": "1.2.3 (lock already 1.2.3+spec-1.1.0 since Arti 0.49)"
+    },
+    {
+     "crate": "clap",
+     "from": "4.6.6",
+     "to": "4.6.10"
+    },
+    {
+     "crate": "tokio",
+     "from": "1.53.1",
+     "to": "1.54.1 (floor; lock already 1.54.1); also fuzz/Cargo.toml"
+    },
+    {
+     "crate": "bytes",
+     "from": "1.12.1",
+     "to": "1.12.2"
+    },
+    {
+     "crate": "zeroize",
+     "from": "1.9.0",
+     "to": "1.9.2 (also fuzz/Cargo.toml)"
+    },
+    {
+     "crate": "sha2",
+     "from": "0.11.0",
+     "to": "0.11.3 (floor; lock already 0.11.3 since Arti 0.49)"
+    },
+    {
+     "crate": "sha3",
+     "from": "0.11",
+     "to": "0.12.0 (sha3 0.11.0 leaves the lock)"
+    },
+    {
+     "crate": "proptest",
+     "from": "1.11.0",
+     "to": "1.12.0"
+    },
+    {
+     "crate": "fs-err",
+     "from": "3.3.1",
+     "to": "3.3.2"
+    },
+    {
+     "crate": "minicbor",
+     "from": "=2.3.0",
+     "to": "=2.3.1 (also fuzz/Cargo.toml)"
+    },
+    {
+     "crate": "unicode-normalization",
+     "from": "=0.1.25",
+     "to": "=0.1.26"
+    },
+    {
+     "crate": "zxcvbn",
+     "from": "=3.1.1",
+     "to": "=3.1.2"
+    },
+    {
+     "crate": "openh264",
+     "from": "=0.9.8",
+     "to": "=0.9.10 (lock: openh264-sys2 0.9.8 -> 0.9.10, OpenH264 v2.7.0)"
+    },
+    {
+     "crate": "arbitrary",
+     "from": "=1.4.2",
+     "to": "=1.5.0 (workspace pin and fuzz/Cargo.toml)"
+    },
+    {
+     "crate": "polling (lock only, held)",
+     "from": "3.11.0",
+     "to": "3.11.0 (held; cargo update would take 3.12.0)"
+    }
+   ],
+   "not_taken": [
+    {
+     "crate": "egui / egui-winit / egui-wgpu",
+     "reason": "0.38.0 (2026-12-01) deferred until after the beta: about 65 mechanical changes in 12 UI files, default_fonts no longer default, clipboard changes needing security review (PRIMARY selection, arboard wayland-data-control), open upstream regressions (DX12/FXC start-up #8736, text tessellation #8731). Stay =0.36.2; one line in DEPENDENCIES.md egui row."
+    },
+    {
+     "crate": "winit",
+     "reason": "Stays =0.30.13: latest stable (0.31 only beta); egui-winit needs ^0.30.13."
+    },
+    {
+     "crate": "windows-sys",
+     "reason": "Stays =0.61.2: 0.101.0 changes no symbol we call but tokio, mio, socket2, quinn-udp, rustix, netdev, arboard and windows-native-keyring-store still need 0.61, so it would add a fifth copy to the Windows build before the Windows beta. Line in DEPENDENCIES.md windows-sys row."
+    },
+    {
+     "crate": "parking_lot",
+     "reason": "Stays 0.12.5: 0.13.0 would add a second parking_lot/lock_api/parking_lot_core line beside wgpu, epaint, arboard and postage for a contention gain on uncontended mutexes. Line in DEPENDENCIES.md bytes/parking_lot row."
+    },
+    {
+     "crate": "polling (transitive)",
+     "reason": "Held at 3.11.0: 3.12.0 needs windows-sys ^0.101 and with it in the lock anstyle-query, anstyle-wincon and dirs-sys (built for Windows) resolved to windows-sys 0.101 + windows-link 0.101, a new duplicate in the Windows graph. polling is Linux-only here (calloop); 3.12's epoll/poll fixes wait. A later plain cargo update brings 0.101 back unless polling is held again (documented)."
+    },
+    {
+     "crate": "opaque-ke / argon2 / sha2_010 / rand_core_06",
+     "reason": "Must not move (opaque-ke 4 stack; no stable opaque-ke 5). Unchanged: opaque-ke =4.0.1, argon2 =0.5.3, sha2 0.10.9, rand_core 0.6.4."
+    },
+    {
+     "crate": "png, linux-keyutils-keyring-store, windows-native-keyring-store, socket2, igd-next, crab_nat, quinn",
+     "reason": "Already the latest versions; no change."
+    }
+   ],
+   "deny_changes": "No change to deny.toml. cargo-deny 0.20.2 --offline --locked passes ('advisories ok, bans ok, licenses ok, sources ok') and reports no advisory-not-detected warning, so every remaining ignore (RUSTSEC-2023-0071 rsa, 2024-0436 paste, 2026-0192 ttf-parser, 2026-0387 crypto-bigint, 2026-0620 curve25519-dalek 4.1.3, 2026-0542 humantime) still matches an advisory in the graph. chrono / RUSTSEC-2026-0543 (informational, unmaintained): deny.toml never had an ignore for it (chrono was reachable only through zxcvbn 3.1.1 on wasm32, outside deny's target list); with zxcvbn 3.1.2 chrono is out of the build graph for every target ('cargo tree -i chrono --target all -e normal,build' and with dev edges: 'nothing to print'). It stays as a lock-only entry under serde_with's unused feature list. The only non-duplicate warnings are 7 license-not-encountered for unused allow-list entries, the same count as in the earlier gate logs (upg-verify.log, tc1961-verify-notests.log). No deny.toml comment was made false by the update.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny --offline --locked check (final state; log target/tmp/logs/refresh/deny-final.log)",
+     "result": "PASS: 'advisories ok, bans ok, licenses ok, sources ok', exit 0. No advisory-not-detected warnings; 7 license-not-encountered warnings (pre-existing count)."
+    },
+    {
+     "command": "cargo xtask verify (through the wrapper, background; log /home/mx/Tornect/target/tmp/logs/refresh-verify2.log), on 48811fac",
+     "result": "PASS. Last lines: '   Generated /home/mx/Tornect/target/doc/tornect/index.html and 11 other files' / '    ok (41.1s)' / 'verify: all gates green'. Test totals over all 24 test-result blocks (incl. doc-tests): 2965 passed, 0 failed, 23 ignored (earlier gate upg-verify.log: 2962/0/23). The first run (refresh-verify.log, on 0c14034e) FAILED: 'test result: FAILED. 934 passed; 3 failed' in the tornect bin (ui::pages::tests::the_devices_tab_removes_a_device_after_asking, ui::view::tests::the_banner_says_an_administrator_session, ui::view::tests::the_services_strip_says_what_the_viewer_may_do). Deterministic 3/3 re-runs; bisected to ahash 0.8.12 -> 0.8.16 (lock refresh), which changes egui's id hashes and thus the node ORDER of the AccessKit update; a dump under both ahash versions showed the identical 70 nodes with identical bounds, only reordered. The tests took the first matching node (a label vs its truncated/wrapped TextRun; the 2nd Remove button in node order). Fixed in the tests (48811fac): text() prefers the label's whole text, the Remove buttons are sorted top to bottom; all three pass under ahash 0.8.16 and 0.8.12; all 600 ui:: tests pass. No golden-vector, round-trip or stored-file test failed; no bump was reverted."
+    },
+    {
+     "command": "flock ... env PATH=llvm-mingw:$PATH cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (log target/tmp/logs/refresh/winlint.log)",
+     "result": "PASS: '    Checking xtask v0.1.0 (/home/mx/Tornect/xtask)' / '    Finished `dev` profile [optimized + debuginfo] target(s) in 7m 49s', exit 0, 0 warning/error lines."
+    },
+    {
+     "command": "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus XDG_SESSION_TYPE=wayland TORNECT_HOME=target/tornect-test/refresh-gui1 target/debug/tornect --log debug gui --no-host, 25 s then SIGTERM (log target/tmp/logs/refresh/gui-run.log)",
+     "result": "Started on the Wayland desktop. Adapters seen: Vulkan llvmpipe (LLVM 21.1.8, Cpu) and GL 'SVGA3D; build: RELEASE;  LLVM;' (Mesa 26.0.8-1ubuntu0.3, 4.3 Core). Chosen: 'wgpu adapter: backend: Gl, device_type: Other, name: \"SVGA3D; build: RELEASE;  LLVM;\"'; surface configured Rgba8Unorm 1200x760 AutoVsync. Last line: 'INFO tornect::ui::app: asked to quit by a signal: ending every session', exit 0. No WARN lines, no wgpu validation error, no egui error. Two ERROR lines: 'sctk_adwaita::config: XDG Settings Portal did not return response in time: timeout: 100ms, key: color-scheme' (inside winit create_window) and 'wgpu_hal::gles::egl: EGL eglCreateContext code 0x3004: dri2_create_context' on the +debug context attempt, after which wgpu retried without it and logged 'Instance::new: created Gl backend'. Debug-level note: VK_LAYER_KHRONOS_validation not installed. No pre-update run exists to compare these two ERROR lines against."
+    },
+    {
+     "command": "TORNECT_HOME=target/tornect-test/refresh-demo1 target/debug/tornect demo --loopback --headless-stats --seconds 10 (log target/tmp/logs/refresh/demo.log)",
+     "result": "exit 0. 'SUMMARY frames=149 fps=14.8 e2e_p50_ms=19.2 e2e_p95_ms=31.9 encode_p50_ms=12.6 decode_p50_ms=1.6 lost=0 unreadable=0' / 'B7 capture=1.0/4 PASS convert+encode=15.5/5 FAIL decode=2.0/4 PASS (B.7 targets are hardware, 1080p60, direct path)'. Frames encoded and decoded with OpenH264 v2.7.0; the convert+encode FAIL is the software encoder on this VM against the hardware target."
+    },
+    {
+     "command": "cargo fetch --locked; cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null; git status --porcelain",
+     "result": "fetch-exit=0; fuzzmeta-exit=0; git status --porcelain empty (0 lines) at d9604031."
+    },
+    {
+     "command": "cargo tree -d --depth 0 (Linux and --target x86_64-pc-windows-gnullvm), before vs after (target/tmp/logs/refresh/dl0/dw0 vs dl-held/dw-held)",
+     "result": "Linux: 46 -> 44 duplicated crates; Windows: 43 -> 39. Only new lines: bit-set 0.11 and bit-vec 0.10 (dev-only via proptest 1.12, a taken pin; 'cargo tree -i bit-set@0.11.1 -e normal,build' prints nothing). Gone: sha3 0.11, rand/rand_chacha/rand_core 0.9, itertools 0.14, getrandom 0.3; on Windows also windows-sys 0.60 and windows-targets 0.53. windows-sys/windows-link 0.101 kept out by holding polling."
+    },
+    {
+     "command": "git diff 2b1c7d9f -- Cargo.toml; Cargo.lock versions",
+     "result": "Only this track's pins changed. arti-client and tor-* stay =0.49.0, ashpd =0.14.3, zbus =6.6.0, rustls =0.23.46, opaque-ke 4.0.1, argon2 0.5.3, egui 0.36.2, winit 0.30.13, parking_lot 0.12.5. No yanked version locked (cargo-deny yanked=deny passes; tokio 1.54.1, sha2 0.11.3)."
+    }
+   ],
+   "behaviour_changes": "No change on the wire or on disk: every golden-vector, round-trip and stored-file test passes unchanged, and no bump was reverted. Changes others could notice: (1) OpenH264 is now the v2.7.0 tag (decoder hardening, one use-after-free fix, no new CVE); the demo still encodes and decodes (149/149 frames). (2) netdev 0.48.1: on Windows, null adapter names become None and IPv6-only adapters get an index; on Linux/macOS the gateway and default-route selection was rewritten (split VPNs; inactive and blackhole routes excluded); the eprintln for a malformed resolv.conf nameserver is gone. (3) zeroize 1.9.1+ prints Zeroizing as 'Zeroizing { .. }'. (4) unicode-normalization uses Unicode 18 tables, so only characters new in 18.0 normalize differently. (5) minicbor 2.3.1 returns an error instead of panicking on a Duration overflow (no Duration fields here). (6) The toml error text for keys nested past the recursion limit, and fs-err's Display texts, are reworded. (7) The lock refresh brings bundled zstd 1.6.0 (zstd-sys 2.2.0, now BSD-3-Clause AND BSD-2-Clause, licence file byte-identical) for Arti's directory decompression, plus cc 1.13.0, rustls-webpki 0.103.17, h2 0.4.21, hyper 1.13.0 and mio 1.2.5. (8) wgpu 30.0.2 fixes a use-after-free on device loss. (9) ahash 0.8.16 changes egui's internal id hashes: the window looks the same (identical a11y nodes and bounds), and only the order of nodes in the AccessKit update changed. egui stores nothing on disk here. (10) On Windows, arboard and notify now use windows-sys 0.61.2 instead of 0.60.2.",
+   "open_items": [
+    "Windows runtime of the moved crates (netdev 0.48.1 enumeration, arboard 3.7.0 clipboard, wgpu 30.0.2 dx12, keyring-core 1.1.0 Credential Manager): NEEDS-DEVICE(windows). Only the gnullvm clippy ran; the Wine start is the orchestrator's.",
+    "The macOS gateway read under netdev 0.48.1 (rewritten Darwin route code) needs a Mac: NEEDS-DEVICE(macos).",
+    "polling is held at 3.11.0 by hand in Cargo.lock. Any future plain 'cargo update' brings back polling 3.12.0 and windows-sys/windows-link 0.101 for the Windows-built anstyle-query, anstyle-wincon and dirs-sys, so polling has to be held again. Cargo's own --precise downgrade also re-pointed ten windows-sys range edges at older copies (0.52/0.59). I set those edges back to 0.61.2 by editing the lock, and cargo metadata --locked accepts the result for Linux and gnullvm. Reviewers should know that the lock's windows-sys edges were edited by hand.",
+    "Group C and the full lock refresh share one commit (ae17e0d6). After the manifest changed, any re-resolve, even targeted 'cargo update -p ... --precise', moved unrelated windows-sys range edges to older copies, so a separate group-C lock would have carried an untested Windows graph.",
+    "fuzz/Cargo.lock was re-seeded from the workspace lock (copy, then cargo metadata adds arbitrary 1.5.0 and libfuzzer-sys 0.4.13 and prunes), not taken from a plain 'cargo update'. A dry-run of 'cargo update --manifest-path fuzz/Cargo.toml' would only add windows-sys/windows-link 0.101. The fuzz targets were not built (nightly).",
+    "Other UI test helpers still take the first node in hash order: pages/mod.rs center() and the .find(|n| n.value()...) lookups at view.rs:4968, pages/mod.rs:556/1340/4245/5001, and the wizard.rs equivalents. They pass today but are just as fragile against the next egui or ahash hash change.",
+    "The DEPENDENCIES.md verification dates say 2026-12-06, the day the gate, lint, window and demo actually ran (past midnight), not the 2026-12-05 the task text asked for. The 'until 2026-12-05' boundaries and the deferral dates stay 2026-12-05.",
+    "The task pointed at DEPENDENCIES rows 'near lines 31, 37, 38 and 221-222'. In this tree they were sha2 at 33, serde_json at 39, toml at 40, and the sha2 rows at 202, 229, 230 and 250; all were corrected and say the lock moved with Arti 0.49's minimums (tor-llcrypto sha2 >= 0.11.1, tor-dirmgr/tor-persist serde_json 1.0.154, tor-config toml >= 1.1.8).",
+    "docs/PLAN.md and TORNECT_PLAN.md line 790 and the older research notes (codecs.md, slice.md, SUMMARY.md) still say openh264 =0.9.8. These are historical; I changed neither plan copy, so they stay byte-identical.",
+    "The window run logged two ERROR lines (sctk-adwaita's 100 ms portal timeout for color-scheme, and EGL 0x3004 on the debug-context attempt before a successful retry). No pre-update baseline run exists to show whether they are new.",
+    "egui 0.38, windows-sys 0.101 and parking_lot 0.13 remain deferred (see not_taken).",
+    "Operational notes: no tracked file was modified at start (nothing restored); no damaged artifact and no OOM kill was seen. While investigating I once ran a read-only 'cargo tree --offline --locked' without the build lock."
+   ],
+   "summary": "Track \"refresh\" is done on release/v0.1.0-slice.3. It ran from 2b1c7d9f to d9604031 in six commits, with toolchain 1.96.1. All target versions were re-checked on crates.io: they exist and none is yanked (toml's version string is 1.2.3+spec-1.1.0).\n\n**(A) Window stack.** wgpu moves to =30.0.2 with the whole wgpu-core family at 30.0.2, pollster to =1.0.3, qrcode to =0.15.0 and arboard to =3.7.0. The graph keeps one arboard and one winit. egui stays at 0.36.2 and winit at 0.30.13.\n\n**(B) Windows-facing and network crates.** netdev moves to =0.48.1 and keyring-core to =1.1.0. The route.rs citation was updated; windows-sys stays at 0.61.2.\n\n**(C) Remaining pins.** All workspace pins the misc research marked take=true were taken. Tokio's floor rises to 1.54.1 and sha2's to 0.11.3. openh264 moves to =0.9.10 with openh264-sys2 0.9.10 (OpenH264 v2.7.0); the C++ line citations in tornect-codec were corrected against the registry source: 626->628, 2058->2060, 2417-2418->2419-2420, 2059-2061->2061-2063, ratectl 1199-1202->1200-1203. parking_lot stays on 0.12. opaque-ke, argon2 and the sha2_010/rand_core_06 aliases did not move.\n\n**Lock refresh.** cargo update took every semver-compatible crate to its newest version. polling is held at 3.11.0 so that windows-sys/windows-link 0.101 stay out of the Windows graph (details under open items). Compared with the old lock, the only new duplicate line is bit-set 0.11 / bit-vec 0.10, dev-only through proptest 1.12. sha3 0.11, rand 0.9, itertools 0.14, windows-sys 0.60 and windows-targets 0.53 leave the graph.\n\n**Fuzz lock.** It was re-seeded from the workspace lock, and cargo metadata --locked accepts it.\n\n**Documents.** docs/DEPENDENCIES.md has a row for every moved pin, one deferral line each for egui 0.38, windows-sys 0.101 and parking_lot 0.13, and notes on the lock refresh and the ahash change. The toml, serde_json and sha2 rows that the Arti update left wrong are corrected. THIRD_PARTY_NOTICES.md now names OpenH264 2.7.0. The three research notes are committed; I replaced one local path and one scratch-file reference in the misc note.\n\n**Gate.** The first full gate failed on 3 UI tests. ahash 0.8.16, brought in by the lock refresh, reorders egui's AccessKit nodes; the UI itself was unchanged (same nodes, same bounds). The tests had read the first match in hash order. I fixed the tests, not the code, and they pass under both ahash versions. The second gate ended \"verify: all gates green\" with 2965 passed, 0 failed and 23 ignored.\n\n**Other checks.** cargo-deny passes; deny.toml needed no change. The Windows gnullvm clippy is clean. The window started on Wayland and chose the GL backend on the VMware SVGA3D adapter. The loopback demo encoded and decoded 149 of 149 frames. cargo fetch --locked succeeds and git status is clean.\n\nLogs are in /home/mx/Tornect/target/tmp/logs/refresh/ and /home/mx/Tornect/target/tmp/logs/refresh-verify2.log."
   }
  }
 }

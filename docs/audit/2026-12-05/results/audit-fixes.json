@@ -373,6 +373,195 @@
     "A `tornect devices remove` run from a separate process edits the file only; the running CLI host's in-memory pin is not re-read, so signal-protocol-4's check covers the window path, which shares the store. This limitation predates these changes.",
     "Not run here, and needed after the rebase: the full gate (cargo xtask verify), the security-reviewer on commits 2643bdf8..75ce49a9, and the live checks over Tor between the VM and the Windows machine (pairing, tornect ping and Check if reachable with an empty pairing bucket, and a slice.2 client against the new host). The recipe is in doc_changes_needed under VERIFICATION.md."
    ]
+  },
+  "fix:direct-session": {
+   "head": "021e52e962dfd501573c3f5df5d035a7cf55a7a0",
+   "outcomes": [
+    {
+     "id": "net-direct-1",
+     "outcome": "fixed",
+     "commits": [
+      "86011898"
+     ],
+     "test": "Reproduced first in the in-memory NAT harness: crates/tornect-session/src/tests/direct_nat.rs home_and_home_go_direct_when_the_host_probes_first_by_seconds (two NatBox::home EIM/APDF boxes, 2.5 s one-way signalling, punch_timeout 10 s, both key orders) failed before the fix with `panicked at crates/tornect-session/src/tests/direct_nat.rs:546:33: not direct: Tor { why: Fallback(Quic), elapsed: 10.2s }`. Unit test crates/tornect-net/src/checklist/tests.rs a_spent_signalled_target_is_rechecked_by_the_peers_requests failed before the fix with `assertion left == right failed: two re-checks, then none; left: 0 right: 2`. Both pass after; checklist::, direct_nat:: (including the malicious-peer row), link::, direct_path/host/loopback/bind and every_budget_holds_over_arbitrary_inputs stay green.",
+     "notes": "Checklist::learn_and_trigger now sends one triggered re-check when an authenticated, answered request comes from a signalled target whose schedule is spent (all four scheduled requests sent, or the schedule failed). It allows at most MAX_RETRIGGERS_PER_TARGET = 2 per target and does not count them against MAX_REQUESTS_PER_TARGET. It still sends at most one check per answered request, so the 2:1 byte bound holds. A target that still has scheduled requests keeps its schedule, so the two mutation-sensitive tests are unchanged. Learned (peer-reflexive) targets are unchanged. Unsolicited probing is unchanged at 4 requests per address. The byte bounds become MAX_UNVALIDATED_BYTES 560 and MAX_PROBE_BYTES 7040; I used MAX_REMOTE_CANDIDATES rather than MAX_TARGETS for the re-checks, since only signalled targets get them. A failed target with a re-check outstanding now holds the early failure back, as a learned one already did. The proptest, the malicious-peer row and fuzz/fuzz_targets/probe.rs now assert 4 requests plus 2 re-checks; the fuzz target was not built."
+    },
+    {
+     "id": "net-direct-5",
+     "outcome": "fixed",
+     "commits": [
+      "3858db49",
+      "021e52e9"
+     ],
+     "test": "crates/tornect-session/src/direct/viewer.rs the_timeout_reason_says_what_was_heard: the new case 'validated here only' expects NoPath; the old code returned Quic for any validated > 0 (net-direct-1's reproduction showed `Fallback(Quic)` for exactly that case). crates/tornect-session/src/direct.rs the_give_up_line_carries_the_links_counts_only (INFO level, the field set, no other field). crates/tornect-core/src/session_log.rs a_path_summary_carries_the_links_counts_and_old_readers_ignore_them (an old four-field reader parses the new line; an unknown later counter is ignored). direct_nat a_symmetric_viewer_and_a_filtering_host_fall_back_at_the_cap now asserts summary.counts; the first version failed with `panicked at direct_nat.rs:893:45: the host's link counts`, because the session ended before the host task closed the link, which led to the LinkCounters live read. crates/tornect-net/src/udp/tests.rs quinns_ipv4_source_is_dropped_on_a_windows_dual_stack_socket_only and quic_datagrams_from_validated_sources_are_counted. The Windows half of the source test cannot fail on Linux; it was compiled by the gnullvm clippy only.",
+     "notes": "(a) A side that gives its direct path up writes one INFO line, 'direct path given up', with side, reason and counts only: os_errors, os_too_large, inner_errors, v4_mapped_sends, no_source, send_gated, gated, quic_received, requests_sent, requests_received, validated, nominated, dialled, handshakes_refused, established (and vpn_mode since a2803f89). There is no address, port or identifier. It is in the log file at INFO. The host's PathSummary in sessions.log gets an optional `counts` object (PathCounts, serde default, skipped when None); readers ignore unknown fields. The host reads the open link's counters through a new tornect_net::LinkCounters (a Weak, so it does not keep the link open) when the end line is made, and keeps the last reading after the link closes. (b) timeout_reason returns Quic only if a handshake began: nominated, dialled, handshakes_refused > 0, established, or the new PunchCounters.quic_received > 0. That last one is QUIC datagrams from a validated source, which is the accepting side's evidence that the dialler's packets arrived. Otherwise it returns NoPath{heard}. I added no new reason: the wire code and the UI arrays are unchanged. (c) What I read in ~/.cargo/registry/src/*/quinn-udp-0.5.16/src/windows.rs: `send()` turns an IPv4 Transmit.src_ip into an IPPROTO_IP/IP_PKTINFO cmsg (IN_PKTINFO, ipi_ifindex 0) on a WSASendMsg whose destination is the v4-mapped AF_INET6 sockaddr. On receive, a v4-mapped datagram's dst_ip comes from IP_PKTINFO as V4, and quinn echoes it as src_ip. quinn-udp enables IP_PKTINFO on a dual-stack socket on purpose (`is_ipv4 = … || !v6only`). So my reading did not show the verifier wrong, but it also did not prove the send works on real Windows. I applied the change for Windows dual-stack sockets only: KERNEL_V4_SOURCE_ON_DUAL_STACK = cfg!(windows) in udp.rs. The raw probes, which validated the path, already use the kernel's source. Commit 021e52e9 adds the new log fields to the core INFO-line audit test, telemetry::tests::every_info_line_of_ours_names_nobody (introduced by an earlier group). The first full run failed on it at 3858db49: `direct.rs: field \\`side\\` in info!(`."
+    },
+    {
+     "id": "net-direct-4",
+     "outcome": "fixed",
+     "commits": [
+      "a2803f89",
+      "021e52e9"
+     ],
+     "test": "apps/tornect/src/direct.rs doctor_names_the_kinds_of_address_and_never_one and the_route_line_says_when_vpn_mode_is_why, run against the old wording, failed with `left: \"network: private IPv4 present, VPN mode (direct connections use the tunnel only)\" right: \"network: private IPv4 present, VPN mode: a route goes through a tunnel or virtual adapter (direct connections over the internet use the tunnel only)\"` and `left: \"ROUTE tor no-path\" right: \"ROUTE tor no-path (VPN mode here: IPv4 and IPv6 leave by different network adapters; tornect doctor explains)\"`. New: crates/tornect-net/src/local/tests.rs the_vpn_rule_names_its_cause (two physical adapters stay VPN mode, as SplitFamilies). crates/tornect-session/src/tests/direct_nat.rs split_families_fall_back_and_say_vpn_mode_is_why (MemNet viewer with IPv4 on Ethernet and IPv6 on a second adapter: NoPath, PathChoice::Tor.vpn = SplitFamilies, no STUN or router asked).",
+     "notes": "The rule is unchanged. local::vpn_cause returns VpnCause::Tunnel (a route source on a non-Physical or unlisted interface) or VpnCause::SplitFamilies, and vpn_mode delegates to it. LinkStats.vpn carries the cause. PathChoice::Tor gets a vpn field. The CLI ROUTE line (route_line_with) adds '(VPN mode here: <cause>; tornect doctor explains)' for no-path and here-no-addresses only; it is words only, and the reason name, wire code and host summary are unchanged. doctor's network line names the cause. PathCounts.vpn_mode and the give-up line's vpn_mode carry the flag. The ROUTE line can say this only when the link started. If the viewer's link cannot start (NoAddresses in VPN mode), there are no stats, so the line has no VPN hint and only doctor says it."
+    },
+    {
+     "id": "session-media-1",
+     "outcome": "fixed",
+     "commits": [
+      "85a34918"
+     ],
+     "test": "Run against the old behaviour (the notice arm disabled, the old Timeout text), these failed: crates/tornect-session/src/tests.rs a_slow_open_is_said_once_and_left_to_finish with `assertion left == right failed: 700ms left: 0 right: 1`; crates/tornect-session/src/tests/direct_bind.rs one_bind_wait_covers_the_proof_and_bind_ok with `the host did not answer the media bind within 10 s`; apps/tornect/src/tor_cmd.rs a_failed_bind_names_its_path_and_what_to_do with `binding the media stream over Tor: the host did not answer the media bind within 90 s`. The derived pair is held by a const assertion in crates/tornect-session/src/host.rs: OPEN_DIALOG_WAIT + FIRST_FRAME_DEADLINE < MEDIA_BIND_WAIT. All pass after.",
+     "notes": "tornect_capture now holds the pair (lib.rs, outside wayland/): MEDIA_BIND_WAIT = 90 s, AFTER_DIALOG_MARGIN = 15 s, and OPEN_DIALOG_WAIT = 75 s derived from them. The only edit under crates/tornect-capture/src/wayland/ is DIALOG_WAIT = crate::OPEN_DIALOG_WAIT and its doc comment. The app's MEDIA_BIND_WAIT and the session tests' BIND_WAIT mirrors read the capture constant. ViewerError::Timeout now reads 'the other computer did not start its picture within N s; if it is a Linux desktop, someone there may need to answer its screen-sharing dialog (with remote interaction switched on), or use Grant screen sharing in its window first'. bind_failed_on gives the context 'binding the media stream on the direct connection (lan|internet)' or '... over Tor'. If the source has not opened after MediaLimits.slow_open_notice (SLOW_OPEN_NOTICE = 5 s), the host warns once with session, path and secs, and calls a new MediaBackend::open_is_slow(session_id) hook (default no-op). The same open runs on; it is not restarted."
+    },
+    {
+     "id": "session-services-1",
+     "outcome": "fixed",
+     "commits": [
+      "bef4e254"
+     ],
+     "test": "Run against the old code, crates/tornect-session/src/services/browse.rs failed: what_the_account_cannot_read_is_unreadable_and_not_listed (`left: Err(9) right: Err(23)`), the_rules_pass_the_users_files_and_nothing_of_tornects and links_are_judged_by_what_they_point_to (`left: Err(9) right: Err(24)`). apps/tornect/src/ui/pages/viewer/panels.rs also failed: the_files_tabs_follow_what_is_offered (`left: \"This folder cannot be opened.\" right: \"The other computer's account cannot open this folder.\"`) and transfer_lines_say_where_each_file_stands. The services tests the_viewer_sends_nothing_its_own_rules_refuse and downloads_are_refused_where_the_rules_say were updated or kept. All pass after.",
+     "notes": "New wire reason codes in tornect_proto::services::reason: UNREADABLE = 23 (an OS permission, or a folder that cannot be searched) and NOT_SHARED = 24 (under no place, or a form never shared: UNC, mapped or removable drive, device path). reason::known covers 1..=24. DENIED stays for Tornect's own folders, the marker and part files, and is now judged before the place allowlist, so Tornect's files outside every place still read as its own. Every case is still a refusal. On the receiving side, unknown codes are never rejected (known() is used only in tests), and the panels fall to 'This folder cannot be opened.' and 'it could not be copied.', so an older peer handles 23 and 24 gracefully; the panels test asserts code 25 does the same. code_of maps PermissionDenied to UNREADABLE. Listings now leave out folders whose marker check fails, since they can never be opened; symlinks refused for any of the three reasons stay hidden as before. reason_name gains 'unreadable' and 'not_shared'. Not done: letting a Windows viewer send from removable or network drives (the verifier's optional step 4)."
+    },
+    {
+     "id": "net-direct-3",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Not small, so left alone as item 6 allows. The verifier's fix needs: our table index found and cached during the session (an extra walk of SOAP requests off the critical path), reading that index first at release, a new per-action control_delay in mapping/fake.rs (it can delay only AddPortMapping today), and a seeded-table test. A cheaper variant (a longer cap for UPnP releases only) still needs the fake change to be tested, and shutdown would still cut it at SHUTDOWN_RELEASE_WAIT (1 s). Deleting without reading the table would weaken decision M1-81 (delete only ours). The sweep already has its own bound (SWEEP_CAP)."
+    },
+    {
+     "id": "direct-session-note-1",
+     "outcome": "fixed",
+     "commits": [
+      "3858db49"
+     ],
+     "test": "the_timeout_reason_says_what_was_heard (cases 'validated here only' plus the five 'handshake began' cases)",
+     "notes": "The verifier's 'missed' note 1 for the net-direct domain: Quic is now gated on a handshake having begun, including PunchCounters.quic_received on the accepting side, which LinkStats did not have before."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row 'Steps A10 and A11: what the code does where the design is silent or differs', item (6): replace 'Triggered checks go only to learned addresses; a signalled target keeps its schedule' with 'Triggered checks go to learned addresses; a signalled target keeps its schedule while scheduled requests remain. Once they are spent (all four sent, or the schedule failed), each authenticated request answered from it draws one re-check, at most two per target (MAX_RETRIGGERS_PER_TARGET), outside the four-request budget (finding net-direct-1, commit 86011898; test checklist::tests::a_spent_signalled_target_is_rechecked_by_the_peers_requests and direct_nat::home_and_home_go_direct_when_the_host_probes_first_by_seconds)'."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Rows 'Step A11: the proptest' and 'Step B9 [SEC]: a peer that lists victims and forges requests': the budgets are now MAX_UNVALIDATED_BYTES 560 B (4 requests + 2 re-checks + 8 responses) and MAX_PROBE_BYTES 7 040 B (20×4 requests + 16×2 re-checks + 64 responses), per commit 86011898. Replace '480 B' with '560 B' and '5 760 B' with '7 040 B', and add 'and MAX_RETRIGGERS_PER_TARGET 2' after 'MAX_REQUESTS_PER_TARGET 4'."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: 'Finding net-direct-5: evidence of a given-up direct path | VERIFIED (unit) 2026-12-06 | 3858db49: a side that gives its direct path up writes one INFO line \"direct path given up\" (side, reason, os_errors, os_too_large, inner_errors, v4_mapped_sends, no_source, send_gated, gated, quic_received, requests_sent, requests_received, validated, nominated, dialled, handshakes_refused, established, vpn_mode; no address, port or identifier) to the log file; the host's sessions.log session_ended path_summary carries the same as an optional `counts` object that older readers ignore. The viewer's reason is `quic` only once a handshake began; a one-sided validation reads `no-path`/`no-path-firewall`. Tests: direct::tests::the_give_up_line_carries_the_links_counts_only, session_log::tests::a_path_summary_carries_the_links_counts_and_old_readers_ignore_them, direct::viewer::tests::the_timeout_reason_says_what_was_heard, direct_nat::a_symmetric_viewer_and_a_filtering_host_fall_back_at_the_cap.' For the beta checklist: after a fallback, collect `grep \"direct path given up\" <home>/logs/tornect.*.log` from both machines and `jq -c 'select(.event==\"session_ended\") | .path_summary' <home>/logs/sessions.log` from the host."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Rows 'QuietUdp and the session socket on real Windows and macOS' and 'The pinned QUIC on real Windows and macOS' (NEEDS-DEVICE(windows)): add 'Since 3858db49 quinn's IPv4 sends on a Windows dual-stack socket carry no source address (udp::KERNEL_V4_SOURCE_ON_DUAL_STACK; quinn-udp 0.5.16's Windows send would otherwise put an IP_PKTINFO cmsg on an AF_INET6 send to a v4-mapped destination). The recipe's udp:: run includes udp::tests::quinns_ipv4_source_is_dropped_on_a_windows_dual_stack_socket_only, which on Windows asserts the source is None. Record whether a direct session between Windows and Linux reaches ROUTE direct internet, and the counts of the INFO line \"direct path given up\" if it falls back.'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Rows that quote doctor's VPN clause ('Checkpoint A22: the Windows and macOS checks…', 'Checkpoint A22: design §13 row 12, macOS', 'Step B13 recipe: design §13 row 10, a VPN on a Linux viewer', 'Step B13: the Windows and macOS checks…'): since a2803f89 the clause reads 'VPN mode: a route goes through a tunnel or virtual adapter (direct connections over the internet use the tunnel only)' or 'VPN mode: IPv4 and IPv6 leave by different network adapters (direct connections over the internet use the tunnel only)'. In the B13 recipe, expect the first wording in cases (i)–(iii). Add a new row 'Finding net-direct-4: VPN mode is named as the cause | VERIFIED (unit) 2026-12-06 | local::tests::the_vpn_rule_names_its_cause, direct_nat::split_families_fall_back_and_say_vpn_mode_is_why, apps direct::tests::the_route_line_says_when_vpn_mode_is_why: the viewer's ROUTE line for no-path/here-no-addresses ends \"(VPN mode here: <cause>; tornect doctor explains)\" when its link ran in VPN mode; not when the link could not start (no stats then; doctor still says it).'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row 264 'First use on a Wayland host without a token: the desktop's dialog during a remote session' (OPEN): add 'Mitigated in 85a34918 (finding session-media-1): the viewer's bind wait is 90 s (tornect_capture::MEDIA_BIND_WAIT) and the host's portal dialog wait 75 s (OPEN_DIALOG_WAIT, derived so it ends first, leaving the 10 s first-picture deadline); the viewer's timeout says to answer the screen-sharing dialog with remote interaction on, or use Grant screen sharing first, and names the path (direct lan/internet or Tor); the host warns once when its source has not opened after 5 s. Live check still OPEN: Linux VM host without a token, the Windows viewer connects, the person answers the dialog after about 40 s, and the picture starts.'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row 'Finding session-services-1: refusal reasons | VERIFIED (unit) 2026-12-06 | bef4e254: services reason codes UNREADABLE (23) and NOT_SHARED (24); DENIED only for Tornect's own folders, the marker and part files; listings leave out folders that cannot be searched; an older peer shows 23 and 24 as \"could not be copied\" or \"cannot be opened\". Tests: services::browse::tests::what_the_account_cannot_read_is_unreadable_and_not_listed, the_rules_pass_the_users_files_and_nothing_of_tornects, links_are_judged_by_what_they_point_to; panels the_files_tabs_follow_what_is_offered, transfer_lines_say_where_each_file_stands. Open: a Windows viewer still cannot send from removable or network drives (now said as \"only files in this computer's shared places (its own drives) can be sent.\").'"
+    },
+    {
+     "file": "docs/PLAN.md",
+     "change": "Lines 410, 959 and 967 (and TORNECT_PLAN.md): '≤ 480 B to an unvalidated address and ≤ 5 760 B per session' becomes '≤ 560 B to an unvalidated address and ≤ 7 040 B per session' (four requests plus at most two re-checks of a spent signalled target per address, finding net-direct-1), and '480 B of the peer's probes' becomes '560 B'."
+    },
+    {
+     "file": "docs/notes/m2-state.md",
+     "change": "Under the direct path: note commits 86011898 (bounded re-check of spent signalled targets, net-direct-1), 3858db49 (give-up INFO counts, PathSummary.counts, the Quic reason gated on a begun handshake, Windows dual-stack IPv4 source left to the kernel), a2803f89 (VPN cause in the ROUTE line and doctor), 85a34918 (bind wait 90 s and dialog 75 s pair) and bef4e254 (UNREADABLE and NOT_SHARED). Open: net-direct-3 (the UPnP release walk inside the 1 s cap) is not fixed."
+    },
+    {
+     "file": "docs/RELEASING.md",
+     "change": "Beta checklist: ask both testers to keep the daily log file; after a fallback, send the 'direct path given up' INFO lines and the host's sessions.log path_summary (counts only). Before using the Linux VM as host, run Grant screen sharing in its window."
+    }
+   ],
+   "behaviour_changes": "Direct path: across two port-restricted NATs where one side probed seconds earlier, the session now goes direct instead of falling back. A spent signalled target gets up to 2 re-checks, each triggered by an answered authenticated request, so the per-address and per-session probe bounds rise to 560 B and 7 040 B. When a side gives its direct path up, the log file gets one INFO line, 'direct path given up', with counts and flags only. The host's sessions.log session_ended path_summary gains an optional 'counts' object; older readers ignore it. The viewer's fallback reason is 'quic' only once a handshake began; a one-sided validation now reads 'no-path' or 'no-path-firewall'. On Windows, quinn's IPv4 sends on the dual-stack socket leave with the kernel's source address. The CLI ROUTE line for no-path or here-no-addresses ends with '(VPN mode here: <cause>; tornect doctor explains)' when this side's link ran in VPN mode. doctor's network line names the VPN cause ('a route goes through a tunnel or virtual adapter' or 'IPv4 and IPv6 leave by different network adapters'). Media bind: the viewer waits 90 s (was 30 s) and the Wayland dialog 75 s (was 30 s). The viewer's timeout text says to answer the Linux desktop's screen-sharing dialog with remote interaction on, or use Grant screen sharing. MEDIA FAILED and 'No picture' say 'binding the media stream on the direct connection (lan|internet)' or '... over Tor'. A host whose screen source has not opened after 5 s writes one warning (shown on the release build's terminal). File services: new wire reason codes 23 UNREADABLE and 24 NOT_SHARED, logged in sessions.log as 'unreadable' and 'not_shared'. The window says 'The other computer's account cannot open this folder.', 'This folder is not in the places the other computer shares.', 'the other computer's account cannot read it.', 'this computer's account cannot read it.', 'it is not in the places the other computer shares.' and 'only files in this computer's shared places (its own drives) can be sent.' in place of 'Tornect does not share its own files/folders' for those cases. Listings no longer show folders the account cannot search. Tornect's own files outside every place still read as Tornect's own.",
+   "checks": [
+    {
+     "command": "cargo test --workspace -- home_and_home_go_direct_when_the_host_probes_first (before the fix)",
+     "result": "FAILED: panicked at crates/tornect-session/src/tests/direct_nat.rs:546:33: not direct: Tor { why: Fallback(Quic), elapsed: 10.2s }"
+    },
+    {
+     "command": "cargo test --workspace -- a_spent_signalled_target (before the fix)",
+     "result": "FAILED: assertion `left == right` failed: two re-checks, then none; left: 0 right: 2"
+    },
+    {
+     "command": "cargo test --workspace -- checklist:: direct_nat:: link:: direct_path:: direct_host:: direct_loopback:: direct_bind:: (after net-direct-1)",
+     "result": "EXIT 0; test result: ok. 67 passed (tornect-net); test result: ok. 93 passed; 0 failed; 2 ignored (tornect-session)"
+    },
+    {
+     "command": "cargo test --workspace -- udp:: session_log:: direct:: direct_nat:: direct_path:: direct_host:: direct_loopback:: direct_bind:: fsm:: link:: (net-direct-5, first version)",
+     "result": "FAILED: a_symmetric_viewer_and_a_filtering_host_fall_back_at_the_cap panicked at direct_nat.rs:893:45: the host's link counts (fixed by LinkCounters)"
+    },
+    {
+     "command": "same filter after the LinkCounters fix",
+     "result": "EXIT 0; test result: ok. 112 passed; 0 failed; 2 ignored; ok. 181 passed; ok. 52 passed"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- browse:: (session-services-1 code reverted)",
+     "result": "FAILED: what_the_account_cannot_read_is_unreadable_and_not_listed left: Err(9) right: Err(23); the_rules_pass_the_users_files_and_nothing_of_tornects and links_are_judged_by_what_they_point_to left: Err(9) right: Err(24)"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- browse:: panels:: services:: reason (after)",
+     "result": "EXIT 101 on two timing tests under load (a_session_takes_a_thousand_files_at_most: 'a frame in time: Elapsed'; an_open_past_its_timeout_holds_its_place: left Err(11)); rerun alone with cargo test -p tornect-session --lib -- those two: test result: ok. 2 passed. Both passed in the final full run."
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- slow_open one_bind_wait a_failed_bind_names (session-media-1 code reverted)",
+     "result": "FAILED: a_slow_open_is_said_once_and_left_to_finish left: 0 right: 1; one_bind_wait_covers_the_proof_and_bind_ok 'the host did not answer the media bind within 10 s'; a_failed_bind_names_its_path_and_what_to_do 'binding the media stream over Tor: the host did not answer the media bind within 90 s'"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- slow_open one_bind_wait a_failed_bind_names direct_bind:: direct_path:: direct_nat:: direct_loopback:: open (after)",
+     "result": "EXIT 0; all test results ok (39, 1, 3, 4, 1, 1, 4, 94, 7 passed)"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- doctor_names_the_kinds the_route_line_says_when_vpn (net-direct-4 wording reverted)",
+     "result": "FAILED: left: \"network: private IPv4 present, VPN mode (direct connections use the tunnel only)\"; left: \"ROUTE tor no-path\""
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast -- local:: direct:: direct_nat:: direct_path:: session_log:: tor_cmd:: (after)",
+     "result": "EXIT 0; test result: ok. 68 / 22 / 21 / 67 passed; the_vpn_rule_names_its_cause, split_families_fall_back_and_say_vpn_mode_is_why, the_route_line_says_when_vpn_mode_is_why ok"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast (first full run, at a2803f89)",
+     "result": "EXIT 101: telemetry::tests::every_info_line_of_ours_names_nobody panicked at crates/tornect-core/src/telemetry.rs:817:9: direct.rs: field `side` in info!(… (fixed in 021e52e9)"
+    },
+    {
+     "command": "cargo test --workspace -- telemetry:: (after 021e52e9)",
+     "result": "EXIT 0; test result: ok. 13 passed"
+    },
+    {
+     "command": "cargo test --workspace --no-fail-fast (final, on 021e52e9)",
+     "result": "EXIT 0; test result: ok. 946 passed; ok. 99 passed 2 ignored; ok. 53 passed 1 ignored; ok. 375 passed 2 ignored; ok. 69 passed 3 ignored; ok. 326 passed 2 ignored; ok. 221 passed 6 ignored; ok. 75 passed; ok. 399 passed 3 ignored; ok. 354 passed; ok. 87 passed; 0 FAILED"
+    },
+    {
+     "command": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings (before each commit, and the pre-commit hook)",
+     "result": "EXIT 0; Finished `dev` profile; the hook passed on all six commits"
+    },
+    {
+     "command": "cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings (after net-direct-5, session-services-1, session-media-1 and net-direct-4)",
+     "result": "EXIT 0; Finished `dev` profile [optimized + debuginfo] target(s) in 31.25s (last run)"
+    }
+   ],
+   "open_items": [
+    "net-direct-3 not fixed: needs our UPnP table index cached during the session, plus a per-action delay in the fake IGD for its test. Effort M; it was not small.",
+    "The Windows dual-stack IPv4-source change (3858db49) is compiled by the gnullvm clippy only. Its Windows branch must be run on a real Windows machine: the NEEDS-DEVICE recipe `TORNECT_REQUIRE_IPV6=1 cargo test -p tornect-net socket:: udp:: quic:: env::` with the gnullvm build, plus one direct session between Windows and Linux.",
+    "The ROUTE line's VPN hint is missing when the viewer's link cannot start (DirectLink::start fails NoAddresses in VPN mode): no link stats exist then. Only doctor says it. Fixing it means changing DirectFail::NoAddresses to carry the cause (11 uses).",
+    "session-services-1 optional step 4 not done: a Windows viewer still cannot send from removable or network drives. Its own Access uses the host's place allowlist. The message is now accurate.",
+    "fuzz/fuzz_targets/probe.rs was edited for the new re-check budget but not built (outside the workspace; needs nightly).",
+    "Live checks not run here: the 90 s bind wait and 75 s dialog on the Linux VM host without a token, the 5 s slow-open warning on a real portal dialog, and the first-run grant restoring without a dialog (VERIFICATION row 286).",
+    "The security-reviewer has not been invoked on this diff (net checklist budgets, socket send path, sessions.log format, services access codes).",
+    "The direct design document's §7.6 and §7.7 budgets (480/5760, triggered checks to learned addresses only) need the same update as PLAN.md. That document is not in this repository.",
+    "Two services tests (a_session_takes_a_thousand_files_at_most, an_open_past_its_timeout_holds_its_place) failed once under machine load in a filtered run and passed alone and in the full run: timing-sensitive, not caused by these changes.",
+    "Procedure deviations: one `cargo fmt --all` ran without the build lock early on, and one `cargo test -p tornect-session --lib` was used to recheck the two flaky tests. No 'Killed' or signal 9, and no damaged artifacts."
+   ]
   }
  }
 }
