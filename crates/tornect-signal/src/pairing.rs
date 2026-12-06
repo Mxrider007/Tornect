@@ -359,13 +359,28 @@ pub struct PairingLimits {
     /// Most per-peer buckets kept; beyond it full buckets are evicted, and if
     /// none is, the request is rate-limited.
     pub max_tracked_peers: usize,
+    /// Most requests admitted at once, all keys together: past it a request
+    /// is refused as the empty host bucket refuses it.
+    pub max_in_flight: usize,
     /// When rejects become bans.
     pub ban: BanPolicy,
 }
 
+/// The pairing admissions held at once, host-wide ([`PairingLimits::max_in_flight`]).
+///
+/// A key the host does not pin is admitted at its `HELLO` and holds the
+/// admission, and its signaling slot, until its pairing is decided: at most
+/// [`timeouts::PAIR_REQUEST`](crate::fsm::timeouts::PAIR_REQUEST) (20 s) for
+/// its `PAIR_REQUEST`, then the popup's 60 s. Eight keep strangers past
+/// `HELLO` to an eighth of the host's 64 signaling slots (one per live
+/// rendezvous circuit), and leave room for the one pairing an owner makes at
+/// a time and a few at once.
+pub const MAX_PAIRING_IN_FLIGHT: usize = 8;
+
 impl Default for PairingLimits {
     /// 3 per peer per 5 min (burst 3), 20 host-wide per 10 min (burst 20),
-    /// 4096 tracked peers, default [`BanPolicy`].
+    /// 4096 tracked peers, [`MAX_PAIRING_IN_FLIGHT`] at once, default
+    /// [`BanPolicy`].
     fn default() -> Self {
         Self {
             per_peer_burst: 3,
@@ -373,6 +388,7 @@ impl Default for PairingLimits {
             host_burst: 20,
             host_refill: Duration::from_secs(30),
             max_tracked_peers: 4096,
+            max_in_flight: MAX_PAIRING_IN_FLIGHT,
             ban: BanPolicy::default(),
         }
     }
@@ -383,12 +399,14 @@ impl PairingLimits {
     /// device, 6 per device per 5 min (a legitimate user retrying after
     /// popup timeouts stays inside it), 20 host-wide per 10 min; a refusal is
     /// `SESSION_REJECT{BUSY}`. `ban` is unused — a session popup Deny never
-    /// bans a paired device.
+    /// bans a paired device — and so is the host-wide cap on popups at once:
+    /// only paired devices get there, one each.
     #[must_use]
     pub fn sessions() -> Self {
         Self {
             per_peer_burst: 6,
             per_peer_refill: Duration::from_secs(50),
+            max_in_flight: usize::MAX,
             ..Self::default()
         }
     }
@@ -401,8 +419,9 @@ pub enum PairRefusal {
     InFlight,
     /// This key's own bucket is empty: it spent host-wide tokens to get there.
     PeerRateLimited,
-    /// The host-wide bucket is empty, or no more keys can be tracked: any key,
-    /// a freshly made one included, is refused this way, so its audit line is
+    /// The host-wide bucket is empty, no more keys can be tracked, or
+    /// [`PairingLimits::max_in_flight`] requests are in flight: any key, a
+    /// freshly made one included, is refused this way, so its audit line is
     /// host-wide (`RejectAggregator::note_host_wide`, core-storage-1).
     HostRateLimited,
 }
@@ -498,6 +517,9 @@ impl PairingPolicy {
         let mut st = lock(&self.state);
         if st.in_flight.contains(&pk) {
             return Err(PairRefusal::InFlight);
+        }
+        if st.in_flight.len() >= limits.max_in_flight {
+            return Err(PairRefusal::HostRateLimited);
         }
         st.host.refill(limits.host_burst, limits.host_refill, now);
         if st.host.tokens == 0 {
@@ -955,6 +977,7 @@ mod tests {
             host_burst: 3,
             host_refill: Duration::from_secs(60),
             max_tracked_peers: 2,
+            max_in_flight: 16,
             ban: BanPolicy::default(),
         };
         let p = Arc::new(PairingPolicy::new(limits));
@@ -982,6 +1005,33 @@ mod tests {
         assert_eq!(p.limits().host_burst, 3);
     }
 
+    /// The signaling slots (signal-protocol-1): at most `max_in_flight`
+    /// requests are admitted at once, whatever the keys and the buckets; past
+    /// it any key is refused as by the empty host bucket, without spending a
+    /// token, and a slot that ends makes room. The session popup has no such
+    /// cap.
+    #[test]
+    fn requests_in_flight_at_once_are_capped_host_wide() {
+        let p = Arc::new(PairingPolicy::new(PairingLimits {
+            max_in_flight: 2,
+            ..PairingLimits::default()
+        }));
+        let a = p.admit([1u8; 32]).unwrap();
+        let _b = p.admit([2u8; 32]).unwrap();
+        assert_eq!(
+            p.admit([3u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited
+        );
+        assert_eq!(p.in_flight(), 2);
+        drop(a);
+        let _c = p.admit([3u8; 32]).unwrap();
+        assert_eq!(
+            PairingLimits::default().max_in_flight,
+            MAX_PAIRING_IN_FLIGHT
+        );
+        assert_eq!(PairingLimits::sessions().max_in_flight, usize::MAX);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn buckets_refill_over_time_and_tracked_peers_are_bounded() {
         let limits = PairingLimits {
@@ -990,6 +1040,7 @@ mod tests {
             host_burst: 100,
             host_refill: Duration::from_secs(1),
             max_tracked_peers: 2,
+            max_in_flight: 16,
             ban: BanPolicy::default(),
         };
         let p = Arc::new(PairingPolicy::new(limits));

@@ -56,6 +56,12 @@ pub mod timeouts {
     pub const HELLO_ACK: Duration = Duration::from_secs(20);
     /// Host: `SESSION_REQUEST` after `HELLO_ACK`, restarted at `PAIR_ACCEPT` / `PAIR_REJECT`.
     pub const SESSION_REQUEST: Duration = Duration::from_secs(60);
+    /// Host: `PAIR_REQUEST` after `HELLO_ACK` from a key it does not pin. The
+    /// client sends it the moment `HELLO_ACK` checks out, so one round trip,
+    /// the bound the client gives its own `HELLO_ACK` ([`HELLO_ACK`]); a
+    /// stranger past `HELLO` holds its signaling slot no longer than that
+    /// before its pairing is asked (signal-protocol-1).
+    pub const PAIR_REQUEST: Duration = HELLO_ACK;
     /// Host: the pairing and session popups.
     pub const POPUP: Duration = Duration::from_secs(60);
     /// Client: `PAIR_ACCEPT` / `PAIR_REJECT` after `PAIR_REQUEST` (the host popup's 60 s + Tor).

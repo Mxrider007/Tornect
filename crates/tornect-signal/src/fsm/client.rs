@@ -899,9 +899,25 @@ where
     chan.send(&hello, Some(identity)).await?;
 
     // HELLO_ACK: signed with the onion identity key of the *dialed* address.
+    // A host that does not pin this device admits it to pairing first and
+    // answers a refusal with PAIR_REJECT in its place (signal-protocol-1):
+    // the same outcome as a PAIR_REJECT after PAIR_REQUEST.
     let rx = chan
-        .recv_expect(timeouts::HELLO_ACK, "HELLO_ACK", &[Kind::HelloAck])
+        .recv_expect(
+            timeouts::HELLO_ACK,
+            "HELLO_ACK",
+            &[Kind::HelloAck, Kind::PairReject],
+        )
         .await?;
+    if rx.env.kind == Kind::PairReject {
+        let reject: PairReject = chan.body(&rx).await?;
+        chan.absorb(&rx);
+        chan.close().await;
+        return Err(HandshakeError::PairRejected {
+            reason: reject.reason,
+            detail: reject.detail,
+        });
+    }
     let ack: HelloAck = chan.body(&rx).await?;
     if verify_envelope(&host_pk, &chan.th(), &rx.env).is_err() {
         return Err(chan.fail(codes::E_BAD_SIG, "signature").await);

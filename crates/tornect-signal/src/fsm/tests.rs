@@ -1526,7 +1526,7 @@ async fn pairing_rejects_escalate_to_a_ban_and_the_client_can_refuse() {
             }
         ));
     }
-    // Banned now: HELLO_ACK then PAIR_REJECT{BANNED}, no popup.
+    // Banned now: PAIR_REJECT{BANNED} in place of HELLO_ACK, no popup.
     let shown = host.consent.sas_shown().len();
     let (a, b) = pipe();
     let host_task = spawn_host(a, &host);
@@ -1713,13 +1713,28 @@ async fn replayed_hello_and_session_request_are_rejected() {
     assert_eq!(host.deps.stats.accepted_total.load(Ordering::SeqCst), 1);
 }
 
-/// A17: 50 bare `HELLO`s held open do not keep a paired device from reaching
-/// the consent popup; the per-stream state is one small frame cap and a few
-/// hashes, and the counters say exactly how many streams sit in `HelloVerified`.
+/// Keys this host does not pin that may sit between their `HELLO` and their
+/// pairing's answer at once (`PairingLimits::max_in_flight`).
+const UNPINNED_AT_ONCE: usize = crate::pairing::MAX_PAIRING_IN_FLIGHT;
+
+/// A17: 50 bare `HELLO`s from random keys do not keep a paired device from
+/// reaching the consent popup; the per-stream state is one small frame cap
+/// and a few hashes, and the counters say exactly how many streams sit in
+/// `HelloVerified`. Keys this host does not pin are admitted to pairing at
+/// their `HELLO` (signal-protocol-1), at most [`UNPINNED_AT_ONCE`] at once:
+/// those hold their streams, every other one is refused `RATE_LIMITED` at
+/// once and its stream closes, so strangers past `HELLO` hold a bounded
+/// share of the host's signaling slots.
 #[tokio::test]
 async fn fifty_bare_hellos_do_not_block_a_paired_device() {
     let tmp = tempfile::tempdir().unwrap();
-    let host = host_side(tmp.path(), HOST_SEED);
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    // The rate bounds stay out of the way: only the cap on admissions held at
+    // once refuses here.
+    host.deps.policy = Arc::new(PairingPolicy::new(PairingLimits {
+        host_burst: 100,
+        ..PairingLimits::default()
+    }));
     let paired = DeviceIdentity::from_seed(&CLIENT_SEED);
     host.trusted.pin(paired.id(), "Paired").unwrap();
     host.consent
@@ -1729,17 +1744,30 @@ async fn fifty_bare_hellos_do_not_block_a_paired_device() {
     let mut tasks = Vec::new();
     for i in 0..50u8 {
         let (a, b) = pipe();
-        tasks.push(spawn_host(a, &host));
+        let task = spawn_host(a, &host);
         let mut seed = [0x80u8; 32];
         seed[0] = i;
         let mut raw = RawClient::new(b, &host.identity, seed);
         raw.send_hello(None).await;
         let ack = raw.recv().await.unwrap();
-        assert_eq!(ack.env.kind, Kind::HelloAck);
-        holders.push(raw);
+        if usize::from(i) < UNPINNED_AT_ONCE {
+            assert_eq!(ack.env.kind, Kind::HelloAck);
+            tasks.push(task);
+            holders.push(raw);
+        } else {
+            assert_eq!(ack.env.kind, Kind::PairReject, "HELLO {i}");
+            assert!(matches!(
+                task.await.unwrap().unwrap(),
+                HostOutcome::PairRejected {
+                    reason: pair_reject::RATE_LIMITED,
+                    ..
+                }
+            ));
+        }
     }
-    assert_eq!(host.deps.stats.hello_verified.load(Ordering::SeqCst), 50);
-    assert_eq!(host.deps.stats.streams.load(Ordering::SeqCst), 50);
+    let held = UNPINNED_AT_ONCE;
+    assert_eq!(host.deps.stats.hello_verified.load(Ordering::SeqCst), held);
+    assert_eq!(host.deps.stats.streams.load(Ordering::SeqCst), held);
     assert_eq!(HANDSHAKE_FRAME_CAP, 8 * 1024);
 
     let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
@@ -1768,7 +1796,7 @@ async fn fifty_bare_hellos_do_not_block_a_paired_device() {
         ClientOutcome::Paired { .. } => panic!("expected a session"),
     }
     paired_task.await.unwrap().unwrap();
-    assert_eq!(host.deps.stats.hello_verified.load(Ordering::SeqCst), 50);
+    assert_eq!(host.deps.stats.hello_verified.load(Ordering::SeqCst), held);
     drop(holders);
     for t in tasks {
         let err = t.await.unwrap().unwrap_err();
@@ -1780,7 +1808,14 @@ async fn fifty_bare_hellos_do_not_block_a_paired_device() {
 #[tokio::test]
 async fn protocol_violations_get_the_documented_codes() {
     let tmp = tempfile::tempdir().unwrap();
-    let host = host_side(tmp.path(), HOST_SEED);
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    // One key past HELLO many times: each stream is admitted to pairing at
+    // its HELLO (signal-protocol-1), so the limiter is kept out of the way.
+    host.deps.policy = Arc::new(PairingPolicy::new(PairingLimits {
+        per_peer_burst: 100,
+        host_burst: 100,
+        ..PairingLimits::default()
+    }));
     let host_pk = HostSigner::public_key(&*host.identity);
 
     // Helper: send raw bytes, expect ERROR{code} from the host and the given host error.
@@ -2498,7 +2533,8 @@ async fn host_timeouts_are_the_plan_values() {
     assert!(matches!(err, HandshakeError::Timeout("HELLO")), "{err}");
     assert_eq!(started.elapsed(), timeouts::HELLO);
 
-    // HELLO then silence: 60 s to SESSION_REQUEST / PAIR_REQUEST.
+    // HELLO then silence: 20 s to an unpinned key's PAIR_REQUEST (one round
+    // trip, signal-protocol-1), 60 s to a pinned device's SESSION_REQUEST.
     let (a, b) = pipe();
     let task = spawn_host(a, &host);
     let mut raw = RawClient::new(b, &host.identity, CLIENT_SEED);
@@ -2508,6 +2544,24 @@ async fn host_timeouts_are_the_plan_values() {
     let err = task.await.unwrap().unwrap_err();
     assert!(
         matches!(err, HandshakeError::Timeout("PAIR_REQUEST")),
+        "{err}"
+    );
+    assert_eq!(timeouts::PAIR_REQUEST, Duration::from_secs(20));
+    assert!(started.elapsed() >= timeouts::PAIR_REQUEST - Duration::from_millis(50));
+    assert!(started.elapsed() <= timeouts::PAIR_REQUEST + Duration::from_millis(50));
+    let pinned = [0x55; 32];
+    host.trusted
+        .pin(DeviceIdentity::from_seed(&pinned).id(), "Pinned")
+        .unwrap();
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, pinned);
+    raw.send_hello(None).await;
+    let _ack = raw.recv().await.unwrap();
+    let started = tokio::time::Instant::now();
+    let err = task.await.unwrap().unwrap_err();
+    assert!(
+        matches!(err, HandshakeError::Timeout("SESSION_REQUEST")),
         "{err}"
     );
     assert!(started.elapsed() >= timeouts::SESSION_REQUEST - Duration::from_millis(50));
@@ -3608,6 +3662,199 @@ async fn refused_unattended_requests_write_one_line_and_leave_the_pins_alone() {
     assert!(!pins.exists(), "trusted-devices.toml was rewritten");
 }
 
+/// The host's first answer to a `HELLO` from key `seed` (the stream then
+/// goes): its kind, and the reason of a `PAIR_REJECT`.
+async fn first_answer(host: &HostSide, seed: [u8; 32]) -> (Kind, Option<u16>) {
+    let (a, b) = pipe();
+    let task = spawn_host(a, host);
+    let mut raw = RawClient::new(b, &host.identity, seed);
+    raw.send_hello(None).await;
+    let rx = raw.recv().await.unwrap();
+    let reason = (rx.env.kind == Kind::PairReject).then(|| {
+        decode_body::<messages::PairReject>(&rx.env.body)
+            .unwrap()
+            .reason
+    });
+    drop(raw);
+    let _ = task.await;
+    (rx.env.kind, reason)
+}
+
+/// signal-protocol-1: `HELLO_ACK` fixes `th_after(HELLO_ACK)`, the host's
+/// half of the SAS, so a key this host does not pin is admitted by the
+/// pairing limiter before it gets one. A proxying MITM used to open
+/// throw-away streams, compute the host's code from each `HELLO_ACK` and
+/// drop every stream whose code missed its victim's, uncharged and
+/// unlogged. Now each such stream costs an admission; past the bucket the
+/// answer to `HELLO` is `PAIR_REJECT{RATE_LIMITED}`, logged on the one
+/// host-wide line. A pinned key is not charged at its `HELLO`.
+#[tokio::test]
+async fn hello_acks_to_unpinned_keys_are_charged_to_the_pairing_limiter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let log = Arc::new(SessionLog::new(tmp.path().join("sessions.log")));
+    let audit = Arc::new(HostAudit::new(log.clone()));
+    host.deps.audit = audit.clone();
+    let policy = Arc::new(PairingPolicy::new(PairingLimits {
+        host_burst: 2,
+        host_refill: Duration::from_secs(3600),
+        ..PairingLimits::default()
+    }));
+    host.deps.policy = policy.clone();
+    let mut answers = Vec::new();
+    for i in 0..4u8 {
+        let mut seed = [0x90; 32];
+        seed[0] = i;
+        answers.push(first_answer(&host, seed).await);
+    }
+    let limited = (Kind::PairReject, Some(pair_reject::RATE_LIMITED));
+    assert_eq!(
+        answers,
+        [
+            (Kind::HelloAck, None),
+            (Kind::HelloAck, None),
+            limited,
+            limited
+        ]
+    );
+    assert_eq!(policy.in_flight(), 0, "an admission ends with its stream");
+    assert_eq!(host.consent.sas_shown().len(), 0);
+
+    // The bucket is empty: a pinned key still gets its HELLO_ACK.
+    host.trusted
+        .pin(DeviceIdentity::from_seed(&CLIENT_SEED).id(), "Paired")
+        .unwrap();
+    assert_eq!(
+        first_answer(&host, CLIENT_SEED).await,
+        (Kind::HelloAck, None)
+    );
+
+    audit.flush();
+    let lines: Vec<_> = log
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.detail.as_deref() == Some("RATE_LIMITED"))
+        .map(|r| (r.count, r.distinct, r.peer_device))
+        .collect();
+    assert_eq!(lines, [(Some(2), Some(2), None)]);
+}
+
+/// signal-protocol-1 (client half): a host answers `PAIR_REJECT` in place of
+/// `HELLO_ACK` to a key it does not admit to pairing. The client ends with
+/// that refusal, as after its `PAIR_REQUEST`, shows no code and sends
+/// nothing more (it used to answer `ERROR{E_BAD_STATE}`).
+#[tokio::test]
+async fn a_pair_reject_in_place_of_hello_ack_ends_as_a_refused_pairing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let identity = HostIdentity::from_seed(&HOST_SEED);
+    let client = client_side(tmp.path(), identity.id(), CLIENT_SEED);
+    let (a, b) = pipe();
+    let raw_host = tokio::spawn(async move {
+        let mut chan = Channel::new(a, &HostSigner::public_key(&identity));
+        let hello = chan
+            .recv(Duration::from_secs(5), "HELLO")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(hello.env.kind, Kind::Hello);
+        chan.absorb(&hello);
+        chan.send(
+            &messages::PairReject {
+                reason: pair_reject::RATE_LIMITED,
+                detail: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        chan.recv(Duration::from_secs(5), "after").await
+    });
+    let err = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            HandshakeError::PairRejected {
+                reason: pair_reject::RATE_LIMITED,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let after = raw_host.await.unwrap();
+    assert!(matches!(after, Ok(None)), "{after:?}");
+    assert!(client.ui.sas_shown().is_empty());
+    assert!(!client.known.is_known(&client.cfg.host));
+}
+
+/// signal-protocol-1: an honest first pairing costs one admission, the one
+/// taken at its `HELLO` and held to the answer, not a second one at its
+/// `PAIR_REQUEST`.
+#[tokio::test]
+async fn a_first_pairing_costs_one_admission() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let policy = Arc::new(PairingPolicy::new(PairingLimits {
+        per_peer_burst: 1,
+        host_burst: 1,
+        host_refill: Duration::from_secs(3600),
+        ..PairingLimits::default()
+    }));
+    host.deps.policy = policy.clone();
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let outcome = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, ClientOutcome::Paired { .. }));
+    let _ = task.await;
+    assert_eq!(policy.in_flight(), 0);
+    assert!(host.trusted.get(&client.identity.id()).is_some());
+}
+
+/// The signaling slots: a key this host does not pin is waited for 20 s
+/// after its `HELLO_ACK`, one round trip (the bound the client gives its
+/// own `HELLO_ACK`: it sends `PAIR_REQUEST` the moment that frame checks
+/// out), not the minute a paired device's `SESSION_REQUEST` gets.
+#[tokio::test(start_paused = true)]
+async fn an_unpinned_key_gets_one_round_trip_for_its_pair_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = host_side(tmp.path(), HOST_SEED);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, [0x91; 32]);
+    raw.hello_ack().await;
+    let started = tokio::time::Instant::now();
+    let err = task.await.unwrap().unwrap_err();
+    let waited = started.elapsed();
+    assert!(
+        matches!(err, HandshakeError::Timeout("PAIR_REQUEST")),
+        "{err}"
+    );
+    assert!(
+        waited >= Duration::from_secs(20) && waited < Duration::from_secs(21),
+        "{waited:?}"
+    );
+    drop(raw);
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);
@@ -3954,16 +4201,20 @@ async fn busy_rejects_are_charged_by_the_pairing_limiter() {
     let policy = Arc::new(PairingPolicy::new(limits));
     host.deps.policy = policy.clone();
 
+    // A refusal of the limiter comes in place of `HELLO_ACK`
+    // (signal-protocol-1); `BUSY` after the `PAIR_REQUEST`.
     async fn probe(host: &HostSide, seed: [u8; 32]) -> u16 {
         let (a, b) = pipe();
         let task = spawn_host(a, host);
         let mut raw = RawClient::new(b, &host.identity, seed);
         raw.send_hello(None).await;
-        let ack = raw.recv().await.unwrap();
-        raw.chan.absorb(&ack);
-        raw.chan.set_version(1);
-        raw.chan.send(&raw_pair_request(), None).await.unwrap();
-        let rej = raw.recv().await.unwrap();
+        let mut rej = raw.recv().await.unwrap();
+        if rej.env.kind == Kind::HelloAck {
+            raw.chan.absorb(&rej);
+            raw.chan.set_version(1);
+            raw.chan.send(&raw_pair_request(), None).await.unwrap();
+            rej = raw.recv().await.unwrap();
+        }
         assert_eq!(rej.env.kind, Kind::PairReject);
         let body: messages::PairReject = decode_body(&rej.env.body).unwrap();
         match task.await.unwrap().unwrap() {
