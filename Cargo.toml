@@ -123,7 +123,7 @@ rand_core = "=0.10.1"
 unicode-normalization = "=0.1.25"
 zxcvbn = "=3.1.1"
 # OS keychain for K_master (§B.8.9), behind the `keyring` feature; file keystore is the fallback.
-keyring-core = "=1.0.0"
+keyring-core = "=1.1.0"
 linux-keyutils-keyring-store = "=1.0.0"
 # Remembered unattended passwords on Windows (§B.8.9.1, M-FEAT-4): Credential Manager,
 # the keyring-core family's store; `search` (and with it `regex`) off.
@@ -155,7 +155,7 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "ter
 # UDP socket (dual stack where the OS has IPv6); it was already in the lock at this
 # version (tokio, quinn-udp).
 quinn = { version = "=0.11.12", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
-netdev = { version = "=0.46.3", default-features = false }
+netdev = { version = "=0.48.1", default-features = false }
 socket2 = "=0.6.5"
 
 # Milestone 2 — direct connections, Phase B (design `direct` §7.4, §10; decision

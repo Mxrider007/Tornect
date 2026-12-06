@@ -3,7 +3,7 @@
 //!
 //! On Windows it comes from `GetBestRoute2`, a lookup in the IP routing
 //! table. netdev's own Windows gateway read may send ARP through `SendARP`
-//! (`netdev-0.46.3/src/os/windows/interface.rs`), so `tornect-net` never
+//! (`netdev-0.48.1/src/os/windows/interface.rs`), so `tornect-net` never
 //! compiles it there and the app hands `default_gateway_v4` (Windows only,
 //! so not linked from the documentation built elsewhere) to its `RealNet`
 //! instead. On Linux and macOS `tornect-net` reads the gateway
