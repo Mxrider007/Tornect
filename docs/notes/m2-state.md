@@ -528,6 +528,36 @@ zbus 6.6.0 on `release/v0.1.0-slice.3` (decisions M1-97 to M1-99), the 500 ms sh
 (M1-103); a static audit of `a141b29d`, 87 findings, 26 fix-before-beta (`docs/audit/2026-12-05/`,
 M1-104); two fix groups on `fix/audit-slice3` (log file, config keys, look-alike alarm, identity
 race; pairing admission before `HELLO_ACK`, host-wide refusal lines and more: M1-100 to M1-102),
-with no security review yet; the upgrade check against slice.2 (19 PASS, 2 SKIPPED, 0 FAIL). Still
-running at this writing, not recorded: the pin refresh and the third fix group. Evidence and what
-stays open: `docs/VERIFICATION.md`, the last section. Next steps: `docs/notes/CONTINUATION.md`.
+with no security review yet; the upgrade check against slice.2 (19 PASS, 2 SKIPPED, 0 FAIL); the
+refresh of the remaining pins and the lock (`99ef27ad` … `d9604031`, M1-105: `polling` held at 3.11.0
+and ten `windows-sys` edges of `Cargo.lock` set back to 0.61.2 by hand, so a plain `cargo update`
+undoes the hold; egui 0.38, `windows-sys` 0.101 and `parking_lot` 0.13 after the beta); the third fix
+group, on the direct path and the session (below). The fix branch (`a141b29d..021e52e9`, 19 commits)
+was merged into the release branch as `f338c112`, a merge so that the commits keep their hashes
+(M1-109). At this writing the gate on `f338c112` (`cargo xtask verify`, the Windows lint) and the
+security review of the fix commits and `edfd25f2` were running, with no result: both OPEN. What is
+left, on the other build machine (M1-110): those two results, the remaining fix groups, the release
+documents and the release. Evidence and what stays open: `docs/VERIFICATION.md`, the last section.
+Next steps: `docs/notes/CONTINUATION.md`.
+
+**The direct path after the audit** (the third fix group, 2026-12-05/06, on the fix branch's base:
+Rust 1.96.0, Arti 0.45; unit tests on the dev VM, no security review yet):
+
+- `86011898` (net-direct-1, M1-106): a signalled target whose four scheduled requests are spent gets
+  at most 2 re-checks (`MAX_RETRIGGERS_PER_TARGET`), each triggered by an authenticated, answered
+  request from it; `MAX_UNVALIDATED_BYTES` 480 → 560 B, `MAX_PROBE_BYTES` 5 760 → 7 040 B. Two
+  home NATs where the host probes seconds first now go direct
+  (`direct_nat::home_and_home_go_direct_when_the_host_probes_first_by_seconds`).
+- `3858db49` (net-direct-5, M1-106): the give-up INFO line `direct path given up` (counts only), the
+  host's `PathSummary.counts` in `sessions.log`, the `quic` reason only once a handshake began, and
+  on Windows quinn's IPv4 sends on the dual-stack socket left to the kernel's source
+  (NEEDS-DEVICE(windows)); `021e52e9` reads the new fields into the INFO-line audit test.
+- `a2803f89` (net-direct-4): the VPN cause (`tunnel`, `split-families`) in the viewer's `ROUTE`
+  line and in doctor's `network:` line; no hint when the viewer's link could not start (OPEN).
+- `85a34918` (session-media-1, M1-107): the viewer's bind wait 90 s and the Wayland dialog 75 s, a
+  derived pair; a host warning when the source has not opened after 5 s.
+- `bef4e254` (session-services-1, M1-108): the services refusal reasons `UNREADABLE` (23) and
+  `NOT_SHARED` (24); an older peer shows its generic text.
+- OPEN: net-direct-3 (the UPnP release walk inside the 1 s cap) is not fixed; `fuzz/fuzz_targets/probe.rs`
+  asserts the new budget but was not built; the direct design document's §7.6 and §7.7 budgets are not
+  in this repository and still say 480 B / 5 760 B and triggered checks to learned addresses only.
