@@ -275,9 +275,11 @@ consensus parser (medium, -048), no timeout on directory HTTP headers (medium, -
 local addresses in RESOLVED (medium, -044), PoW control-loop panic on huge effort (low,
 -068), onion-service integer underflow (low, -063), LZMA dictionary cap 16 MiB (low, -045).
 2.8.0: panic on bridges with conflicting IDs (low, -070), PoW services uploading
-descriptors excessively (low, -069), hs_ntor defence-in-depth, rustls 0.23.64 /
-rustls-webpki / constant-time RUSTSECs in Arti's own lock. 2.9.0: dirmgr panic on consensus
-validity times (-073), curve25519-dalek RUSTSEC-2026-0620, secmem-proc RUSTSEC-2026-0591
+descriptors excessively (low, -069), hs_ntor defence-in-depth, rustls 0.23.46 /
+rustls-webpki / constant-time RUSTSECs in Arti's own lock (the CHANGELOG prints "0.23.64",
+a transposition: crates.io has no rustls 0.23.64, and the advisories that entry cites,
+RUSTSEC-2026-0346 to -0349, are patched in `>= 0.23.46`, the release of 2026-10-14).
+2.9.0: dirmgr panic on consensus validity times (-073), curve25519-dalek RUSTSEC-2026-0620, secmem-proc RUSTSEC-2026-0591
 (the `arti` binary's dependency; `secmem-proc` is in neither Tornect lock).
 
 ## 7. rustls range
