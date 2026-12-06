@@ -566,6 +566,14 @@ impl AttemptLimiter {
     /// running, which [`Self::post_f2`] then answers `COOLDOWN` — auto-renew the
     /// expiry. `Fail`: `pending = false`, counters kept, both anchors `:= max(stored,
     /// now)`.
+    ///
+    /// A settlement whose log line or store write fails still stands in memory and
+    /// returns [`LimiterError::Store`]: its write is owed, made by the next store write
+    /// or by [`GrantStore::housekeeping`](super::store::GrantStore::housekeeping)
+    /// (unattended-auth-1). Putting the charge back would leave it pending, and every
+    /// later request of the device refused, until a restart or an Unlock; a crash
+    /// before the owed write settles the charge as a failure at the next load, the
+    /// conservative side.
     pub fn settle(
         &self,
         device: &DeviceId,
@@ -580,8 +588,6 @@ impl AttemptLimiter {
         if st.mode == LoadMode::Offline {
             return Err(LimiterError::Offline);
         }
-        let before = st.store.clone();
-        let before_rt = st.runtime.get(device).copied();
         let (summary, event) = {
             let super::store::State { store, runtime, .. } = &mut *st;
             let store = store.as_mut().ok_or(LimiterError::NotLoaded)?;
@@ -666,15 +672,7 @@ impl AttemptLimiter {
             .log_locked(&mut st, &event)
             .and_then(|()| self.store.write_locked(&mut st, WriteClass::Runtime));
         if let Err(e) = persisted {
-            st.store = before;
-            match before_rt {
-                Some(rt) => {
-                    st.runtime.insert(*device, rt);
-                }
-                None => {
-                    st.runtime.remove(device);
-                }
-            }
+            st.runtime_write_owed = true;
             return Err(LimiterError::Store(e));
         }
         Ok(summary)

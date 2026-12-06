@@ -288,6 +288,60 @@ fn u7_at_most_one_charge_per_stream() {
     assert!(matches!(lim.charge(&dev(9)), Err(LimiterError::NoGrant)));
 }
 
+/// unattended-auth-1: a settle whose store write fails is still a settle. It used to
+/// put the pre-settle state back, the charge pending, so every later request of the
+/// device was refused as "a charge is already pending" (`UA_BUSY`) until the host
+/// restarted or someone ran Unlock, and a success later persisted by another write
+/// counted as a failure at the next load. The settlement stays in memory and its write
+/// is owed: the next write, or housekeeping, makes it; a crash before that settles the
+/// charge as a failure at the next load, the conservative side.
+#[test]
+fn u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+
+    // A failure: the counter it charged stays, the charge does not.
+    lim.charge(&d).unwrap();
+    store.fail_next_write(WriteClass::Runtime);
+    assert!(matches!(
+        lim.settle(&d, Settle::Fail(FailKind::BadKe3)),
+        Err(LimiterError::Store(_))
+    ));
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive), (false, 1));
+
+    // A success: the next request of the device is charged, not refused.
+    lim.charge(&d)
+        .expect("the failed write left no charge pending");
+    store.fail_next_write(WriteClass::Runtime);
+    assert!(matches!(
+        lim.settle(&d, Settle::Ok),
+        Err(LimiterError::Store(_))
+    ));
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive), (false, 0));
+    lim.charge(&d).expect("charged again");
+    lim.settle(&d, Settle::Ok).unwrap();
+
+    // One more success whose write fails, then only housekeeping: it makes the owed
+    // write, and a host started again finds the charge settled, not a failure.
+    lim.charge(&d).unwrap();
+    store.fail_next_write(WriteClass::Runtime);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    let generation = store.generation();
+    store.housekeeping().unwrap();
+    assert!(store.generation() > generation, "the owed write was made");
+    drop(lim);
+    drop(g);
+    drop(store);
+    let store = env.open();
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive), (false, 0));
+}
+
 #[test]
 fn u1_ladder_timings_per_n() {
     let env = Env::new();

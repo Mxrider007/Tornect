@@ -147,6 +147,10 @@ pub(crate) struct State {
     pub master: Option<MasterKey>,
     pub k_unatt: Option<Zeroizing<[u8; 32]>>,
     pub anchor_owed: bool,
+    /// A settle's runtime state is in memory only: its store write failed
+    /// (unattended-auth-1). The next store write carries it; housekeeping makes one
+    /// when nothing else does.
+    pub runtime_write_owed: bool,
     pub runtime: HashMap<DeviceId, RuntimeFail>,
     pub mode: LoadMode,
     /// Highest wall reading taken under the lock so far: the in-memory half of the
@@ -326,6 +330,7 @@ impl GrantStore {
                 master: None,
                 k_unatt: None,
                 anchor_owed: false,
+                runtime_write_owed: false,
                 runtime: HashMap::new(),
                 mode,
                 wall_hwm: 0,
@@ -889,6 +894,7 @@ impl GrantStore {
         let bytes = codec::seal(k_unatt, new_generation, store)?;
         atomic_replace(&self.inner.store_path, &bytes)?;
         st.generation = new_generation;
+        st.runtime_write_owed = false;
         if class == WriteClass::Policy || owed {
             let target = st.store.as_ref().map_or(0, |s| s.pending_anchor);
             let Some(master) = st.master.as_mut() else {
@@ -1183,7 +1189,8 @@ impl GrantStore {
     /// Housekeeping (host only; a no-op offline): log `GrantExpired` once for every grant
     /// whose expiry passed since the last housekeeping or, after a restart, since the
     /// last write before it (an expiry during downtime is logged by the next run); prune
-    /// auth records 30 d after expiry (`GrantPruned`, policy write).
+    /// auth records 30 d after expiry (`GrantPruned`, policy write); make the write a
+    /// settle still owes (unattended-auth-1).
     pub fn housekeeping(&self) -> Result<(), StoreError> {
         let mut st = self.inner.state.lock();
         if st.status != StoreStatus::Loaded || st.mode == LoadMode::Offline {
@@ -1231,7 +1238,7 @@ impl GrantStore {
                 }
             }
             self.write_locked(&mut st, WriteClass::Policy)
-        } else if !expired.is_empty() {
+        } else if !expired.is_empty() || st.runtime_write_owed {
             self.write_locked(&mut st, WriteClass::Runtime)
         } else {
             Ok(())
@@ -1315,6 +1322,7 @@ impl GrantStore {
         st.master = None;
         st.k_unatt = None;
         st.anchor_owed = false;
+        st.runtime_write_owed = false;
         st.runtime.clear();
         Ok(())
     }

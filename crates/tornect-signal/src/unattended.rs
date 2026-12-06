@@ -167,6 +167,9 @@ struct InFlight {
     cancel: Arc<Latch>,
     charged: Arc<AtomicBool>,
     settled: Arc<Latch>,
+    /// This admission's entry in `Budgets::challenges`, taken back if the
+    /// request ends before its charge.
+    admitted_at: Instant,
 }
 
 impl InFlight {
@@ -176,11 +179,17 @@ impl InFlight {
     }
 
     /// Settle this handshake's charge, then let a pre-empting stream charge.
+    /// A settle that could not be written still settled the charge in memory
+    /// (its write is owed, unattended-auth-1), so `settled` is set either way;
+    /// the error is said here, the callers go on.
     fn settle(
         &self,
         outcome: Settle,
     ) -> Result<Option<tornect_core::unattended::grant::FailSummary>, LimiterError> {
         let settled = self.limiter.settle(&self.device, outcome);
+        if let Err(e) = &settled {
+            settle_failed(&self.device, e);
+        }
         self.settled.set();
         settled
     }
@@ -198,7 +207,8 @@ impl Drop for InFlight {
         // unwinding in `AwaitKe3`) settles here as a lost stream; left pending,
         // the charge would refuse every request of this device until the next
         // load settles it (§B.8.5.1).
-        if self.charged.load(Ordering::SeqCst)
+        let charged = self.charged.load(Ordering::SeqCst);
+        if charged
             && !self.settled.is_set()
             && let Err(e) = self
                 .limiter
@@ -208,6 +218,13 @@ impl Drop for InFlight {
         }
         self.settled.set();
         if let Ok(mut b) = self.budgets.lock() {
+            // §B.8.5.2 budgets `AUTH_CHALLENGE`s per minute: a request that
+            // ended before its charge sent none, and gives its place back
+            // (unattended-auth-1). Uncharged requests used to fill the minute
+            // and turn every grantee away `UA_BUSY`.
+            if !charged && let Some(i) = b.challenges.iter().position(|t| *t == self.admitted_at) {
+                b.challenges.swap_remove(i);
+            }
             // Only clear the entry if it is still ours: a pre-empting stream has
             // already installed its own.
             if b.in_flight
@@ -217,6 +234,21 @@ impl Drop for InFlight {
                 b.in_flight.remove(&self.device);
             }
         }
+    }
+}
+
+/// Say why a settle failed. A store that could not take it is a warning: the
+/// charge is settled in memory, its write owed (unattended-auth-1). A grant
+/// gone meanwhile (revoked during the handshake) or a store no longer loaded
+/// is routine; below WARN no device is named.
+fn settle_failed(device: &DeviceId, e: &LimiterError) {
+    match e {
+        LimiterError::Store(_) => tracing::warn!(
+            peer = ?device,
+            error = %e,
+            "the charge was settled but its store write failed; the write is owed"
+        ),
+        _ => tracing::debug!(error = %e, "the charge was not settled"),
     }
 }
 
@@ -665,6 +697,7 @@ impl UnattendedAuth {
                 cancel,
                 charged,
                 settled,
+                admitted_at: now,
             },
             preempted,
         }
@@ -2641,6 +2674,30 @@ mod tests {
             panic!("a second charge on top of a pending one must not run the PAKE");
         };
         assert_eq!(r.reason, reject::UA_BUSY);
+    }
+
+    /// unattended-auth-1 (the verifier's note 1): the host-wide minute of
+    /// §B.8.5.2 budgets `AUTH_CHALLENGE`s, so a request that ends before its
+    /// charge gives its place back. Ten of them (here: a charge of the device
+    /// still pending) used to fill the minute, and every grantee was then
+    /// answered `UA_BUSY` with nothing charged.
+    #[tokio::test]
+    async fn requests_refused_before_their_charge_leave_the_minute_alone() {
+        let env = env(PW);
+        env.auth.limiter.charge(&env.device).expect("charge");
+        for _ in 0..budget::MAX_PER_MINUTE {
+            let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+            let UnattendedVerdict::Reject(r) = verdict.unwrap() else {
+                panic!("a request on top of a pending charge ran the PAKE");
+            };
+            assert_eq!(r.reason, reject::UA_BUSY);
+        }
+        env.auth
+            .limiter
+            .settle(&env.device, Settle::Fail(FailKind::Disconnected))
+            .expect("settle");
+        let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+        assert_accepted(verdict, "a request after ten that were not charged");
     }
 
     /// A handshake whose task goes away while it is charged (the stream's
