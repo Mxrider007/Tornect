@@ -33,12 +33,19 @@
 //!   bounded by [`ACCEPT_TIMEOUT`].
 //! * Writes on an [`OnionStream`], host or client side, fail with `TimedOut`
 //!   after [`STREAM_WRITE_TIMEOUT`] without progress. Arti sends stream data
-//!   only while the peer's flow-control window is open
-//!   (`tor-proto-0.49.0/src/stream/flow_ctrl/window/state.rs` `can_send`,
-//!   `client/reactor/circuit/circhop.rs` 127–137), so a peer that withholds
-//!   `SENDME`s would otherwise pin the writing task — and, on the host, through
-//!   the stream's guard the circuit's slot — forever. Every protocol on the
-//!   stream inherits the bound.
+//!   only while the peer lets it, under one of two stream flow controls chosen
+//!   per circuit (`tor-proto-0.49.0/src/circuit/circhop.rs` 760–784,
+//!   `build_flow_ctrl`). On a circuit that negotiated congestion control
+//!   (Vegas, `congestion/vegas.rs` 128–135; always on since Arti 0.46) it is
+//!   XON/XOFF: an `XOFF` sets the stream's send rate to zero until an `XON`
+//!   (`stream/flow_ctrl/xon_xoff/state.rs` 136–191), enforced in the
+//!   `DataWriter` (`client/stream/data.rs` 262–295). Otherwise it is the
+//!   `SENDME` window (`stream/flow_ctrl/window/state.rs` 35–37 `can_send`,
+//!   `client/reactor/circuit/circhop.rs` 127–137). So a peer that sends `XOFF`
+//!   and never `XON`, or one that withholds `SENDME`s, would otherwise pin the
+//!   writing task — and, on the host, through the stream's guard the circuit's
+//!   slot — forever; the timeout bounds both. Every protocol on the stream
+//!   inherits the bound.
 //!
 //! What happens to a rendezvous request that arrives while every slot is busy
 //! is the [`Admission`] policy, derived from whether Arti enforces
@@ -738,8 +745,13 @@ const SERVED_PORTS: [u16; 3] = [SIGNALING_PORT, MEDIA_PORT, SERVICES_PORT];
 /// The port of a stream request the listener accepts: `BEGIN` on one of
 /// [`SERVED_PORTS`]. `None` for anything else (another port, `BEGIN_DIR`,
 /// `RESOLVE`), which destroys the circuit. A `BEGIN` for port 0 never gets
-/// here: Arti's cell decoder refuses it (`tor-cell-0.49.0/src/relaycell/msg.rs`
-/// 285–326, `Begin::port` is a `NonZero<u16>`).
+/// here, and it destroys its circuit too, one step earlier: Arti's cell
+/// decoder refuses it (`tor-cell-0.49.0/src/relaycell/msg.rs` 324–325,
+/// `Begin::port` is a `NonZero<u16>`), the circuit reactor propagates the
+/// decode error (`tor-proto-0.49.0/src/client/reactor/circuit.rs` 904–906,
+/// through `handle_cell`'s `?` in `src/client/reactor.rs` 811), and an error
+/// stops the reactor, which closes the circuit (`reactor.rs` 713). The test
+/// `a_begin_for_port_0_does_not_decode` breaks if an Arti update accepts it.
 fn admitted_port(request: &IncomingStreamRequest) -> Option<u16> {
     match request {
         IncomingStreamRequest::Begin(begin) if SERVED_PORTS.contains(&begin.port().get()) => {
@@ -1153,7 +1165,8 @@ mod tests {
         }
         // Every other port destroys the circuit: one more served port would be
         // one more way to probe, and an old peer's port must stay refused.
-        // Port 0 cannot be built since Arti 0.49 (its decoder refuses it).
+        // Port 0 cannot be built since Arti 0.49 (its decoder refuses it:
+        // `a_begin_for_port_0_does_not_decode`).
         for port in 1..=u16::MAX {
             assert_eq!(
                 admitted_port(&begin(port)).is_some(),
@@ -1167,6 +1180,50 @@ mod tests {
         let resolve =
             IncomingStreamRequest::Resolve(tor_cell::relaycell::msg::Resolve::new("tornect.onion"));
         assert_eq!(admitted_port(&resolve), None);
+    }
+
+    /// A `BEGIN` for port 0 is refused by Arti's decoder, which is what
+    /// destroys its circuit before [`admitted_port`] sees it (its doc). This
+    /// decodes the relay cell the way the circuit reactor does
+    /// (`UnparsedRelayMsg::decode::<Begin>`), so an Arti update that starts
+    /// to accept port 0 fails here instead of reaching `admitted_port`.
+    #[test]
+    fn a_begin_for_port_0_does_not_decode() {
+        use tor_cell::chancell::BoxedCellBody;
+        use tor_cell::relaycell::msg::Begin;
+        use tor_cell::relaycell::{RelayCellFormat, UnparsedRelayMsg};
+
+        // A V0 relay cell body: command, "recognized", stream ID, digest,
+        // length, then the message (`tor-cell-0.49.0/src/relaycell.rs` 832–846).
+        // An onion-service BEGIN names an empty address: ":<port>\0".
+        fn begin_cell(target: &[u8]) -> BoxedCellBody {
+            const BEGIN: u8 = 1;
+            let mut body: BoxedCellBody = Box::new([0; 509]);
+            body[0] = BEGIN;
+            body[3..5].copy_from_slice(&1_u16.to_be_bytes());
+            let len = u16::try_from(target.len()).unwrap();
+            body[9..11].copy_from_slice(&len.to_be_bytes());
+            body[11..11 + target.len()].copy_from_slice(target);
+            body
+        }
+        let decode = |target: &[u8]| {
+            UnparsedRelayMsg::from_singleton_body(RelayCellFormat::V0, begin_cell(target))
+                .unwrap()
+                .decode::<Begin>()
+        };
+
+        // The same cell for a served port decodes, so the refusal below is
+        // the port's and not the layout's.
+        let served = decode(b":4000\0").expect("a BEGIN for port 4000 decodes");
+        assert_eq!(served.into_msg().port().get(), SIGNALING_PORT);
+        for zero in [&b":0\0"[..], b":00\0", b":00000\0"] {
+            assert!(
+                decode(zero).is_err(),
+                "Arti decoded a BEGIN for port 0 ({:?}): admitted_port's doc and \
+                 the port-0 handling no longer hold",
+                String::from_utf8_lossy(zero)
+            );
+        }
     }
 
     #[tokio::test]
