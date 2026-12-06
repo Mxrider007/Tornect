@@ -304,3 +304,34 @@ fake-bus tests (`dbus-daemon` needed) plus the live portal session (`--capture d
   source, not exercised.
 * The exact ScreenCast property ashpd 0.14.2 renamed ("correct prop name") was not traced.
 * Windows/macOS are unaffected (zbus, ashpd, x11rb, libloading are Linux-only in our manifests).
+
+## 11. Outcome (2026-12-05, applied on the build VM)
+
+Taken: `ashpd =0.14.3` + `zbus =6.6.0` (commit `7493329c`). Deferred: `x11rb` 0.14.0 and
+`libloading` 0.9.1, for the reasons in §5 and §6. The lock changed exactly as the scratch resolve
+of §2 predicted (one zbus, no `zvariant`/`zbus_names`/`zvariant_derive`/`zvariant_utils`/
+`enumflags2`), and the three `deny.toml` ignores RUSTSEC-2026-0370/0371/0372 were deleted;
+`cargo deny --offline --locked check` then ends `advisories ok, bans ok, licenses ok, sources ok`.
+The xtask test that lists the ignores was updated with them.
+
+The port matched §3 and §4 with two additions found while doing it: the fake portal's
+`zvariant::OwnedFd` became `zbus::OwnedFd`, and `tornect-platform` names `futures::Stream`
+(a new direct, Linux-only dependency on the workspace's `futures`, already in the tree) in place
+of zbus's hidden `export::futures_core`. No `#[allow(deprecated)]` was needed; nothing names
+`zbus::zvariant` any more.
+
+Checks run: Linux `cargo clippy --workspace --all-targets -- -D warnings` and the Windows gnullvm
+one clean; `cargo test --workspace -- wayland portal pipewire x11 polkit logind ipc notify clip`
+passes (the fake-portal tests on a private `dbus-daemon`; since this update the fake portal also
+records the `types` and `cursor_mode` options it receives, and the tests assert that they arrive as
+plain `u` values, `SelectDevices` types 3, `SelectSources` types 1 and cursor_mode 2, and that
+`Start`'s `devices` = 3 is read back as keyboard and pointer), and the `#[ignore]`d
+`logind::tests::fake_bus::fake_bus_the_lookups_and_the_hint_through_a_real_bus` passes too. The X11
+tests under Xvfb pass at 2304x768 (the size the RandR test asks for; at 1280x720 that one test
+refuses the screen size by design). Not run: the live portal session (it needs a person at the
+dialog) and the live polkit tests. One unrelated intermittent failure was seen:
+`wayland::clip::tests::text_of_exactly_the_cap_crosses` (no zbus on its path; a fake portal and a
+pipe) failed in 2 of 5 `cargo test -- wayland::` runs and passed in 18 direct runs of the test
+binary: the test cancels `Clip::run` every 20 ms while a 256 KiB pipe read is under way, so on a
+loaded machine the owner change can be consumed and its read dropped. Still open from §10: which ScreenCast property 0.14.2
+renamed; the live GNOME portal run of the bitflags values.
