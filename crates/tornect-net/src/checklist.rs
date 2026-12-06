@@ -28,6 +28,15 @@
 //!   source teaches its address, and each answered request from a learned
 //!   address draws at most one triggered check, never retransmitted on a
 //!   timer.
+//! - **Re-checks.** An answered request from a signalled target whose
+//!   scheduled requests were all sent, or whose schedule failed, draws one
+//!   triggered check too, at most [`MAX_RETRIGGERS_PER_TARGET`] per target
+//!   and outside its [`MAX_REQUESTS_PER_TARGET`] (RFC 8445 §7.3.1.4 re-queues
+//!   a failed pair the same way). Across two port-restricted NATs the side
+//!   that probed first had its requests dropped by the peer's box before the
+//!   peer sent anything through it; without a re-check it would answer the
+//!   peer's later requests but never validate the peer (finding
+//!   net-direct-1). A target still on its schedule keeps it.
 //! - **Nomination.** The controlling side (the lower device key) nominates
 //!   the best-ranked validated address [`nomination_grace`] after the first
 //!   validation, once; then it starts no more targets.
@@ -39,8 +48,9 @@
 //!
 //! The budgets that follow (design §7.7) are the security properties of
 //! this module, and its proptests check them over arbitrary inputs: at most
-//! [`MAX_REQUESTS_PER_TARGET`] requests to any address and
-//! [`MAX_RESPONSES_PER_SOURCE`] responses to it, so at most
+//! [`MAX_REQUESTS_PER_TARGET`] requests and [`MAX_RETRIGGERS_PER_TARGET`]
+//! re-checks to any address and [`MAX_RESPONSES_PER_SOURCE`] responses to
+//! it, so at most
 //! [`MAX_UNVALIDATED_BYTES`] to any address; at most [`MAX_PROBE_BYTES`] in
 //! a session; and per authenticated request received, at most one response
 //! and one triggered check of the same size, so a spoofer draws at most two
@@ -85,6 +95,11 @@ const _: () = assert!(MAX_REMOTE_CANDIDATES + MAX_PRFLX == MAX_TARGETS);
 /// The most requests sent to one target, scheduled and triggered alike.
 pub const MAX_REQUESTS_PER_TARGET: usize = 4;
 
+/// The most re-checks of one signalled target (see the module
+/// documentation): triggered checks beyond [`MAX_REQUESTS_PER_TARGET`],
+/// each drawn by one authenticated request answered from it.
+pub const MAX_RETRIGGERS_PER_TARGET: usize = 2;
+
 /// The most responses sent to one source address.
 pub const MAX_RESPONSES_PER_SOURCE: usize = 8;
 
@@ -100,16 +115,18 @@ pub const GRACE_MIN: Duration = Duration::from_millis(100);
 /// The longest nomination grace.
 pub const GRACE_MAX: Duration = Duration::from_millis(600);
 
-/// The most probe bytes a side sends in a session: every target's requests
-/// and every response.
-pub const MAX_PROBE_BYTES: usize =
-    (MAX_TARGETS * MAX_REQUESTS_PER_TARGET + MAX_RESPONSES) * PROBE_LEN;
+/// The most probe bytes a side sends in a session: every target's requests,
+/// every signalled target's re-checks and every response.
+pub const MAX_PROBE_BYTES: usize = (MAX_TARGETS * MAX_REQUESTS_PER_TARGET
+    + MAX_REMOTE_CANDIDATES * MAX_RETRIGGERS_PER_TARGET
+    + MAX_RESPONSES)
+    * PROBE_LEN;
 
 /// The most probe bytes a side sends to any one address.
 pub const MAX_UNVALIDATED_BYTES: usize =
-    (MAX_REQUESTS_PER_TARGET + MAX_RESPONSES_PER_SOURCE) * PROBE_LEN;
+    (MAX_REQUESTS_PER_TARGET + MAX_RETRIGGERS_PER_TARGET + MAX_RESPONSES_PER_SOURCE) * PROBE_LEN;
 
-const _: () = assert!(MAX_PROBE_BYTES == 5760 && MAX_UNVALIDATED_BYTES == 480);
+const _: () = assert!(MAX_PROBE_BYTES == 7040 && MAX_UNVALIDATED_BYTES == 560);
 
 /// When a target's requests go out, counted from its start, and when it
 /// fails without a round trip. Its txids stay outstanding until it fails.
@@ -228,7 +245,8 @@ impl fmt::Debug for Action {
 pub struct PunchStats {
     /// Requests sent, scheduled and triggered.
     pub requests_sent: u64,
-    /// Of those, triggered checks to peer-reflexive addresses.
+    /// Of those, triggered checks to peer-reflexive addresses and
+    /// re-checks of spent signalled targets.
     pub triggered_sent: u64,
     /// Responses sent.
     pub responses_sent: u64,
@@ -317,6 +335,9 @@ struct Target {
     phase: Phase,
     /// Requests sent to it, scheduled and triggered.
     requests: usize,
+    /// Re-checks sent to it ([`MAX_RETRIGGERS_PER_TARGET`]), not counted in
+    /// `requests`.
+    retriggers: usize,
     /// Insertion order: the tie-break between equal ranks.
     seq: usize,
 }
@@ -659,6 +680,7 @@ impl Checklist {
             origin,
             phase,
             requests: 0,
+            retriggers: 0,
             seq: self.next_seq,
         });
         self.next_seq += 1;
@@ -767,12 +789,26 @@ impl Checklist {
         if self.targets[i].requests >= MAX_REQUESTS_PER_TARGET {
             return;
         }
+        if self.send_request(i, now, expires, triggered, out) {
+            self.targets[i].requests += 1;
+        }
+    }
+
+    /// Sends a request to target `i`, outstanding until `expires`, with no
+    /// budget check (the caller's); whether it went out.
+    fn send_request(
+        &mut self,
+        i: usize,
+        now: Instant,
+        expires: Instant,
+        triggered: bool,
+        out: &mut Vec<Action>,
+    ) -> bool {
         let Some((txid, bytes)) = self.key.request(self.me) else {
             bump(&mut self.stats.no_randomness);
-            return;
+            return false;
         };
         let to = self.targets[i].addr;
-        self.targets[i].requests += 1;
         self.outstanding.push(Outstanding {
             txid,
             to,
@@ -788,6 +824,7 @@ impl Checklist {
             src: None,
             bytes,
         });
+        true
     }
 
     /// The scheduled requests that are due. A late poll sends one request
@@ -872,8 +909,7 @@ impl Checklist {
             return;
         }
         let settled = self.targets.iter().all(|t| match t.phase {
-            Phase::Failed => true,
-            Phase::Learned => !self.outstanding.iter().any(|o| o.to == t.addr),
+            Phase::Failed | Phase::Learned => !self.outstanding.iter().any(|o| o.to == t.addr),
             Phase::Waiting | Phase::Checking { .. } | Phase::Validated { .. } => false,
         });
         if settled {
@@ -1006,7 +1042,8 @@ impl Checklist {
 
     /// Learns `from` (admitted) if it is unknown and there is room, and
     /// sends one triggered check to it if it is a learned address that has
-    /// not validated.
+    /// not validated, or a signalled one whose schedule is spent (a
+    /// re-check, see the module documentation).
     fn learn_and_trigger(&mut self, from: SocketAddr, now: Instant, out: &mut Vec<Action>) {
         let i = match self.index(from) {
             Some(i) => i,
@@ -1021,7 +1058,24 @@ impl Checklist {
                 return;
             }
         };
-        if self.targets[i].phase != Phase::Learned {
+        let target = &self.targets[i];
+        let spent = match target.phase {
+            Phase::Failed => true,
+            Phase::Checking { next, .. } => next >= MAX_REQUESTS_PER_TARGET,
+            Phase::Waiting | Phase::Learned | Phase::Validated { .. } => false,
+        };
+        if spent {
+            if target.origin != Origin::Signalled || target.retriggers >= MAX_RETRIGGERS_PER_TARGET
+            {
+                return;
+            }
+            let schedule = self.schedule_for(from, target.kind);
+            if self.send_request(i, now, now + schedule.fail, true, out) {
+                self.targets[i].retriggers += 1;
+            }
+            return;
+        }
+        if target.phase != Phase::Learned {
             return;
         }
         let schedule = self.schedule_for(from, CandidateKind::Prflx);

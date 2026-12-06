@@ -65,8 +65,10 @@ struct Cli {
     home: Option<PathBuf>,
 
     /// Log filter, e.g. `debug` or `tornect_signal=trace` (env: TORNECT_LOG).
-    /// Without one, a release build writes warnings and errors only; for a
-    /// bug report, run with `--log debug`. Under every filter the fields of
+    /// Without one, a release build writes warnings and errors only, and the
+    /// log file (see --no-log-file) keeps Tornect's own info lines and every
+    /// warning; for a bug report, run with `--log debug`, which the file
+    /// follows too. Under every filter the fields of
     /// a log line that name a device, a person or a computer read
     /// `<redacted>`; `--log-identifiers` writes them. Message and error
     /// texts are written as they are: they can quote a path, or a line of a
@@ -77,9 +79,24 @@ struct Cli {
 
     /// Write names, labels, Tornect IDs and fingerprints into the log as
     /// they are, e.g. for a bug report you read before sending (env:
-    /// TORNECT_LOG_IDENTIFIERS=1). Without it they are redacted.
+    /// TORNECT_LOG_IDENTIFIERS=1). Without it they are redacted. The log
+    /// file keeps them redacted either way.
     #[arg(long, global = true)]
     log_identifiers: bool,
+
+    /// Keep no log file (env: TORNECT_NO_LOG_FILE=1). Without it, the
+    /// window, `host`, `connect` and `open-link` write one a day into
+    /// Tornect's log directory and keep the last 7 (`tornect doctor` says
+    /// where); its filter is --log or TORNECT_LOG, else Tornect's own info
+    /// lines and every warning, and it never names a device, a person or a
+    /// computer in its fields, --log-identifiers or not.
+    #[arg(
+        long,
+        global = true,
+        env = tornect_core::telemetry::NO_LOG_FILE_ENV,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    no_log_file: bool,
 
     /// Emit JSON log lines on stderr. Below WARN, a line with a field that
     /// names a device, a person or a computer is left out unless
@@ -699,13 +716,9 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     host::opt_in_evidence(cli.evidence);
     admin_helper::opt_in_log_identifiers(cli.log_identifiers);
-    let _log_guard = telemetry::init(LogOptions {
-        filter: cli.log.clone(),
-        file_dir: None,
-        json: cli.json_logs,
-        identifiers: cli.log_identifiers,
-    })?;
-
+    // The directories come before the log, whose file lives in their log
+    // directory (audit core-storage-6); nothing here logs, and a refused
+    // `--home` still ends with its own message.
     let paths = match &cli.home {
         Some(dir) => {
             #[cfg(windows)]
@@ -714,6 +727,7 @@ fn main() -> anyhow::Result<()> {
         }
         None => Paths::discover()?,
     };
+    let _log_guard = telemetry::init(log_options(&cli, &paths))?;
 
     let Some(command) = cli.command else {
         if cli.background {
@@ -1210,8 +1224,15 @@ fn cmd_config(paths: &Paths, action: ConfigAction) -> anyhow::Result<()> {
 /// memory as `config.toml` would hold them. Nothing is written: the text
 /// holds the private bridge lines, and a file under the shared temporary
 /// directory is one another account can read or take the name of first.
+/// Keys the file holds that no setting reads are named first, as comments
+/// (audit core-storage-5).
 fn config_show(paths: &Paths) -> anyhow::Result<String> {
-    Ok(Config::load(&paths.config_file())?.to_toml()?)
+    let cfg = Config::load(&paths.config_file())?.to_toml()?;
+    let unknown: String = unknown_key_lines(&paths.config_file())
+        .iter()
+        .map(|line| format!("# {line}\n"))
+        .collect();
+    Ok(format!("{unknown}{cfg}"))
 }
 
 /// `tornect doctor`'s lines for the retired keys `config.toml` sets to
@@ -1223,6 +1244,81 @@ fn retired_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
             tornect_core::config::retired_keys_set(&text)
                 .iter()
                 .map(tornect_core::config::RetiredKey::line)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether `command` keeps the daily log file (audit core-storage-6): what
+/// runs for long, often with no console to read (a Windows window opened by
+/// a double-click has none): the window (no subcommand, `--background`,
+/// `gui` unless it only previews), `host`, `connect`, and `open-link`, which
+/// may open the window. A one-shot command prints what it has to say.
+fn keeps_log_file(command: Option<&Command>) -> bool {
+    match command {
+        None => true,
+        Some(Command::Gui { preview, .. }) => !preview,
+        Some(Command::Host { .. } | Command::Connect { .. } | Command::OpenLink { .. }) => true,
+        Some(_) => false,
+    }
+}
+
+/// The log's options for `cli`: the file in `paths`' log directory, beside
+/// `sessions.log`, where [`keeps_log_file`] and not `--no-log-file`.
+fn log_options(cli: &Cli, paths: &Paths) -> LogOptions {
+    LogOptions {
+        filter: cli.log.clone(),
+        file_dir: (!cli.no_log_file && keeps_log_file(cli.command.as_ref()))
+            .then(|| paths.log_dir.clone()),
+        json: cli.json_logs,
+        identifiers: cli.log_identifiers,
+    }
+}
+
+/// `tornect doctor`'s lines for the log file: where it is, how long it is
+/// kept, who keeps it and how to turn it off, and how to get a debug log.
+fn log_file_lines(paths: &Paths) -> Vec<String> {
+    use tornect_core::telemetry::{
+        LOG_FILE_PREFIX, LOG_FILE_SUFFIX, LOG_FILES_KEPT, NO_LOG_FILE_ENV,
+    };
+    let (prefix, suffix) = (format!("{LOG_FILE_PREFIX}."), format!(".{LOG_FILE_SUFFIX}"));
+    let there = std::fs::read_dir(&paths.log_dir).map_or(0, |dir| {
+        dir.filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&prefix) && name.ends_with(&suffix)
+            })
+            .count()
+    });
+    let file = paths
+        .log_dir
+        .join(format!("{LOG_FILE_PREFIX}.<date>.{LOG_FILE_SUFFIX}"));
+    vec![
+        format!(
+            "log file: {}, one a day, the last {LOG_FILES_KEPT} kept ({there} there now)",
+            file.display()
+        ),
+        format!(
+            "  written by the window, tornect host and tornect connect; none with --no-log-file \
+             or {NO_LOG_FILE_ENV}=1"
+        ),
+        "  it holds Tornect's own lines from INFO up and every warning, with names, IDs and \
+         addresses <redacted>; for a debug log run with --log debug, or set TORNECT_LOG=debug in \
+         the environment before opening the window"
+            .to_owned(),
+    ]
+}
+
+/// `tornect doctor`'s lines for the keys `config.toml` holds that no setting
+/// reads (audit core-storage-5): misspelled or misplaced, named by their
+/// path, never their value.
+fn unknown_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(cfg_path)
+        .map(|text| {
+            tornect_core::config::unknown_keys_set(&text)
+                .iter()
+                .map(tornect_core::config::UnknownKey::line)
                 .collect()
         })
         .unwrap_or_default()
@@ -1273,7 +1369,10 @@ fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
         ),
         Err(e) => println!("config: {} [ERROR: {e}]", cfg_path.display()),
     }
-    for line in retired_key_lines(&cfg_path) {
+    for line in retired_key_lines(&cfg_path)
+        .into_iter()
+        .chain(unknown_key_lines(&cfg_path))
+    {
         println!("{line}");
     }
     let tor = Config::load(&cfg_path).map(|c| c.tor).unwrap_or_default();
@@ -1325,6 +1424,9 @@ fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
         log.path().display(),
         log.read_all()?.len()
     );
+    for line in log_file_lines(paths) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -1369,6 +1471,132 @@ mod tests {
         assert_eq!(shown, std::fs::read_to_string(paths.config_file()).unwrap());
         assert!(shown.contains("192.0.2.7:443"), "{shown}");
         assert_eq!(left.unwrap(), "not Tornect's");
+    }
+
+    /// Audit core-storage-6: the window (no subcommand, `--background`,
+    /// `gui` unless it only previews), `host`, `connect` and `open-link`
+    /// (which may open the window) keep the daily log file in the home's log
+    /// directory, beside `sessions.log`; one-shot commands keep none, and
+    /// `--no-log-file` (env `TORNECT_NO_LOG_FILE`) keeps none anywhere. The
+    /// filter, the JSON switch and the identifier opt-in are passed as given.
+    #[test]
+    fn the_long_running_commands_keep_a_log_file() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = tornect_core::Paths::from_home(home.path());
+        let link = format!("tornect://{ID}");
+        for (args, kept) in [
+            (vec!["tornect"], true),
+            (vec!["tornect", "--background"], true),
+            (vec!["tornect", "gui"], true),
+            (vec!["tornect", "gui", "--no-host"], true),
+            (vec!["tornect", "gui", "--preview"], false),
+            (vec!["tornect", "host"], true),
+            (vec!["tornect", "host", "--capture", "test-card"], true),
+            (vec!["tornect", "connect", ID], true),
+            (vec!["tornect", "open-link", "--", &link], true),
+            (vec!["tornect", "id"], false),
+            (vec!["tornect", "doctor"], false),
+            (vec!["tornect", "config", "show"], false),
+            (vec!["tornect", "ping", ID], false),
+            (vec!["tornect", "tor-check"], false),
+            (vec!["tornect", "panic"], false),
+            (vec!["tornect", "devices"], false),
+            (vec!["tornect", "--no-log-file"], false),
+            (vec!["tornect", "host", "--no-log-file"], false),
+            (vec!["tornect", "--no-log-file", "connect", ID], false),
+        ] {
+            let cli = super::Cli::try_parse_from(&args).unwrap();
+            let opts = super::log_options(&cli, &paths);
+            assert_eq!(
+                opts.file_dir,
+                kept.then(|| paths.log_dir.clone()),
+                "{args:?}"
+            );
+        }
+        let cli = super::Cli::try_parse_from([
+            "tornect",
+            "host",
+            "--log",
+            "debug",
+            "--json-logs",
+            "--log-identifiers",
+        ])
+        .unwrap();
+        let opts = super::log_options(&cli, &paths);
+        assert_eq!(opts.filter.as_deref(), Some("debug"));
+        assert!(opts.json && opts.identifiers);
+        assert_eq!(opts.file_dir.as_deref(), Some(paths.log_dir.as_path()));
+        let command = super::Cli::command();
+        let switch = command
+            .get_arguments()
+            .find(|a| a.get_id() == "no_log_file")
+            .expect("--no-log-file");
+        assert_eq!(
+            switch.get_env(),
+            Some(std::ffi::OsStr::new("TORNECT_NO_LOG_FILE"))
+        );
+    }
+
+    /// Audit core-storage-6 (f): `tornect doctor` names the log file's
+    /// directory, its retention, the commands that keep it and how to turn
+    /// it off, and how to get a debug log from the command line and for a
+    /// window opened by a double-click.
+    #[test]
+    fn doctor_names_the_log_file_and_how_to_make_it_verbose() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = tornect_core::Paths::from_home(home.path());
+        std::fs::create_dir_all(&paths.log_dir).unwrap();
+        std::fs::write(paths.log_dir.join("tornect.2026-12-04.log"), "x\n").unwrap();
+        std::fs::write(paths.log_dir.join("sessions.log"), "").unwrap();
+        let text = super::log_file_lines(&paths).join("\n");
+        for said in [
+            paths.log_dir.display().to_string().as_str(),
+            "tornect.<date>.log",
+            "one a day, the last 7 kept",
+            "1 there now",
+            "--no-log-file",
+            "TORNECT_NO_LOG_FILE=1",
+            "--log debug",
+            "TORNECT_LOG=debug",
+        ] {
+            assert!(text.contains(said), "\"{said}\" missing:\n{text}");
+        }
+    }
+
+    /// Audit core-storage-5: `tornect doctor` and `tornect config show` name
+    /// a misspelled or misplaced key by its path, never its value; the show
+    /// stays TOML (the names are comments), and the settings still load.
+    #[test]
+    fn doctor_and_config_show_name_unknown_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = tornect_core::Paths::from_home(home.path());
+        std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            "paranoid = true\n[network]\nparnoid = \"secret-value\"\n",
+        )
+        .unwrap();
+        let lines = super::unknown_key_lines(&paths.config_file());
+        assert_eq!(
+            lines,
+            [
+                "config: unknown key network.parnoid (ignored)",
+                "config: unknown key paranoid (ignored; it belongs under [network])",
+            ]
+        );
+        let shown = super::config_show(&paths).unwrap();
+        assert!(
+            shown.starts_with(
+                "# config: unknown key network.parnoid (ignored)\n# config: unknown key \
+                 paranoid (ignored; it belongs under [network])\n"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("secret-value"), "{shown}");
+        assert!(shown.contains("paranoid = false"), "{shown}");
+        let again = home.path().join("shown.toml");
+        std::fs::write(&again, &shown).unwrap();
+        assert!(!tornect_core::Config::load(&again).unwrap().network.paranoid);
     }
 
     /// The monitors design §2: `tornect connect <id> --screen N` takes a
@@ -1772,9 +2000,11 @@ mod tests {
              left out unless --log-identifiers is given; warnings and errors are written in full",
             "--log-identifiers",
             "TORNECT_LOG_IDENTIFIERS=1",
-            // The final audit before the release: a release build's default.
-            "Without one, a release build writes warnings and errors only; for a bug report, \
-             run with `--log debug`",
+            // The final audit before the release: a release build's default,
+            // the log file's, and how to get a log for a bug report.
+            "Without one, a release build writes warnings and errors only, and the log file \
+             (see --no-log-file) keeps Tornect's own info lines and every warning",
+            "for a bug report, run with `--log debug`, which the file follows too",
         ] {
             assert!(help.contains(said), "\"{said}\" missing:\n{help}");
         }

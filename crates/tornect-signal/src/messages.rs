@@ -546,6 +546,59 @@ fn check_detail(kind: Kind, detail: Option<&String>) -> Result<(), BodyError> {
     }
 }
 
+/// The emergency stop token of `HELLO.stop_token` (§B.8.7.4). A bearer
+/// credential at the host it was made for: whoever presents it there turns
+/// unattended access off and ends every session. So it prints as
+/// `<redacted>` and is wiped when dropped (signal-protocol-3); on the wire it
+/// is its 32 bytes, as a plain `bytes[32]` was.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StopToken([u8; 32]);
+
+impl StopToken {
+    /// The token's bytes, for the host's constant-time comparison.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl From<[u8; 32]> for StopToken {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl core::fmt::Debug for StopToken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("StopToken(<redacted>)")
+    }
+}
+
+impl Drop for StopToken {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<C> minicbor::bytes::EncodeBytes<C> for StopToken {
+    fn encode_bytes<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        minicbor::bytes::EncodeBytes::encode_bytes(&self.0, e, ctx)
+    }
+}
+
+impl<'b, C> minicbor::bytes::DecodeBytes<'b, C> for StopToken {
+    fn decode_bytes(
+        d: &mut minicbor::Decoder<'b>,
+        ctx: &mut C,
+    ) -> Result<Self, minicbor::decode::Error> {
+        <[u8; 32] as minicbor::bytes::DecodeBytes<'b, C>>::decode_bytes(d, ctx).map(Self)
+    }
+}
+
 /// `HELLO` (client → host, signed by the device key).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
@@ -571,7 +624,7 @@ pub struct Hello {
     /// key 5 — `SHA-256("tornect/v1/stop\0" || dialed_host_onion_pk || stop_code)` (§B.8.7.4), never the code.
     #[n(5)]
     #[cbor(with = "minicbor::bytes")]
-    pub stop_token: Option<[u8; 32]>,
+    pub stop_token: Option<StopToken>,
     /// key 6 — advisory: `1` if the client believes it is already paired with this host, else `0`
     /// (default). The host never trusts it; it only helps explain a surprising PAIR path in logs.
     #[n(6)]
@@ -1694,11 +1747,34 @@ mod tests {
         }
     }
 
+    /// signal-protocol-3: the emergency stop token is a bearer credential at
+    /// the host (whoever presents it turns unattended access off there), so
+    /// no `Debug` of a `HELLO` or of the client's config prints it.
+    #[test]
+    fn the_stop_token_never_prints() {
+        let token = [0xABu8; 32];
+        let carrying = Hello {
+            stop_token: Some(token.into()),
+            ..hello()
+        };
+        let mut cfg = crate::fsm::client::ClientConfig::new(
+            tornect_core::HostIdentity::from_seed(&[1u8; 32]).id(),
+            "Laptop",
+        );
+        cfg.stop_token = Some(token.into());
+        for text in [format!("{carrying:?}"), format!("{cfg:?}")] {
+            assert!(text.contains("<redacted>"), "{text}");
+            assert!(!text.contains("171"), "{text}");
+        }
+        let none = format!("{:?}", hello());
+        assert!(none.contains("stop_token: None"), "{none}");
+    }
+
     #[test]
     fn every_body_roundtrips() {
         roundtrip(&hello());
         roundtrip(&Hello {
-            stop_token: Some([9u8; 32]),
+            stop_token: Some([9u8; 32].into()),
             pairing_state: 1,
             ..hello()
         });
@@ -2450,7 +2526,7 @@ mod tests {
             stop in proptest::option::of(any::<[u8; 32]>()),
             state in any::<u8>(),
         ) {
-            let h = Hello { v_max: 1, client_nonce: nonce, device_pk: [0; 32], name, feats, stop_token: stop, pairing_state: state, sas_commit: [7u8; 32] };
+            let h = Hello { v_max: 1, client_nonce: nonce, device_pk: [0; 32], name, feats, stop_token: stop.map(StopToken::from), pairing_state: state, sas_commit: [7u8; 32] };
             let back: Hello = decode_body(&encode_body(&h)).unwrap();
             prop_assert_eq!(back, h);
         }

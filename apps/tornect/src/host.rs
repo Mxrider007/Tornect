@@ -3215,7 +3215,7 @@ mod tests {
         assert_eq!(headless.live.count(), 0);
 
         // The stop code still ends unattended access there.
-        ccfg.stop_token = Some(stop_token(env.identity.id().public_key_bytes(), &stop_code));
+        ccfg.stop_token = Some(stop_token(env.identity.id().public_key_bytes(), &stop_code).into());
         let (client_end, host_end) = duplex(64 * 1024);
         let host_task = serve(host_end);
         let _ = connect(client_end, &ccfg, &identity, &cdeps, Intent::PairOnly).await;

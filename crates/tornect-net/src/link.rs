@@ -46,7 +46,7 @@ use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -218,6 +218,10 @@ pub struct LinkStats {
     pub commands_dropped: u64,
     /// The gathering's counters.
     pub gather: GatherStats,
+    /// Why this side is in VPN mode (design §7.2), when it is: global
+    /// remotes then go only through the tunnel, or nowhere (finding
+    /// net-direct-4).
+    pub vpn: Option<local::VpnCause>,
 }
 
 /// How the one dial failed.
@@ -343,6 +347,29 @@ pub struct DirectLink {
     connection_over: bool,
 }
 
+/// Reads a link's counters while the link is open, without keeping it
+/// open ([`DirectLink::counters`]): a session's record reads the latest
+/// counts when its end line is written, whichever of the link's close and
+/// that line comes first (finding net-direct-5).
+#[derive(Clone)]
+pub struct LinkCounters(Weak<LinkInner>);
+
+impl LinkCounters {
+    /// The link's counters; `None` once every holder of the link let go.
+    #[must_use]
+    pub fn read(&self) -> Option<LinkStats> {
+        self.0.upgrade().map(|inner| inner.stats())
+    }
+}
+
+impl fmt::Debug for LinkCounters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkCounters")
+            .field("open", &(self.0.strong_count() > 0))
+            .finish()
+    }
+}
+
 /// What a direct link has next for its owner ([`DirectLink::next_news`]).
 #[derive(Debug)]
 pub enum LinkNews {
@@ -398,7 +425,8 @@ impl DirectLink {
             .await
             .map_err(|_| DirectFail::NoAddresses)?;
         let sources = env.route_sources();
-        let vpn = local::vpn_mode(&addrs, &sources);
+        let vpn_cause = local::vpn_cause(&addrs, &sources);
+        let vpn = vpn_cause.is_some();
         let hosts: Vec<std::net::SocketAddr> =
             local::select_host_candidates(&addrs, &sources, 0, params.scope, vpn)
                 .into_iter()
@@ -494,6 +522,7 @@ impl DirectLink {
 
         let shared = Arc::new(Shared::default());
         shared.update(|s| {
+            s.vpn = vpn_cause;
             s.controlling = punch == PunchRole::Controlling;
             s.dual_stack = dual_stack;
             s.offered = offered.len();
@@ -685,6 +714,13 @@ impl DirectLink {
     #[must_use]
     pub fn stats(&self) -> LinkStats {
         self.inner.stats()
+    }
+
+    /// A reader of the link's counters that does not keep the link open
+    /// ([`LinkCounters`]).
+    #[must_use]
+    pub fn counters(&self) -> LinkCounters {
+        LinkCounters(Arc::downgrade(&self.inner))
     }
 
     /// Closes the link: the driver stops and the endpoint closes with every

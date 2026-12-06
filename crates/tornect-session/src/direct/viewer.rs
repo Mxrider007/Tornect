@@ -51,7 +51,7 @@ use tokio::time::Instant;
 use tornect_core::DeviceIdentity;
 use tornect_net::{
     CandidateKind, DirectFail, DirectLink, DirectParams, Established, LinkNews, LinkStats,
-    LocalBatch, NetEnv, QuicStream, Route, Scope, TornectRole,
+    LocalBatch, NetEnv, QuicStream, Route, Scope, TornectRole, VpnCause,
 };
 use tornect_signal::HandshakeError;
 use tornect_signal::consent::SessionToken;
@@ -63,7 +63,7 @@ use zeroize::Zeroizing;
 use super::decide::{Decision, FallbackWhy, Mine, PathEnd, TorWhy, decide_with};
 use super::{
     AfterBind, DirectSettings, INTERNET_DIRECT, MEDIA_PRIORITY, SERVICES_PRIORITY,
-    after_bind_close, from_wire, to_wire,
+    after_bind_close, from_wire, log_given_up, path_counts, to_wire,
 };
 use crate::services::ServicesBinding;
 use crate::{Binding, MediaViewer, ViewerError};
@@ -172,6 +172,9 @@ pub enum PathChoice {
         why: TorWhy,
         /// From the accept to the fallback (the CLI's `PATH` line).
         elapsed: Duration,
+        /// Why this side was in VPN mode, when its link ran in it (the
+        /// CLI's `ROUTE` line says so, finding net-direct-4).
+        vpn: Option<VpnCause>,
     },
     /// The session carries no media; `TOR_FALLBACK{NO_MEDIA}` was sent.
     NoMedia,
@@ -488,7 +491,7 @@ impl ViewerDirect {
                 }
             }
             Decision::Tor { reason, why } => {
-                send_fallback(session, &mut stop, reason, why, accepted).await
+                send_fallback(session, &mut stop, reason, why, accepted, None).await
             }
             Decision::LanRefused => PathChoice::End(bye::NO_LAN_PATH),
             Decision::Try { scope, lan_only } => {
@@ -782,12 +785,25 @@ where
 
 /// Why a direct attempt ended without a connection at its hard cap (the
 /// direct design §8.5 "Timeout reason"): nothing heard from the host (no
-/// path frame, no probe) is [`FallbackWhy::HostSilent`]; else a validated
-/// address is [`FallbackWhy::Quic`]; else [`FallbackWhy::NoPath`].
+/// path frame, no probe) is [`FallbackWhy::HostSilent`]; else a QUIC
+/// handshake that began is [`FallbackWhy::Quic`]; else
+/// [`FallbackWhy::NoPath`].
+///
+/// A handshake began when this side nominated or dialled, a handshake it
+/// accepted was refused by a TLS alert, a connection passed the peer
+/// check, or QUIC datagrams reached it from a validated address (the
+/// dialler's). An address this side validated alone is not one: the host
+/// may never have validated this side (a one-sided punch across two NATs,
+/// finding net-direct-1), which is a NAT outcome, not a QUIC or TLS one.
 fn timeout_reason(heard_frame: bool, stats: &LinkStats) -> FallbackWhy {
+    let handshake = stats.nominated
+        || stats.dialled
+        || stats.handshakes_refused > 0
+        || stats.established
+        || stats.socket.quic_received > 0;
     if !heard_frame && !stats.heard {
         FallbackWhy::HostSilent
-    } else if stats.validated > 0 {
+    } else if handshake {
         FallbackWhy::Quic
     } else {
         FallbackWhy::NoPath { heard: stats.heard }
@@ -809,18 +825,28 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send,
     F: Future<Output = ()>,
 {
+    let mut vpn = None;
     if let Some(link) = link {
-        tracing::debug!(stats = ?link.link.stats(), reason = why.cli_name(), "direct path failed");
+        let stats = link.link.stats();
+        vpn = stats.vpn;
+        tracing::debug!(?stats, reason = why.cli_name(), "direct path failed");
+        log_given_up("viewer", why.cli_name(), &path_counts(&stats));
         // Dropped on a stop, the close has shut the link already.
         if race(stop, link.close()).await.is_none() {
             return PathChoice::Interrupted;
         }
+    } else {
+        tracing::info!(
+            side = "viewer",
+            reason = why.cli_name(),
+            "direct path given up before its link started"
+        );
     }
     if at.lan_only {
         tracing::debug!(reason = why.cli_name(), "no same-site path");
         return PathChoice::End(bye::NO_LAN_PATH);
     }
-    send_fallback(session, stop, why.code(), why, at.accepted).await
+    send_fallback(session, stop, why.code(), why, at.accepted, vpn).await
 }
 
 /// The session ended, broke or the caller stopped during the attempt: the
@@ -838,6 +864,7 @@ async fn send_fallback<S, F>(
     reason: Option<u32>,
     why: TorWhy,
     accepted: Instant,
+    vpn: Option<VpnCause>,
 ) -> PathChoice
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -854,7 +881,7 @@ where
                 ms = elapsed.as_millis(),
                 "media over Tor"
             );
-            PathChoice::Tor { why, elapsed }
+            PathChoice::Tor { why, elapsed, vpn }
         }
     }
 }
@@ -864,8 +891,10 @@ mod tests {
     use super::*;
 
     /// The timeout reason of the direct design §8.5: nothing heard is
-    /// `host-silent`, a validated address `quic`, else `no-path` with
-    /// whether the host's probes arrived.
+    /// `host-silent`, a QUIC handshake that began `quic`, else `no-path`
+    /// with whether the host's probes arrived. An address validated here
+    /// with no handshake begun (a one-sided punch, finding net-direct-1) is
+    /// `no-path`, not `quic` (finding net-direct-5).
     #[test]
     fn the_timeout_reason_says_what_was_heard() {
         let stats = |heard, validated| LinkStats {
@@ -885,8 +914,28 @@ mod tests {
             timeout_reason(false, &stats(true, 0)),
             FallbackWhy::NoPath { heard: true }
         );
-        assert_eq!(timeout_reason(true, &stats(true, 1)), FallbackWhy::Quic);
-        assert_eq!(timeout_reason(false, &stats(true, 2)), FallbackWhy::Quic);
+        assert_eq!(
+            timeout_reason(true, &stats(false, 1)),
+            FallbackWhy::NoPath { heard: false },
+            "validated here only"
+        );
+        assert_eq!(
+            timeout_reason(false, &stats(true, 2)),
+            FallbackWhy::NoPath { heard: true },
+            "validated here only"
+        );
+        let began: [fn(&mut LinkStats); 5] = [
+            |s| s.nominated = true,
+            |s| s.dialled = true,
+            |s| s.handshakes_refused = 1,
+            |s| s.established = true,
+            |s| s.socket.quic_received = 3,
+        ];
+        for (k, begin) in began.into_iter().enumerate() {
+            let mut s = stats(true, 1);
+            begin(&mut s);
+            assert_eq!(timeout_reason(true, &s), FallbackWhy::Quic, "{k}");
+        }
     }
 
     /// `path_end` is the window's and the CLI's reading of a choice: the
@@ -896,6 +945,7 @@ mod tests {
         let tor = PathChoice::Tor {
             why: TorWhy::OldHost,
             elapsed: Duration::ZERO,
+            vpn: None,
         };
         assert_eq!(tor.path_end(), Some(PathEnd::Tor(TorWhy::OldHost)));
         assert_eq!(PathChoice::NoMedia.path_end(), Some(PathEnd::NoMedia));

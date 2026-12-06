@@ -1170,6 +1170,11 @@ async fn one_bind_wait_covers_the_proof_and_bind_ok() {
         "{failed:?}"
     );
     assert_eq!(started.elapsed(), WAIT);
+    // Finding session-media-1: the words say what a person can do.
+    let said = failed.to_string();
+    assert!(said.contains("screen-sharing dialog"), "{said}");
+    assert!(said.contains("remote interaction"), "{said}");
+    assert!(said.contains("Grant screen sharing"), "{said}");
 }
 
 /// The direct design §12.1 "refused before capture", through the viewer: a

@@ -82,6 +82,14 @@ pub const CANNOT_OPEN: &str = "This folder cannot be opened.";
 /// A folder the other computer would not list: one of Tornect's own.
 pub const OWN_FOLDERS: &str = "Tornect does not share its own folders.";
 
+/// A folder the other computer's account may not open (its operating
+/// system's permission).
+pub const UNREADABLE_FOLDER: &str = "The other computer's account cannot open this folder.";
+
+/// A folder outside the places the other computer shares (a network share,
+/// a removable drive on Windows).
+pub const NOT_SHARED_FOLDER: &str = "This folder is not in the places the other computer shares.";
+
 /// A folder listed only in part.
 pub const TRUNCATED: &str = "Only the first 10,000 items are shown.";
 
@@ -517,6 +525,8 @@ pub fn entry_name(entry: &EntryView) -> String {
 pub fn folder_failed(code: u16) -> &'static str {
     match code {
         reason::DENIED => OWN_FOLDERS,
+        reason::UNREADABLE => UNREADABLE_FOLDER,
+        reason::NOT_SHARED => NOT_SHARED_FOLDER,
         reason::LOCKED => PAUSED,
         _ => CANNOT_OPEN,
     }
@@ -635,6 +645,14 @@ pub fn ending(code: u16, dir: Direction) -> &'static str {
             "the session ended."
         }
         reason::DENIED => "Tornect does not share its own files.",
+        // A file this computer sends is checked here; one it downloads, on
+        // the other computer.
+        reason::UNREADABLE if upload => "this computer's account cannot read it.",
+        reason::UNREADABLE => "the other computer's account cannot read it.",
+        reason::NOT_SHARED if upload => {
+            "only files in this computer's shared places (its own drives) can be sent."
+        }
+        reason::NOT_SHARED => "it is not in the places the other computer shares.",
         reason::NOT_FOUND => "it is not there any more.",
         reason::NOT_A_FILE => "it is not a file.",
         reason::BAD_NAME => "its name cannot be used.",
@@ -979,6 +997,22 @@ mod tests {
         // A reason the panel has no words for still says the file is not
         // there.
         assert_eq!(ending(reason::PROTOCOL, ToHost), "it could not be copied.");
+        // Finding session-services-1: neither an OS permission nor a path
+        // outside the shared places reads as Tornect's own files, either
+        // way; a peer's code this build does not know reads as a copy that
+        // failed, as an older build reads these two.
+        for code in [reason::UNREADABLE, reason::NOT_SHARED] {
+            for dir in [ToHost, FromHost] {
+                assert!(!ending(code, dir).contains("own files"), "{code} {dir:?}");
+                assert_ne!(ending(code, dir), "it could not be copied.", "{code}");
+            }
+        }
+        assert_eq!(
+            ending(reason::UNREADABLE, FromHost),
+            "the other computer's account cannot read it."
+        );
+        assert_eq!(ending(25, FromHost), "it could not be copied.");
+        assert_eq!(folder_failed(25), CANNOT_OPEN);
     }
 
     /// The tab shown is the one asked for while offered, else the first
@@ -997,6 +1031,10 @@ mod tests {
         assert_eq!(FileOp::OpenLocal(0).needs(), caps::UPLOAD);
         assert_eq!(FileOp::Cancel(1).needs(), both);
         assert_eq!(folder_failed(reason::DENIED), OWN_FOLDERS);
+        // Finding session-services-1: an OS permission and a path outside
+        // the places are not Tornect's own folders.
+        assert_eq!(folder_failed(reason::UNREADABLE), UNREADABLE_FOLDER);
+        assert_eq!(folder_failed(reason::NOT_SHARED), NOT_SHARED_FOLDER);
         assert_eq!(folder_failed(reason::IO), CANNOT_OPEN);
         assert_eq!(folder_failed(reason::NOT_FOUND), CANNOT_OPEN);
         assert_eq!(modified_text(None, None), "");

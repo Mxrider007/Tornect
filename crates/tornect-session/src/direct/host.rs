@@ -39,11 +39,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
-use tornect_core::session_log::{PathSummary, TransportKind};
+use tornect_core::session_log::{PathCounts, PathSummary, TransportKind};
 use tornect_core::{DeviceId, DeviceIdentity};
 use tornect_net::{
     BoxFuture, Candidate, CandidateKind, DialFailure, DirectFail, DirectLink, DirectParams,
-    Established, LinkNews, LocalBatch, NetEnv, Scope, TornectRole,
+    Established, LinkCounters, LinkNews, LocalBatch, NetEnv, Scope, TornectRole,
 };
 use tornect_signal::consent::TransportPolicy;
 use tornect_signal::fsm::host::{KillGuard, KillSwitch, LiveSession, MAX_PATH_CANDIDATES};
@@ -53,7 +53,7 @@ use zeroize::Zeroizing;
 
 use super::{
     DIRECT_DRAIN, DirectSettings, HOST_DIRECT_LINGER, INTERNET_DIRECT, MEDIA_PRIORITY,
-    SERVICES_PRIORITY, SecondStream,
+    SERVICES_PRIORITY, SecondStream, log_given_up, path_counts,
 };
 use super::{from_wire, to_wire};
 use crate::{MediaHost, MediaOutcome};
@@ -135,7 +135,7 @@ impl Shared {
 
 /// How one session's path went so far, as its summary is made from it.
 /// Each `ms` is from the session's accept (its [`PathExchange::open`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Record {
     accepted: Instant,
     /// The viewer did not announce `dir1`.
@@ -156,6 +156,12 @@ struct Record {
     pin_refused: Option<u32>,
     /// The linger closed the link.
     lingered: Option<u32>,
+    /// The link's counters, as last read: at its connection and at its
+    /// close (finding net-direct-5).
+    counts: Option<PathCounts>,
+    /// The open link's counters, read when the summary is made: the
+    /// session may end before its task closes the link.
+    live: Option<LinkCounters>,
 }
 
 impl Record {
@@ -170,19 +176,29 @@ impl Record {
             bind_refused: None,
             pin_refused: None,
             lingered: None,
+            counts: None,
+            live: None,
         }
     }
 
     /// The summary for a session whose media bound on `route` (none: no
     /// media bound). A direct claim says `direct`; otherwise the first of a
     /// refused `Bind`, a refused pin, the host's own reason, the viewer's
-    /// reason, the linger and an old viewer.
+    /// reason, the linger and an old viewer. Each carries the link's
+    /// counters when a link ran.
     fn summary(&self, route: Option<TransportKind>) -> Option<PathSummary> {
+        let counts = self
+            .live
+            .as_ref()
+            .and_then(LinkCounters::read)
+            .map(|stats| path_counts(&stats))
+            .or(self.counts);
         let plain = |outcome: &str, ms: u32| PathSummary {
             outcome: outcome.to_owned(),
             winner: None,
             ipv6: false,
             ms,
+            counts,
         };
         if matches!(route, Some(TransportKind::Lan | TransportKind::Direct)) {
             return Some(PathSummary {
@@ -190,6 +206,7 @@ impl Record {
                 winner: self.connected.map(|(kind, _)| kind.name().to_owned()),
                 ipv6: self.connected.is_some_and(|(_, ipv6)| ipv6),
                 ms: self.claimed.unwrap_or_else(|| ms_since(self.accepted)),
+                counts,
             });
         }
         if let Some(ms) = self.bind_refused {
@@ -577,6 +594,7 @@ impl Task {
                     Shared::count(&self.shared.late_fallbacks);
                     return;
                 }
+                self.log_given_up(reason.map_or("unknown", fallback::name));
                 self.close_link().await;
                 // A session without media asked for no path, so `lan_only`
                 // has nothing to refuse: it goes on for its signaling. The
@@ -645,6 +663,8 @@ impl Task {
         };
         Shared::count(&self.shared.links_started);
         Shared::count(&self.shared.links_open);
+        let live = link.counters();
+        self.shared.note(&self.id, |r| r.live = Some(live));
         self.send_candidates(&offered, scope);
         link.add_remote(remote, scope);
         if self.remote_done {
@@ -677,7 +697,11 @@ impl Task {
             Ok(conn) => {
                 let route = conn.route();
                 let won = (conn.winner(), route.ipv6);
-                self.shared.note(&self.id, |r| r.connected = Some(won));
+                let counts = path_counts(&conn.stats());
+                self.shared.note(&self.id, |r| {
+                    r.connected = Some(won);
+                    r.counts = Some(counts);
+                });
                 let serving = self.serve(conn.clone());
                 if let Some(open) = self.link.as_mut() {
                     open.serving = Some(serving);
@@ -688,7 +712,10 @@ impl Task {
             Err(DirectFail::NoPath { .. }) => {}
             // The link's driver is over: the one dial failed, or the link
             // closed under it.
-            Err(_) => {
+            Err(fail) => {
+                if matches!(fail, DirectFail::Quic) {
+                    self.log_given_up("quic");
+                }
                 self.close_link().await;
                 if self.lan_only {
                     self.end(bye::NO_LAN_PATH);
@@ -886,6 +913,7 @@ impl Task {
         self.shared.note(&self.id, |r| {
             r.lingered.get_or_insert(ms);
         });
+        self.log_given_up("linger");
         self.close_link().await;
         if self.lan_only {
             self.end(bye::NO_LAN_PATH);
@@ -946,12 +974,16 @@ impl Task {
         // Counts only (decision M1-83): the whole session's socket counters
         // for the device rows of the direct design §13.
         tracing::debug!(session = %self.id, ?stats, "direct link closed");
-        if stats.handshakes_refused > 0 || stats.dial_failed == Some(DialFailure::Crypto) {
-            let ms = ms_since(self.accepted);
-            self.shared.note(&self.id, |r| {
+        let counts = path_counts(&stats);
+        let refused =
+            stats.handshakes_refused > 0 || stats.dial_failed == Some(DialFailure::Crypto);
+        let ms = ms_since(self.accepted);
+        self.shared.note(&self.id, |r| {
+            r.counts = Some(counts);
+            if refused {
                 r.pin_refused.get_or_insert(ms);
-            });
-        }
+            }
+        });
         self.shared.links_open.fetch_sub(1, Ordering::Relaxed);
         let Open {
             link,
@@ -962,6 +994,14 @@ impl Task {
         } = open;
         drop((serving, second, conn));
         link.close().await;
+    }
+
+    /// The give-up line ([`log_given_up`]) for the open link, if any, with
+    /// `reason`'s fixed name.
+    fn log_given_up(&self, reason: &'static str) {
+        if let Some(open) = &self.link {
+            log_given_up("host", reason, &path_counts(&open.link.stats()));
+        }
     }
 
     /// Ends the session with `BYE{reason}`, once.
@@ -1104,6 +1144,7 @@ mod tests {
                     winner: Some("host".to_owned()),
                     ipv6: true,
                     ms: 612,
+                    counts: None,
                 })
             );
         }

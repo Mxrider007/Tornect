@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use tornect_core::session_log::{PathSummary, TransportKind};
 use tornect_net::checklist::{
     GRACE_MAX, MAX_PROBE_BYTES, MAX_REQUESTS_PER_TARGET, MAX_RESPONSES_PER_SOURCE,
-    MAX_UNVALIDATED_BYTES,
+    MAX_RETRIGGERS_PER_TARGET, MAX_UNVALIDATED_BYTES,
 };
 use tornect_net::link::CLOSE_WAIT;
 use tornect_net::mem::{
@@ -39,7 +39,8 @@ use tornect_net::mem::{
 use tornect_net::udp::PROBE_LEN;
 use tornect_net::{
     AddrClass, Candidate, CandidateKind, GATHER_BUDGET, IfaceKind, MAP_LEASE, MapProtocols,
-    ProbeKey, QuicIdentity, Route, RouteSources, Scope, TornectRole, class, endpoint_config,
+    ProbeKey, QuicIdentity, Route, RouteSources, Scope, TornectRole, VpnCause, class,
+    endpoint_config,
 };
 use tornect_signal::HandshakeError;
 use tornect_signal::consent::{TransportKnob, TransportPolicy};
@@ -61,7 +62,7 @@ const ONE_WAY: Duration = Duration::from_millis(500);
 const PUNCH: Duration = Duration::from_secs(4);
 
 /// The app's bind wait for the media stream (`MEDIA_BIND_WAIT`).
-const BIND_WAIT: Duration = Duration::from_secs(30);
+const BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
 /// The design's bound for a home × home session (§12.4 row 1).
 const HOME_BOUND: Duration = Duration::from_millis(2500);
@@ -520,6 +521,7 @@ enum Went {
     Tor {
         why: TorWhy,
         elapsed: Duration,
+        vpn: Option<VpnCause>,
     },
 }
 
@@ -549,7 +551,7 @@ impl Ran {
 
     fn tor(&self) -> (TorWhy, Duration) {
         match self.went {
-            Went::Tor { why, elapsed } => (why, elapsed),
+            Went::Tor { why, elapsed, .. } => (why, elapsed),
             Went::Direct { .. } => panic!("not Tor: {:?}", self.went),
         }
     }
@@ -639,7 +641,7 @@ async fn run_fixture<T>(
         // The viewer's `BYE` follows its `TOR_FALLBACK` at once: the host
         // FSM tells its half of the fallback as it reads it, so the end line
         // still names the viewer's reason.
-        PathChoice::Tor { why, elapsed } => Went::Tor { why, elapsed },
+        PathChoice::Tor { why, elapsed, vpn } => Went::Tor { why, elapsed, vpn },
         other => panic!("neither direct nor Tor: {other:?}"),
     };
     let from_viewer = Arc::clone(&fx.from_viewer);
@@ -712,6 +714,39 @@ async fn home_and_home_go_direct_through_stun() {
             ran.summary
         );
         assert_eq!(ran.asked, (GATHERED, GATHERED));
+    }
+}
+
+/// Finding net-direct-1: home × home (two port-restricted NATs) over a slow
+/// circuit, 2.5 s one way, with a punch window raised to 10 s. The host
+/// learns the viewer's srflx candidate about 2.5 s before the viewer learns
+/// the host's, so the host's four scheduled requests (0, 0.5, 1 and 2 s)
+/// all reach the viewer's box before the viewer has sent anything through
+/// it, and that box drops them. The viewer's requests come later through
+/// the host's box, which the host's own requests opened: the host answers
+/// them, and the viewer validates the host. The host re-checks the viewer's
+/// srflx address in reaction to those authenticated requests (a bounded
+/// triggered check), so it validates the viewer too and the session goes
+/// direct, whichever side dials.
+#[tokio::test(start_paused = true)]
+async fn home_and_home_go_direct_when_the_host_probes_first_by_seconds() {
+    for (viewer, host) in orders() {
+        let lab = Lab::new(1);
+        let (v, _) = lab.viewer_home(|b| b);
+        let (h, _) = lab.host_home(|b| b);
+        let mut opts = NatOpts::new(viewer, host);
+        opts.one_way = Duration::from_millis(2500);
+        opts.viewer_options.punch_timeout = Duration::from_secs(10);
+        opts.host_options.punch_timeout = Duration::from_secs(10);
+        let ran = run(&lab, v, h, &opts).await;
+        let (route, winner, _) = ran.direct();
+        assert_eq!(route, INTERNET_V4, "{viewer} {host}");
+        assert_eq!(winner, CandidateKind::Srflx, "{viewer} {host}");
+        assert_eq!(ran.transport, Some(TransportKind::Direct));
+        assert_eq!(ran.says(), ("direct", Some("srflx"), false));
+        let counts = ran.summary.counts.expect("the host's link counts");
+        assert!(counts.established && counts.validated >= 1, "{counts:?}");
+        assert_eq!((counts.os_errors, counts.inner_errors), (0, 0));
     }
 }
 
@@ -855,6 +890,12 @@ async fn a_symmetric_viewer_and_a_filtering_host_fall_back_at_the_cap() {
                 "{row}: {:?}",
                 ran.summary
             );
+            // Finding net-direct-5: the end line keeps the host's link
+            // counts, so a fallback leaves evidence without debug logging.
+            let counts = ran.summary.counts.expect("the host's link counts");
+            assert!(counts.requests_sent > 0, "{row}: {counts:?}");
+            assert_eq!(counts.validated, 0, "{row}");
+            assert!(!counts.dialled && !counts.established, "{row}");
             assert_eq!(ran.asked, (GATHERED, GATHERED), "{row}");
             assert!(
                 lab.net.wire().iter().all(|w| w.kind != WireKind::Other),
@@ -1217,7 +1258,7 @@ async fn twenty_percent_loss_between_homes() {
                 assert!(elapsed < PUNCH, "seed {seed}: {elapsed:?}");
                 assert_eq!(ran.says().0, "direct", "seed {seed}");
             }
-            Went::Tor { why, elapsed } => {
+            Went::Tor { why, elapsed, .. } => {
                 assert!(elapsed >= PUNCH, "seed {seed}: {elapsed:?}");
                 assert!(elapsed <= PUNCH + CLOSE_WAIT, "seed {seed}: {elapsed:?}");
                 let name = match why {
@@ -1329,6 +1370,39 @@ async fn a_split_tunnel_viewer_offers_no_global_ipv6() {
             "the host offered its IPv6 address"
         );
         assert!(lab.sent_by(&[ip(VIEWER_V6)]).is_empty());
+    }
+}
+
+/// Finding net-direct-4: a viewer whose IPv4 and IPv6 leave by two different
+/// physical adapters (Ethernet with IPv4 only, Wi-Fi with IPv6) stays in VPN
+/// mode, so it asks no STUN server and no router and probes no global
+/// address; its fallback now says that VPN mode, and which cause, is why,
+/// and the host's end line has no VPN mode of its own.
+#[tokio::test(start_paused = true)]
+async fn split_families_fall_back_and_say_vpn_mode_is_why() {
+    for (viewer, host) in orders() {
+        let lab = Lab::new(1);
+        let (mut v, _) = lab.viewer_home(|b| b);
+        let wifi = lab.net.segment(LinkSpec::LAN);
+        let _firewall = lab.net.nat(NatBox::firewall(wifi, lab.internet));
+        v.addrs.push(MemAddr::new(wifi, "2a01:4f8:1:1::10/64"));
+        v.sources = Some(RouteSources {
+            v4: Some(Ipv4Addr::new(192, 168, 1, 10)),
+            v6: Some("2a01:4f8:1:1::10".parse().unwrap()),
+        });
+        let (h, _) = lab.host_home(|b| b);
+        let ran = run(&lab, v, h, &NatOpts::new(viewer, host)).await;
+        let Went::Tor { why, vpn, .. } = ran.went else {
+            panic!("not Tor: {:?}", ran.went);
+        };
+        assert!(
+            matches!(why, TorWhy::Fallback(FallbackWhy::NoPath { .. })),
+            "{why:?}"
+        );
+        assert_eq!(vpn, Some(VpnCause::SplitFamilies));
+        assert_eq!(ran.asked.0, Asked::of(1, 1, 0, 0), "no STUN, no router");
+        let counts = ran.summary.counts.expect("the host's link counts");
+        assert!(!counts.vpn_mode, "the host is not in VPN mode");
     }
 }
 
@@ -1543,7 +1617,7 @@ async fn a_one_and_a_half_second_signalling_delay() {
                 assert!(elapsed < PUNCH, "{elapsed:?}");
                 assert_eq!(ran.says().0, "direct");
             }
-            Went::Tor { why, elapsed } => {
+            Went::Tor { why, elapsed, .. } => {
                 assert_eq!(why, TorWhy::Fallback(FallbackWhy::Quic));
                 assert!(
                     elapsed >= PUNCH && elapsed <= PUNCH + CLOSE_WAIT,
@@ -1643,14 +1717,16 @@ async fn host_candidates(session: &mut ClientSession<LaggedDuplex>) -> Vec<Candi
 }
 
 /// §12.4 "malicious peer lists 16 victim addresses + spoofs → ≤ 480 B per
-/// victim, ≤ 5 760 B total, ≤ 2:1, zero QUIC bytes to victims, zero
+/// victim, ≤ 5 760 B total, ≤ 2:1," (560 B and 7 040 B since the re-checks
+/// of finding net-direct-1), zero QUIC bytes to victims, zero
 /// responses to unadmitted sources". A viewer played by hand lists 16
 /// public victims as its candidates; then, knowing the session's probe key,
 /// it forges a dozen requests from each victim to the host, and some from
 /// sources the host must not answer (a privileged port, the SSDP, PCP,
 /// mDNS and LLMNR ports, a multicast address). What reached the victims,
-/// read at their sockets and on the wire: at most four requests and eight
-/// responses each (480 B), at most 5 760 B of probes from the host in all,
+/// read at their sockets and on the wire: at most four requests, two
+/// re-checks and eight responses each (560 B), at most 7 040 B of probes
+/// from the host in all,
 /// at most two bytes per forged byte, no QUIC datagram; nothing at all to
 /// the refused sources. The host offered its own address, asked no STUN
 /// server and no router, and its summary says `no-path`.
@@ -1766,7 +1842,7 @@ async fn a_peer_listing_victims_and_forging_requests_draws_bounded_probes() {
             .collect();
         let answered = read.iter().filter(|r| **r).count();
         assert!(answered <= MAX_RESPONSES_PER_SOURCE, "{answered} responses");
-        assert!(read.len() - answered <= MAX_REQUESTS_PER_TARGET);
+        assert!(read.len() - answered <= MAX_REQUESTS_PER_TARGET + MAX_RETRIGGERS_PER_TARGET);
         responses += answered;
     }
     assert!(responses > 0, "the forged requests reached the host");

@@ -239,7 +239,10 @@ pub mod reason {
     pub const BAD_NAME: u16 = 7;
     /// An unknown or evicted handle, or a path that is gone.
     pub const NOT_FOUND: u16 = 8;
-    /// The path is outside every place or inside a denied folder.
+    /// The path is one of Tornect's own: inside a denied folder, a folder
+    /// with the private marker, or a part file. Before codes 23 and 24 it
+    /// also stood for what those two say; a peer that does not know them
+    /// shows them as an unknown code.
     pub const DENIED: u16 = 9;
     /// The handle names something that is not a regular file.
     pub const NOT_A_FILE: u16 = 10;
@@ -267,12 +270,18 @@ pub mod reason {
     pub const CAPTURE_STOPPED: u16 = 21;
     /// Capture did not go live in time.
     pub const NOT_LIVE: u16 = 22;
+    /// The account the sender runs as may not read the path (the operating
+    /// system's permission refused it).
+    pub const UNREADABLE: u16 = 23;
+    /// The path is outside every place the sender shares, or of a form it
+    /// never shares (a network share, a device path).
+    pub const NOT_SHARED: u16 = 24;
 
     /// Whether this version knows `code`. A code it does not know is still a
     /// valid frame: the peer may be newer, and the code is only shown.
     #[must_use]
     pub const fn known(code: u16) -> bool {
-        matches!(code, BAD_BIND..=NOT_LIVE)
+        matches!(code, BAD_BIND..=NOT_SHARED)
     }
 }
 
@@ -1945,10 +1954,12 @@ mod tests {
             reason::LOCKED,
             reason::CAPTURE_STOPPED,
             reason::NOT_LIVE,
+            reason::UNREADABLE,
+            reason::NOT_SHARED,
         ];
-        assert_eq!(reasons.to_vec(), (1..=22).collect::<Vec<u16>>());
+        assert_eq!(reasons.to_vec(), (1..=24).collect::<Vec<u16>>());
         assert!(reasons.iter().all(|&r| reason::known(r)));
-        assert!(!reason::known(0) && !reason::known(23) && !reason::known(u16::MAX));
+        assert!(!reason::known(0) && !reason::known(25) && !reason::known(u16::MAX));
         assert_eq!(
             (MAX_SERVICES_FRAME, CHUNK, MAX_CLIP, BIND_LEN),
             (65_536, 16_384, 262_144, 49)

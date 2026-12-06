@@ -315,8 +315,16 @@ pub enum ViewerError {
     /// The host closed the stream without answering the bind.
     #[error("the host closed the media stream without answering")]
     Closed,
-    /// No answer to the bind in time.
-    #[error("the host did not answer the media bind within {} s", .0.as_secs())]
+    /// No answer to the bind in time. The words say what a person can do
+    /// (finding session-media-1): the usual cause is a Linux host's
+    /// screen-sharing dialog nobody answered.
+    #[error(
+        "the other computer did not start its picture within {} s; if it is a Linux \
+         desktop, someone there may need to answer its screen-sharing dialog (with \
+         remote interaction switched on), or use Grant screen sharing in its window \
+         first",
+        .0.as_secs()
+    )]
     Timeout(Duration),
     /// A frame that does not parse, or the stream failed.
     #[error(transparent)]

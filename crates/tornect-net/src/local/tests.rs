@@ -354,6 +354,51 @@ fn vpn_mode_follows_the_route_sources() {
     assert!(!vpn_mode(&[], &sources(None, None)));
 }
 
+/// Finding net-direct-4: the rule names its cause. Two physical interfaces,
+/// one per family, stay VPN mode (the backstop for a VPN adapter classed
+/// Physical) and read as split families; a route source on a tunnel, a
+/// virtual adapter or no listed interface reads as a tunnel, whatever the
+/// other family does.
+#[test]
+fn the_vpn_rule_names_its_cause() {
+    use IfaceKind::*;
+    let addrs = [
+        a("192.168.77.203", 24, 2, Physical),
+        a("2001:470:1:2:a1b2:c3d4:e5f6:7788", 64, 2, Physical),
+        a("10.66.0.2", 32, 7, Tunnel),
+        a("192.168.88.20", 24, 3, Physical),
+        a("2001:470:9:9::20", 64, 3, Physical),
+        a("172.17.0.1", 16, 5, Virtual),
+    ];
+    for (v4, v6, want) in [
+        (Some("192.168.77.203"), None, None),
+        (
+            Some("192.168.77.203"),
+            Some("2001:470:1:2:a1b2:c3d4:e5f6:7788"),
+            None,
+        ),
+        (
+            Some("192.168.77.203"),
+            Some("2001:470:9:9::20"),
+            Some(VpnCause::SplitFamilies),
+        ),
+        (Some("10.66.0.2"), None, Some(VpnCause::Tunnel)),
+        (
+            Some("10.66.0.2"),
+            Some("2001:470:9:9::20"),
+            Some(VpnCause::Tunnel),
+        ),
+        (Some("172.17.0.1"), None, Some(VpnCause::Tunnel)),
+        (Some("192.168.99.9"), None, Some(VpnCause::Tunnel)),
+    ] {
+        let s = sources(v4, v6);
+        assert_eq!(vpn_cause(&addrs, &s), want, "{v4:?} {v6:?}");
+        assert_eq!(vpn_mode(&addrs, &s), want.is_some());
+    }
+    assert_eq!(VpnCause::SplitFamilies.name(), "split-families");
+    assert_eq!(VpnCause::Tunnel.name(), "tunnel");
+}
+
 #[test]
 fn global_families_keep_public_traffic_on_the_tunnel() {
     use IfaceKind::*;

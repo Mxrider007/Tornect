@@ -43,6 +43,8 @@ pub struct Facts {
     pub keystore: &'static str,
     /// How many lines the session log holds; `None`: it could not be read.
     pub log_lines: Option<usize>,
+    /// This run writes the daily log file (audit core-storage-6).
+    pub log_file: bool,
 }
 
 /// The monitors of this desktop as the report says them.
@@ -136,6 +138,7 @@ pub fn gather(paths: &Paths, cfg: &Config) -> Facts {
             .read_all()
             .ok()
             .map(|lines| lines.len()),
+        log_file: tornect_core::telemetry::file_log_on(),
     }
 }
 
@@ -177,6 +180,14 @@ pub fn report(facts: &Facts) -> String {
         match facts.log_lines {
             Some(n) => format!("Session log: {n} lines"),
             None => "Session log: unreadable".to_owned(),
+        },
+        if facts.log_file {
+            format!(
+                "Log file: kept, one a day for the last {} days (tornect doctor names its folder)",
+                tornect_core::telemetry::LOG_FILES_KEPT
+            )
+        } else {
+            "Log file: none this run".to_owned()
         },
     ]);
     lines.join("\n")
@@ -282,6 +293,7 @@ mod tests {
             device_identity: false,
             keystore: "none",
             log_lines: Some(0),
+            log_file: false,
         };
         assert!(!report(&facts).contains("Screens"), "{}", report(&facts));
         let listed = Facts {
@@ -313,5 +325,43 @@ mod tests {
         };
         let text = report(&unknown);
         assert!(text.contains("\nScreens: unknown\n"), "{text}");
+    }
+
+    /// Audit core-storage-6 (f): the report says whether this run keeps a
+    /// log file and how long one is kept, never where (no path).
+    #[test]
+    fn the_report_says_a_log_file_is_kept_and_for_how_long() {
+        let facts = Facts {
+            version: "0.1.0",
+            protocol: 1,
+            system: ("windows", "x86_64"),
+            session: None,
+            capture: "GDI",
+            screens: None,
+            bridges: "automatic",
+            worked_last: "none",
+            lyrebird: true,
+            host_identity: true,
+            device_identity: true,
+            keystore: "a file store",
+            log_lines: Some(3),
+            log_file: true,
+        };
+        let text = report(&facts);
+        assert!(
+            text.ends_with(
+                "\nSession log: 3 lines\nLog file: kept, one a day for the last 7 days \
+                 (tornect doctor names its folder)"
+            ),
+            "{text}"
+        );
+        let off = report(&Facts {
+            log_file: false,
+            ..facts
+        });
+        assert!(off.ends_with("\nLog file: none this run"), "{off}");
+        for path in ['/', '\\', '~'] {
+            assert!(!text.contains(path), "{path} in {text}");
+        }
     }
 }

@@ -56,6 +56,12 @@ pub mod timeouts {
     pub const HELLO_ACK: Duration = Duration::from_secs(20);
     /// Host: `SESSION_REQUEST` after `HELLO_ACK`, restarted at `PAIR_ACCEPT` / `PAIR_REJECT`.
     pub const SESSION_REQUEST: Duration = Duration::from_secs(60);
+    /// Host: `PAIR_REQUEST` after `HELLO_ACK` from a key it does not pin. The
+    /// client sends it the moment `HELLO_ACK` checks out, so one round trip,
+    /// the bound the client gives its own `HELLO_ACK` ([`HELLO_ACK`]); a
+    /// stranger past `HELLO` holds its signaling slot no longer than that
+    /// before its pairing is asked (signal-protocol-1).
+    pub const PAIR_REQUEST: Duration = HELLO_ACK;
     /// Host: the pairing and session popups.
     pub const POPUP: Duration = Duration::from_secs(60);
     /// Client: `PAIR_ACCEPT` / `PAIR_REJECT` after `PAIR_REQUEST` (the host popup's 60 s + Tor).
@@ -284,6 +290,13 @@ pub enum AuditEvent {
         declared_name: String,
         /// A [`messages::pair_reject`] code.
         reason: u16,
+        /// The refusal is one any key gets ([`PairRefusal::HostRateLimited`]):
+        /// logged in the host-wide line of its reason, without the device, so a
+        /// key made fresh for every attempt cannot write a line each
+        /// (core-storage-1).
+        ///
+        /// [`PairRefusal::HostRateLimited`]: crate::pairing::PairRefusal::HostRateLimited
+        host_wide: bool,
     },
     /// A paired device asked for a session.
     SessionRequested {
@@ -434,14 +447,20 @@ impl HandshakeAudit for NoAudit {
 /// logged locally", §B.8.13 field rules).
 ///
 /// Every event is one line, except the rejects a peer can provoke without a
-/// human in the loop — `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` and
-/// `SESSION_REJECT{BUSY}` — which are rate-aggregated the way the plan
+/// human in the loop — `PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}`,
+/// `SESSION_REJECT{BUSY}` and the unattended refusals before a charge
+/// ([`HostAudit::aggregates_session_reject`]) — which are rate-aggregated the way the plan
 /// aggregates pre-PAKE rejects: one line per (device, reason) per
 /// [`RejectAggregator::WINDOW`], stamped with the first occurrence and
 /// carrying `count`, so one key cannot fill the log at the circuit rate. A
-/// bucket is written once its window closed, at the next recorded event, at
-/// [`HostAudit::flush`], or when the last handle is dropped — the CLI keeps
-/// one `Arc<HostAudit>` for the host's lifetime.
+/// refusal that any key gets (the host-wide pairing bucket empty) is counted
+/// in one host-wide line per reason and window instead, without a device and
+/// with the number of `distinct` keys, so fresh keys cannot either; and at
+/// most [`RejectAggregator::MAX_DEVICE_BUCKETS`] devices have a line of their
+/// own per window (core-storage-1). A bucket is written once its window
+/// closed, at the next recorded event, at [`HostAudit::flush`], or when the
+/// last handle is dropped — the CLI keeps one `Arc<HostAudit>` for the host's
+/// lifetime.
 pub struct HostAudit {
     log: Arc<SessionLog>,
     epoch: std::time::Instant,
@@ -495,6 +514,29 @@ impl HostAudit {
         )
     }
 
+    /// Whether a session reject with `reason` is aggregated rather than written
+    /// per stream: the attended `BUSY` of the session limiter, and the
+    /// unattended refusals of a request before its PAKE is charged (the gate,
+    /// the host-wide budgets, a record or a charge that cannot be used), which
+    /// a paired key can provoke at the circuit rate (signal-protocol-2).
+    /// `NOT_GRANTED` and `NOT_YET_ACTIVE` can also follow a PAKE that
+    /// succeeded; that attempt has its own `unattended_auth_succeeded` line.
+    #[must_use]
+    pub const fn aggregates_session_reject(reason: u16) -> bool {
+        use messages::reject;
+        matches!(
+            reason,
+            reject::BUSY
+                | reject::NOT_GRANTED
+                | reject::LOCKED_OUT
+                | reject::HARD_LOCKED
+                | reject::UA_BUSY
+                | reject::UNSUPPORTED_SUITE
+                | reject::NOT_YET_ACTIVE
+                | reject::SUSPENDED
+        )
+    }
+
     fn mono(&self) -> Duration {
         self.epoch.elapsed()
     }
@@ -512,12 +554,16 @@ impl HostAudit {
         name: fn(u16) -> &'static str,
     ) {
         for a in closed {
-            self.write(
-                SessionRecord::at(a.first_at, event)
-                    .device(a.device)
-                    .detail(name(a.reason))
-                    .count(a.count),
-            );
+            let mut record = SessionRecord::at(a.first_at, event)
+                .detail(name(a.reason))
+                .count(a.count);
+            if let Some(device) = a.device {
+                record = record.device(device);
+            }
+            if let Some(distinct) = a.distinct {
+                record = record.distinct(distinct);
+            }
+            self.write(record);
         }
     }
 
@@ -556,11 +602,20 @@ impl HandshakeAudit for HostAudit {
             AuditEvent::PairAccepted { device, label } => {
                 SessionRecord::now(SessionEvent::PairAccepted).peer(device, label)
             }
-            AuditEvent::PairRejected { device, reason, .. }
-                if Self::aggregates_pair_reject(reason) =>
-            {
-                let closed =
-                    lock(&self.pair_rejects).note(device, reason, self.mono(), trusted::unix_now());
+            AuditEvent::PairRejected {
+                device,
+                reason,
+                host_wide,
+                ..
+            } if Self::aggregates_pair_reject(reason) => {
+                let (mono, wall) = (self.mono(), trusted::unix_now());
+                let mut rejects = lock(&self.pair_rejects);
+                let closed = if host_wide {
+                    rejects.note_host_wide(device, reason, mono, wall)
+                } else {
+                    rejects.note(device, reason, mono, wall)
+                };
+                drop(rejects);
                 self.emit(
                     SessionEvent::PairRejected,
                     closed,
@@ -613,14 +668,12 @@ impl HandshakeAudit for HostAudit {
                     None => record,
                 }
             }
-            AuditEvent::SessionDenied {
-                device,
-                reason: messages::reject::BUSY,
-                ..
-            } => {
+            AuditEvent::SessionDenied { device, reason, .. }
+                if Self::aggregates_session_reject(reason) =>
+            {
                 let closed = lock(&self.session_denials).note(
                     device,
-                    messages::reject::BUSY,
+                    reason,
                     self.mono(),
                     trusted::unix_now(),
                 );

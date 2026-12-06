@@ -300,6 +300,8 @@ pub(crate) fn reason_name(code: u16) -> &'static str {
         reason::LOCKED => "locked",
         reason::CAPTURE_STOPPED => "capture_stopped",
         reason::NOT_LIVE => "not_live",
+        reason::UNREADABLE => "unreadable",
+        reason::NOT_SHARED => "not_shared",
         _ => "unknown",
     }
 }
@@ -753,7 +755,7 @@ mod tests {
         );
         assert_eq!(turned_off_names(caps::BROWSE | caps::CHAT), "browse_files");
         assert_eq!(turned_off_names(caps::CHAT), "");
-        for code in 1..=22 {
+        for code in 1..=24 {
             assert_ne!(reason_name(code), "unknown", "{code}");
         }
         assert_eq!(reason_name(999), "unknown");

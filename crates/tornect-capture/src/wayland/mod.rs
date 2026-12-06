@@ -39,9 +39,10 @@ pub use self::portal::Bus;
 use self::portal::{Call, Opened, Portal, ScrollAxis, Setup};
 use crate::{CaptureError, Frame, VideoSource};
 
-/// How long [`WaylandOptions::new`] gives the user to answer the dialog: about
-/// what `tornect connect` waits for the host's first picture.
-pub const DIALOG_WAIT: Duration = Duration::from_secs(30);
+/// How long [`WaylandOptions::new`] gives the user to answer the dialog:
+/// [`crate::OPEN_DIALOG_WAIT`], derived from the viewer's bind wait
+/// ([`crate::MEDIA_BIND_WAIT`]) so that it ends before the viewer gives up.
+pub const DIALOG_WAIT: Duration = crate::OPEN_DIALOG_WAIT;
 
 /// How long PipeWire may take, once the portal has started, to agree on a
 /// picture format.

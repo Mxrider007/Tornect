@@ -167,6 +167,9 @@ struct InFlight {
     cancel: Arc<Latch>,
     charged: Arc<AtomicBool>,
     settled: Arc<Latch>,
+    /// This admission's entry in `Budgets::challenges`, taken back if the
+    /// request ends before its charge.
+    admitted_at: Instant,
 }
 
 impl InFlight {
@@ -176,11 +179,17 @@ impl InFlight {
     }
 
     /// Settle this handshake's charge, then let a pre-empting stream charge.
+    /// A settle that could not be written still settled the charge in memory
+    /// (its write is owed, unattended-auth-1), so `settled` is set either way;
+    /// the error is said here, the callers go on.
     fn settle(
         &self,
         outcome: Settle,
     ) -> Result<Option<tornect_core::unattended::grant::FailSummary>, LimiterError> {
         let settled = self.limiter.settle(&self.device, outcome);
+        if let Err(e) = &settled {
+            settle_failed(&self.device, e);
+        }
         self.settled.set();
         settled
     }
@@ -198,7 +207,8 @@ impl Drop for InFlight {
         // unwinding in `AwaitKe3`) settles here as a lost stream; left pending,
         // the charge would refuse every request of this device until the next
         // load settles it (§B.8.5.1).
-        if self.charged.load(Ordering::SeqCst)
+        let charged = self.charged.load(Ordering::SeqCst);
+        if charged
             && !self.settled.is_set()
             && let Err(e) = self
                 .limiter
@@ -208,6 +218,13 @@ impl Drop for InFlight {
         }
         self.settled.set();
         if let Ok(mut b) = self.budgets.lock() {
+            // §B.8.5.2 budgets `AUTH_CHALLENGE`s per minute: a request that
+            // ended before its charge sent none, and gives its place back
+            // (unattended-auth-1). Uncharged requests used to fill the minute
+            // and turn every grantee away `UA_BUSY`.
+            if !charged && let Some(i) = b.challenges.iter().position(|t| *t == self.admitted_at) {
+                b.challenges.swap_remove(i);
+            }
             // Only clear the entry if it is still ours: a pre-empting stream has
             // already installed its own.
             if b.in_flight
@@ -217,6 +234,21 @@ impl Drop for InFlight {
                 b.in_flight.remove(&self.device);
             }
         }
+    }
+}
+
+/// Say why a settle failed. A store that could not take it is a warning: the
+/// charge is settled in memory, its write owed (unattended-auth-1). A grant
+/// gone meanwhile (revoked during the handshake) or a store no longer loaded
+/// is routine; below WARN no device is named.
+fn settle_failed(device: &DeviceId, e: &LimiterError) {
+    match e {
+        LimiterError::Store(_) => tracing::warn!(
+            peer = ?device,
+            error = %e,
+            "the charge was settled but its store write failed; the write is owed"
+        ),
+        _ => tracing::debug!(error = %e, "the charge was not settled"),
     }
 }
 
@@ -665,6 +697,7 @@ impl UnattendedAuth {
                 cancel,
                 charged,
                 settled,
+                admitted_at: now,
             },
             preempted,
         }
@@ -943,6 +976,11 @@ impl UnattendedAuth {
                 )));
             }
         };
+
+        // Past the gate, the budgets and every check that needs no charge: the
+        // request counts as seen and is logged now (signal-protocol-2), before
+        // its charge's own line.
+        (ctx.seen)();
 
         // ---- charge (write-ahead, fsynced) — only then may KE2 be written ----
         let charged = match self.limiter.charge(&device) {
@@ -1577,11 +1615,25 @@ mod tests {
         }
     }
 
+    /// The `UnattendedContext::seen` of a request nobody watches.
+    static UNSEEN: fn() = || {};
+
     async fn run(
         env: &Env,
         password: &str,
         block: &dyn crate::consent::BlockWindow,
         allow: &dyn crate::consent::LocalAllow,
+    ) -> (Result<UnattendedVerdict, HandshakeError>, Option<Vec<u8>>) {
+        run_watched(env, password, block, allow, &UNSEEN).await
+    }
+
+    /// [`run`], telling `seen` when the hook counts the request as seen.
+    async fn run_watched(
+        env: &Env,
+        password: &str,
+        block: &dyn crate::consent::BlockWindow,
+        allow: &dyn crate::consent::LocalAllow,
+        seen: &(dyn Fn() + Sync),
     ) -> (Result<UnattendedVerdict, HandshakeError>, Option<Vec<u8>>) {
         let device_pk = *env.device.public_key_bytes();
         let ctx_bytes = auth::context(&TH_REQ, auth::SUITE_OPAQUE, intent::SESSION);
@@ -1611,6 +1663,7 @@ mod tests {
                 local_allow: allow,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen,
             })
             .await;
         let k = client_key.lock().unwrap().clone();
@@ -1670,6 +1723,7 @@ mod tests {
                 local_allow: &allow,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
             })
             .await
             .expect("admin exchange completes")
@@ -2212,6 +2266,7 @@ mod tests {
                     local_allow: &DenyAll,
                     activity: &crate::fsm::host::NoSession,
                     audit: &crate::fsm::NoAudit,
+                    seen: &UNSEEN,
                 })
                 .await
         };
@@ -2295,6 +2350,7 @@ mod tests {
                         local_allow: &DenyAll,
                         activity: &crate::fsm::host::NoSession,
                         audit: &crate::fsm::NoAudit,
+                        seen: &UNSEEN,
                     })
                     .await;
                 match verdict {
@@ -2404,6 +2460,7 @@ mod tests {
                     local_allow: &DenyAll,
                     activity: &crate::fsm::host::NoSession,
                     audit: &crate::fsm::NoAudit,
+                    seen: &UNSEEN,
                 })
                 .await
         };
@@ -2546,6 +2603,7 @@ mod tests {
                 local_allow: &held,
                 activity: &crate::fsm::host::NoSession,
                 audit: &audit,
+                seen: &UNSEEN,
             });
             // Bounded: without the watch the held window never ends.
             let (verdict, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -2618,6 +2676,30 @@ mod tests {
         assert_eq!(r.reason, reject::UA_BUSY);
     }
 
+    /// unattended-auth-1 (the verifier's note 1): the host-wide minute of
+    /// §B.8.5.2 budgets `AUTH_CHALLENGE`s, so a request that ends before its
+    /// charge gives its place back. Ten of them (here: a charge of the device
+    /// still pending) used to fill the minute, and every grantee was then
+    /// answered `UA_BUSY` with nothing charged.
+    #[tokio::test]
+    async fn requests_refused_before_their_charge_leave_the_minute_alone() {
+        let env = env(PW);
+        env.auth.limiter.charge(&env.device).expect("charge");
+        for _ in 0..budget::MAX_PER_MINUTE {
+            let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+            let UnattendedVerdict::Reject(r) = verdict.unwrap() else {
+                panic!("a request on top of a pending charge ran the PAKE");
+            };
+            assert_eq!(r.reason, reject::UA_BUSY);
+        }
+        env.auth
+            .limiter
+            .settle(&env.device, Settle::Fail(FailKind::Disconnected))
+            .expect("settle");
+        let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+        assert_accepted(verdict, "a request after ten that were not charged");
+    }
+
     /// A handshake whose task goes away while it is charged (the stream's
     /// task cancelled, hosting stopped) settles its charge as a failure when
     /// it is dropped. Its charge used to stay pending until the host
@@ -2658,6 +2740,7 @@ mod tests {
             local_allow: &DenyAll,
             activity: &crate::fsm::host::NoSession,
             audit: &crate::fsm::NoAudit,
+            seen: &UNSEEN,
         });
         tokio::select! {
             _ = handshake => panic!("the hanging exchange cannot end the handshake"),
@@ -2731,6 +2814,7 @@ mod tests {
                 local_allow: &DenyAll,
                 activity: &crate::fsm::host::NoSession,
                 audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
             })
             .await
             .unwrap();
@@ -2772,6 +2856,7 @@ mod tests {
                         local_allow: &DenyAll,
                         activity: &crate::fsm::host::NoSession,
                         audit: &crate::fsm::NoAudit,
+                        seen: &UNSEEN,
                     })
                     .await,
                 None::<Vec<u8>>,
@@ -2781,6 +2866,55 @@ mod tests {
             panic!("expected Reject");
         };
         assert_eq!(r.reason, reject::UNSUPPORTED_SUITE);
+    }
+
+    /// signal-protocol-2: the hook counts a request as seen (the host then
+    /// touches the device and writes its `session_requested` line) once it
+    /// passed the gate and the budgets, right before its charge, and never a
+    /// request the gate refused: those leave their aggregated refusal only.
+    #[tokio::test]
+    async fn a_request_is_seen_once_past_the_gate_and_never_before() {
+        let env = env(PW);
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let count = || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let caps = Caps::default();
+        let req = request(2, None);
+        struct NeverCalled;
+        impl crate::fsm::AuthExchange for NeverCalled {
+            fn challenge<'a>(
+                &'a mut self,
+                _: AuthChallenge,
+            ) -> BoxFuture<'a, Result<(AuthResponse, [u8; 32]), HandshakeError>> {
+                panic!("the PAKE ran for a request the gate refused");
+            }
+        }
+        let verdict = env
+            .auth
+            .handle(UnattendedContext {
+                device: env.device,
+                label: "Laptop",
+                request: &req,
+                th_after_request: TH_REQ,
+                host_pk: HOST_PK,
+                host_caps: &caps,
+                exchange: &mut NeverCalled,
+                block_window: &TimerOnlyWindow,
+                local_allow: &DenyAll,
+                activity: &crate::fsm::host::NoSession,
+                audit: &crate::fsm::NoAudit,
+                seen: &count,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(verdict, UnattendedVerdict::Reject(_)));
+        assert_eq!(seen.load(Ordering::SeqCst), 0, "refused at the gate");
+
+        let (verdict, _) = run_watched(&env, PW, &TimerOnlyWindow, &DenyAll, &count).await;
+        assert_accepted(verdict, "the granted device");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "seen once");
     }
 
     /// Design `direct` §8.2, decision M1-86: with a transport knob the grant's

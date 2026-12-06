@@ -38,6 +38,23 @@ pub mod wayland;
 pub mod x11;
 
 pub use synthetic::{TestCard, TestScreens};
+
+/// How long a viewer waits for the host's answer to its media bind (the
+/// host's proof, then its `BindOk`): the host's source may first wait for
+/// a person at the desktop ([`OPEN_DIALOG_WAIT`], the Wayland screen-sharing
+/// dialog), then for its first picture, over Tor round trips. The two are
+/// one pair (finding session-media-1): the host's dialog wait is derived
+/// from this, so it always ends first.
+pub const MEDIA_BIND_WAIT: Duration = Duration::from_secs(90);
+
+/// What the viewer's bind wait keeps beyond the host's dialog wait: the
+/// host's first picture (10 s at most) and a few Tor round trips.
+pub const AFTER_DIALOG_MARGIN: Duration = Duration::from_secs(15);
+
+/// How long a source's open may wait for a person to answer the desktop's
+/// screen-sharing dialog: [`MEDIA_BIND_WAIT`] less [`AFTER_DIALOG_MARGIN`].
+pub const OPEN_DIALOG_WAIT: Duration =
+    Duration::from_secs(MEDIA_BIND_WAIT.as_secs() - AFTER_DIALOG_MARGIN.as_secs());
 pub use tornect_input::{Ratio, Rect, View};
 
 /// The most monitors a [`Layout`] lists (the media stream's

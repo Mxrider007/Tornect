@@ -56,6 +56,17 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>>;
     /// Store (or overwrite) a secret.
     fn put(&self, name: &str, secret: &[u8]) -> Result<()>;
+    /// Store a secret only if none is stored under `name` yet; whether it
+    /// was stored. The file store makes this atomic between processes, so
+    /// two first starts at once keep one identity (audit core-storage-4);
+    /// the default checks first, then puts.
+    fn put_new(&self, name: &str, secret: &[u8]) -> Result<bool> {
+        if self.contains(name)? {
+            return Ok(false);
+        }
+        self.put(name, secret)?;
+        Ok(true)
+    }
     /// Delete a secret; returns whether it existed.
     fn delete(&self, name: &str) -> Result<bool>;
     /// Whether a secret exists.
@@ -100,6 +111,17 @@ impl FileSecretStore {
         }
         Ok(self.dir.join(format!("{name}.secret")))
     }
+
+    /// A temporary file beside `path` that no other write uses: this
+    /// process's id and a counter, so two processes (or threads) writing
+    /// the same secret at once never write into one file.
+    fn temporary_for(path: &Path) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = path.file_name().map(ToOwned::to_owned).unwrap_or_default();
+        name.push(format!(".{}-{n}.tmp", std::process::id()));
+        path.with_file_name(name)
+    }
 }
 
 impl SecretStore for FileSecretStore {
@@ -115,10 +137,33 @@ impl SecretStore for FileSecretStore {
     fn put(&self, name: &str, secret: &[u8]) -> Result<()> {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
-        let tmp = path.with_extension("secret.tmp");
+        replace_via(&path, &Self::temporary_for(&path), secret)
+    }
+
+    /// The secret is written whole to a temporary file first, then linked
+    /// under its name, which fails if the name is taken: a reader never
+    /// sees half a secret, and of two writers exactly one stores it. Where
+    /// the file system has no hard links, the check and the rename are two
+    /// steps, as [`SecretStore::put_new`]'s default.
+    fn put_new(&self, name: &str, secret: &[u8]) -> Result<bool> {
+        let path = self.path_for(name)?;
+        create_private_dir(&self.dir)?;
+        let tmp = Self::temporary_for(&path);
         write_private_file(&tmp, secret)?;
-        fs_err::rename(&tmp, &path)?;
-        Ok(())
+        let linked = std::fs::hard_link(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => {
+                sync_parent(&path);
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(_) if path.exists() => Ok(false),
+            Err(_) => {
+                self.put(name, secret)?;
+                Ok(true)
+            }
+        }
     }
 
     fn delete(&self, name: &str) -> Result<bool> {
@@ -177,9 +222,20 @@ pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         ))
     })?;
     name.push(".tmp");
-    let tmp = path.with_file_name(name);
-    write_private_file(&tmp, bytes)?;
-    fs_err::rename(&tmp, path)?;
+    replace_via(path, &path.with_file_name(name), bytes)
+}
+
+/// [`write_private_file_atomic`] through the temporary file `tmp`.
+fn replace_via(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<()> {
+    write_private_file(tmp, bytes)?;
+    fs_err::rename(tmp, path)?;
+    sync_parent(path);
+    Ok(())
+}
+
+/// On Unix, sync the directory holding `path`, so a rename or a link into
+/// it survives a power loss.
+fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() {
@@ -190,7 +246,8 @@ pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         let _ = d.sync_all();
     }
-    Ok(())
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn seed_from(store: &dyn SecretStore, name: &str) -> Result<Option<Zeroizing<[u8; 32]>>> {
@@ -211,23 +268,42 @@ fn seed_from(store: &dyn SecretStore, name: &str) -> Result<Option<Zeroizing<[u8
 /// Load the host identity, generating and persisting one on first run.
 ///
 /// Returns the identity and whether it was freshly created.
+///
+/// Two first starts at once keep one identity: the new seed is stored only
+/// if none is yet ([`SecretStore::put_new`]); the start that comes second
+/// loads the first one's (audit core-storage-4).
 pub fn load_or_create_host_identity(store: &dyn SecretStore) -> Result<(HostIdentity, bool)> {
     if let Some(seed) = seed_from(store, HOST_IDENTITY_SEED)? {
         return Ok((HostIdentity::from_seed(&seed), false));
     }
     let host = HostIdentity::generate()?;
-    store.put(HOST_IDENTITY_SEED, host.seed().as_slice())?;
-    Ok((host, true))
+    if store.put_new(HOST_IDENTITY_SEED, host.seed().as_slice())? {
+        return Ok((host, true));
+    }
+    let seed = seed_from(store, HOST_IDENTITY_SEED)?.ok_or_else(|| lost(HOST_IDENTITY_SEED))?;
+    Ok((HostIdentity::from_seed(&seed), false))
 }
 
-/// Load this machine's device identity, generating and persisting one on first run.
+/// Load this machine's device identity, generating and persisting one on first run
+/// (once, as [`load_or_create_host_identity`]).
 pub fn load_or_create_device_identity(store: &dyn SecretStore) -> Result<(DeviceIdentity, bool)> {
     if let Some(seed) = seed_from(store, DEVICE_IDENTITY_SEED)? {
         return Ok((DeviceIdentity::from_seed(&seed), false));
     }
     let dev = DeviceIdentity::generate()?;
-    store.put(DEVICE_IDENTITY_SEED, dev.seed().as_slice())?;
-    Ok((dev, true))
+    if store.put_new(DEVICE_IDENTITY_SEED, dev.seed().as_slice())? {
+        return Ok((dev, true));
+    }
+    let seed = seed_from(store, DEVICE_IDENTITY_SEED)?.ok_or_else(|| lost(DEVICE_IDENTITY_SEED))?;
+    Ok((DeviceIdentity::from_seed(&seed), false))
+}
+
+/// A seed another start stored and then was gone before it could be read.
+fn lost(name: &str) -> CoreError {
+    CoreError::CorruptKey {
+        name: name.to_owned(),
+        reason: "stored by another start, then removed before it could be read".to_owned(),
+    }
 }
 
 /// Replace the host identity with a fresh one ("Rotate ID", `docs/PLAN.md` §B.6).
@@ -307,6 +383,85 @@ mod tests {
         assert_ne!(h3.id(), h1.id());
         let (h4, _) = load_or_create_host_identity(&store).unwrap();
         assert_eq!(h4.id(), h3.id());
+    }
+
+    /// Audit core-storage-4: two first starts at once (a double-click
+    /// Explorer registered twice) each find no seed. Both must end with the
+    /// one identity on disk, and only one of them says it created it. Before,
+    /// both generated a seed and wrote the same `<name>.secret.tmp`: one
+    /// rename failed (NotFound), or a process kept and published a seed the
+    /// file no longer held.
+    #[test]
+    fn first_run_identity_is_created_once_under_contention() {
+        use std::sync::{Arc, Barrier};
+        const RACERS: usize = 8;
+        for round in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let keys = dir.path().join("keys");
+            let barrier = Arc::new(Barrier::new(RACERS));
+            let racers: Vec<_> = (0..RACERS)
+                .map(|_| {
+                    let (keys, barrier) = (keys.clone(), Arc::clone(&barrier));
+                    std::thread::spawn(move || {
+                        let store = FileSecretStore::open(&keys).unwrap();
+                        barrier.wait();
+                        let host = load_or_create_host_identity(&store)
+                            .map(|(h, created)| (h.id(), created))
+                            .map_err(|e| e.to_string());
+                        let device = load_or_create_device_identity(&store)
+                            .map(|(d, created)| (d.id(), created))
+                            .map_err(|e| e.to_string());
+                        (host, device)
+                    })
+                })
+                .collect();
+            let results: Vec<_> = racers.into_iter().map(|t| t.join().unwrap()).collect();
+            let store = FileSecretStore::open(&keys).unwrap();
+            let (on_disk, _) = load_or_create_host_identity(&store).unwrap();
+            let (device_on_disk, _) = load_or_create_device_identity(&store).unwrap();
+            let mut host_created = 0;
+            let mut device_created = 0;
+            for (host, device) in results {
+                let (id, created) = host.unwrap_or_else(|e| panic!("round {round}: {e}"));
+                assert_eq!(id, on_disk.id(), "round {round}: a host ID not on disk");
+                host_created += usize::from(created);
+                let (id, created) = device.unwrap_or_else(|e| panic!("round {round}: {e}"));
+                assert_eq!(
+                    id,
+                    device_on_disk.id(),
+                    "round {round}: a device not on disk"
+                );
+                device_created += usize::from(created);
+            }
+            assert_eq!(host_created, 1, "round {round}");
+            assert_eq!(device_created, 1, "round {round}");
+            let left: Vec<_> = std::fs::read_dir(&keys)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.ends_with(".secret"))
+                .collect();
+            assert!(left.is_empty(), "round {round}: left behind {left:?}");
+        }
+    }
+
+    /// Audit core-storage-4, the review's note on `put`: a stale temporary
+    /// file of an earlier crash under the old fixed name is not in the way,
+    /// and a put leaves no temporary file behind.
+    #[test]
+    fn put_writes_through_a_unique_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        // The old fixed name, taken by a directory: a write through it fails.
+        std::fs::create_dir(dir.path().join("a.secret.tmp")).unwrap();
+        store.put("a", b"secret").unwrap();
+        assert_eq!(store.get("a").unwrap().unwrap().as_slice(), b"secret");
+        store.put("a", b"changed").unwrap();
+        assert_eq!(store.get("a").unwrap().unwrap().as_slice(), b"changed");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     #[test]

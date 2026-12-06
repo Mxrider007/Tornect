@@ -185,6 +185,8 @@ struct TestBackend {
     requests: Mutex<Vec<SourceRequest>>,
     /// The card's size; `None` for 256×96.
     card: Option<(u32, u32)>,
+    /// Times the host said an open was slow ([`MediaBackend::open_is_slow`]).
+    slow_opens: AtomicUsize,
 }
 
 /// The desktop's dialog: up until `cancel` turns `true` (then `true`), or for
@@ -232,6 +234,10 @@ impl MediaBackend for TestBackend {
             stalled: Arc::clone(&self.stalled),
             recycled: Arc::clone(&self.recycled),
         }))
+    }
+
+    fn open_is_slow(&self, _: &str) {
+        self.slow_opens.fetch_add(1, Ordering::SeqCst);
     }
 
     fn open_injector(&self) -> Option<Box<dyn InputSink>> {
@@ -2222,6 +2228,40 @@ async fn a_session_that_ends_while_its_source_opens_ends_the_open() {
             "the open was left to run out its time"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Finding session-media-1: an open still running after the host's notice
+/// (on Wayland, the desktop's dialog waiting for a person) is said once,
+/// through the backend's `open_is_slow`, and the same open runs on: it is
+/// not started again, and the stream binds once it is done. An open quicker
+/// than the notice is not said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_open_is_said_once_and_left_to_finish() {
+    for (open_for, said) in [(Duration::from_millis(700), 1), (Duration::ZERO, 0)] {
+        let backend = TestBackend {
+            open_for: Some(open_for),
+            ..TestBackend::default()
+        };
+        let rig = rig_with(
+            backend,
+            MediaLimits {
+                slow_open_notice: Duration::from_millis(150),
+                ..MediaLimits::default()
+            },
+        );
+        let (_, binding) = start(&rig.host, 94, SessionMode::Control);
+        let (mut client, served) = connect(&rig.host);
+        let bound = tokio::time::timeout(WAIT, bind_raw(&mut client, &binding)).await;
+        assert!(bound.is_ok(), "no BindOk after the open");
+        assert_eq!(
+            rig.backend.slow_opens.load(Ordering::SeqCst),
+            said,
+            "{open_for:?}"
+        );
+        assert_eq!(rig.backend.sources.load(Ordering::SeqCst), 1, "one open");
+        drop(client);
+        let _ = tokio::time::timeout(WAIT, served).await;
     }
 }
 

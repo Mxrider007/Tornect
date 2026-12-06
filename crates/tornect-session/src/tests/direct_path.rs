@@ -39,7 +39,7 @@ const LAN: TransportPolicy = TransportPolicy::LanOnly;
 
 /// The app's bind wait for the media stream (`MEDIA_BIND_WAIT`, the direct
 /// design §4 "Constants"): what the caller gives [`DirectMedia::bind`].
-const BIND_WAIT: Duration = Duration::from_secs(30);
+const BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
 /// The default punch window (`network.punch_timeout_ms`).
 const PUNCH: Duration = Duration::from_secs(4);
@@ -453,7 +453,7 @@ fn direct(choice: PathChoice) -> Box<DirectMedia> {
 
 fn tor(choice: &PathChoice) -> (TorWhy, Duration) {
     match choice {
-        PathChoice::Tor { why, elapsed } => (*why, *elapsed),
+        PathChoice::Tor { why, elapsed, .. } => (*why, *elapsed),
         other => panic!("not Tor: {other:?}"),
     }
 }

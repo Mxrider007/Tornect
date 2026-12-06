@@ -4027,7 +4027,9 @@ async fn the_viewer_sends_nothing_its_own_rules_refuse() {
         (key.clone(), reason::DENIED),
         (other_key, reason::DENIED),
         (part, reason::DENIED),
-        (stranger, reason::DENIED),
+        // Outside every place: not shared, not one of Tornect's own
+        // (finding session-services-1).
+        (stranger, reason::NOT_SHARED),
         (own.state_dir.clone(), reason::DENIED),
         (docs.clone(), reason::NOT_A_FILE),
     ];

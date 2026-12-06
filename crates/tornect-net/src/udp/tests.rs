@@ -667,6 +667,59 @@ async fn a_dual_stack_socket_keeps_quinns_family_and_maps_every_ipv4_send() {
     assert_eq!(counters.v4_mapped_sends as usize, sent.len());
 }
 
+/// Finding net-direct-5: on Windows the dual-stack socket's IPv4 sends
+/// carry no source address, quinn's as the raw ones (quinn-udp would put
+/// an `IP_PKTINFO` control message on an `AF_INET6` send to a v4-mapped
+/// destination, a combination never run on a real Windows machine); the
+/// kernel's choice is the source the probes validated. Elsewhere quinn's
+/// IPv4 source passes through, and an IPv4-only socket keeps it everywhere.
+#[test]
+fn quinns_ipv4_source_is_dropped_on_a_windows_dual_stack_socket_only() {
+    let reached = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
+    let peer = addr("192.0.2.7:4000");
+    for dual in [true, false] {
+        let fake = if dual { Fake::dual_stack() } else { Fake::v4() };
+        let gate = ProbeGate::new();
+        let (punch, _tees) = PunchSocket::new(fake.bound(), gate.clone());
+        gate.admit(peer);
+        punch
+            .try_send(&transmit(peer, &quic(1200), reached))
+            .expect("sent");
+        assert_eq!(punch.send_raw(peer, &probe(), reached), RawSend::Sent);
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2, "{dual}");
+        let quinns = if dual && cfg!(windows) { None } else { reached };
+        assert_eq!(sent[0].src_ip, quinns, "dual stack {dual}");
+        assert_eq!(sent[1].src_ip, None, "a raw send's source is the kernel's");
+    }
+}
+
+/// Datagrams handed to quinn from a validated source that are neither
+/// probes nor STUN are counted (`quic_received`): the accepting side's
+/// evidence that the dialler's packets reached it (finding net-direct-5).
+/// Hidden ones, probes and STUN are not.
+#[test]
+fn quic_datagrams_from_validated_sources_are_counted() {
+    let fake = Fake::v4();
+    let gate = ProbeGate::new();
+    let (punch, _tees) = PunchSocket::new(fake.bound(), gate.clone());
+    let peer = addr("192.168.1.20:50000");
+    let stranger = addr("192.168.1.30:50001");
+    gate.admit(peer);
+    let here = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
+    fake.deliver(
+        peer,
+        here,
+        1200,
+        [quic(1200), quic(1200), probe().to_vec()].concat(),
+    );
+    fake.deliver(peer, here, 20, stun(20));
+    fake.deliver(stranger, here, 1200, quic(1200));
+    assert_eq!(recv_now(&punch).len(), 3);
+    let counters = punch.counters();
+    assert_eq!((counters.quic_received, counters.gated), (2, 1));
+}
+
 /// An IPv4-only socket keeps IPv4 as it is and sends no IPv6 at all.
 #[test]
 fn an_ipv4_socket_sends_no_ipv6() {

@@ -11,12 +11,12 @@
 //!   (fresh, replayed, from refused sources, to unoffered addresses),
 //!   responses (to our requests, from the wrong address), reflections of
 //!   our own probes, garbage and the clock. After every step the budgets of
-//!   §7.7 hold: at most four requests, eight responses and 480 bytes to any
-//!   address, 5760 bytes and 64 responses in all; a send only to an admitted
-//!   address; a response only to an authenticated request that came from
-//!   its destination, once per txid, from an offered address (IPv6); per
-//!   datagram fed at most one response and one triggered check, nothing for
-//!   an unauthenticated one, never more than two bytes out per byte in; only
+//!   §7.7 hold: at most four requests and two re-checks, eight responses
+//!   and 560 bytes to any address, 7040 bytes and 64 responses in all; a
+//!   send only to an admitted address; a response only to an authenticated
+//!   request that came from its destination, once per txid, from an
+//!   offered address (IPv6); per datagram fed at most one response and one
+//!   triggered check, nothing for an unauthenticated one, never more than two bytes out per byte in; only
 //!   our own round trips validate, and the gate holds exactly the validated
 //!   addresses.
 //!
@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use tornect_net::checklist::{
-    MAX_PROBE_BYTES, MAX_REQUESTS_PER_TARGET, MAX_RESPONSES, MAX_RESPONSES_PER_SOURCE, MAX_TARGETS,
-    MAX_UNVALIDATED_BYTES,
+    MAX_PROBE_BYTES, MAX_REQUESTS_PER_TARGET, MAX_RESPONSES, MAX_RESPONSES_PER_SOURCE,
+    MAX_RETRIGGERS_PER_TARGET, MAX_TARGETS, MAX_UNVALIDATED_BYTES,
 };
 use tornect_net::probe::{NOISE_LEN, TXID_LEN};
 use tornect_net::udp::PROBE_LEN;
@@ -297,7 +297,7 @@ impl Harness {
         assert!(
             l.requests_to
                 .values()
-                .all(|n| *n <= MAX_REQUESTS_PER_TARGET)
+                .all(|n| *n <= MAX_REQUESTS_PER_TARGET + MAX_RETRIGGERS_PER_TARGET)
         );
         assert!(
             l.responses_to
