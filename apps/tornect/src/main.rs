@@ -32,6 +32,7 @@ mod helper_cmd;
 mod history;
 mod host;
 mod install_cmd;
+mod panic_hot_key;
 mod prompt;
 mod rotate;
 mod secure_screen;

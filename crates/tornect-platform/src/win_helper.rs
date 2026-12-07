@@ -617,6 +617,8 @@ pub(crate) fn watch_panic_chord(pressed: impl FnOnce() + Send + 'static) -> std:
         // An explicit size: std then never reads `RUST_MIN_STACK` (H2).
         .stack_size(256 * 1024)
         .spawn(move || {
+            // Less likely to miss the hook timeout (platform-windows-elevation-2).
+            crate::hotkey::win::raise_priority();
             // SAFETY: the module handle of this executable; the hook
             // procedure lives in it and stays valid while it runs.
             let module = unsafe { GetModuleHandleW(null()) };

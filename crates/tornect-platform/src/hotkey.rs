@@ -27,6 +27,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 /// One press of the panic key, told on the watcher's own thread.
 pub type Pressed = Arc<dyn Fn() + Send + Sync>;
@@ -312,7 +313,10 @@ pub async fn bind(chord: Chord, pressed: Pressed) -> KeyState {
 #[cfg(windows)]
 async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
     match win::watch(chord, pressed) {
-        Ok(()) => KeyState::Bound,
+        Ok(hot_key) => {
+            set_hot_key(hot_key);
+            KeyState::Bound
+        }
         Err(e) => {
             tracing::warn!(error = %e, "the panic key's hook could not be set");
             KeyState::Unavailable
@@ -389,21 +393,26 @@ pub(crate) mod win {
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
     use std::sync::{Mutex, PoisonError, mpsc};
+    use std::time::Instant;
 
-    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_DELETE, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL,
-        VK_LMENU, VK_LSHIFT, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
+        VK_CONTROL, VK_DELETE, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+        VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, EVENT_SYSTEM_DESKTOPSWITCH, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT,
         LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, SetWindowsHookExW, WH_KEYBOARD_LL,
-        WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
-    use super::{Chord, Key, Modifiers, Pressed};
+    use super::{Chord, HotKey, Key, Modifiers, Pressed, Source};
 
     thread_local! {
         /// The chord's modifiers as this thread's hook saw them: the panic
@@ -415,8 +424,12 @@ pub(crate) mod win {
     /// The chord watched: its key and modifiers (set once, before the hook).
     static KEY: AtomicU16 = AtomicU16::new(0);
     static WANT: AtomicU8 = AtomicU8::new(0);
-    /// Where a press is signalled: a thread outside the hook calls `pressed`.
-    static PRESSES: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+    /// Where a press is signalled, with where it came from: a thread outside
+    /// the hook and the message loop acts on it ([`super::Pairing`]).
+    static PRESSES: Mutex<Option<mpsc::Sender<Source>>> = Mutex::new(None);
+    /// The system hot key's id on the hook thread (any value of
+    /// 0x0000..=0xBFFF; the thread registers no other).
+    const HOT_KEY_ID: i32 = 1;
 
     fn vk(key: Key) -> u16 {
         match key {
@@ -535,24 +548,91 @@ pub(crate) mod win {
         });
     }
 
-    pub(super) fn watch(chord: Chord, pressed: Pressed) -> std::io::Result<()> {
+    /// Raise the calling thread to `THREAD_PRIORITY_HIGHEST` (two points
+    /// above its process's class; not `TIME_CRITICAL`, whose base priority
+    /// Microsoft says interferes with the system): a low-level hook that
+    /// misses Windows' timeout is removed without notice, and this thread
+    /// only waits in `GetMessageW` (audit platform-windows-elevation-2). A
+    /// refusal changes nothing else.
+    pub(crate) fn raise_priority() {
+        // SAFETY: plain calls; `GetCurrentThread` is the calling thread's
+        // pseudo-handle, which needs no closing.
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } == 0 {
+            tracing::debug!(
+                error = %std::io::Error::last_os_error(),
+                "the panic key's thread keeps its priority"
+            );
+        }
+    }
+
+    /// Register `chord` as a system hot key of the calling thread
+    /// (`RegisterHotKey` with no window: `WM_HOTKEY` comes to this thread's
+    /// queue), without auto-repeat. It must be unregistered, if ever, from
+    /// this same thread; it lives as long as the thread, which ends with the
+    /// process.
+    fn register_hot_key(chord: Chord) -> HotKey {
+        let modifiers = MOD_NOREPEAT
+            | if chord.ctrl { MOD_CONTROL } else { 0 }
+            | if chord.alt { MOD_ALT } else { 0 }
+            | if chord.shift { MOD_SHIFT } else { 0 };
+        // SAFETY: plain call: no window (the hot key belongs to this
+        // thread), an id in the documented range, a virtual-key code.
+        if unsafe { RegisterHotKey(null_mut(), HOT_KEY_ID, modifiers, u32::from(vk(chord.key))) }
+            != 0
+        {
+            return HotKey::Registered;
+        }
+        // SAFETY: plain call, right after the failed one on this thread.
+        let error = unsafe { GetLastError() };
+        tracing::warn!(
+            error = %std::io::Error::from_raw_os_error(error as i32),
+            "the panic key is not a system hot key: it relies on the keyboard hook alone"
+        );
+        if error == ERROR_HOTKEY_ALREADY_REGISTERED {
+            HotKey::Taken
+        } else {
+            HotKey::Failed
+        }
+    }
+
+    /// Watch for `chord`: the low-level keyboard hook, and, where something
+    /// ends sessions for it ([`super::set_end_only`]), the same chord as a
+    /// system hot key, both on one thread of their own; what the hot key
+    /// became is the answer.
+    pub(super) fn watch(chord: Chord, pressed: Pressed) -> std::io::Result<HotKey> {
         KEY.store(vk(chord.key), Ordering::SeqCst);
         WANT.store(chord.modifier_bits(), Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        *PRESSES.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        *PRESSES.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
         std::thread::Builder::new()
             .name("panic-key".to_owned())
             .spawn(move || {
-                while rx.recv().is_ok() {
-                    pressed();
+                let mut pairing = super::Pairing::default();
+                loop {
+                    let got = match pairing.due() {
+                        Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+                        None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                    };
+                    let acts = match got {
+                        Ok(source) => pairing.feed(source, Instant::now()),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            pairing.tick(Instant::now()).into_iter().collect()
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    };
+                    for act in acts {
+                        super::act(act, &pressed, super::end_only().as_ref());
+                    }
                 }
             })?;
+        let wanted = super::end_only().is_some();
         let (set, hooked) = mpsc::channel();
         std::thread::Builder::new()
             .name("panic-key-hook".to_owned())
             // An explicit size: std then never reads `RUST_MIN_STACK`.
             .stack_size(256 * 1024)
             .spawn(move || {
+                raise_priority();
                 // SAFETY: the module handle of this executable; the hook
                 // procedure lives in it and stays valid while it runs.
                 let module = unsafe { GetModuleHandleW(null()) };
@@ -564,12 +644,24 @@ pub(crate) mod win {
                     return;
                 }
                 forget_on_desktop_switch();
-                let _ = set.send(Ok(()));
+                let hot_key = if wanted {
+                    register_hot_key(chord)
+                } else {
+                    HotKey::NotUsed
+                };
+                let _ = set.send(Ok(hot_key));
                 // SAFETY: all-zero is a valid MSG to fill.
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
-                // The hook runs inside this loop; it ends with the process.
-                // SAFETY: `msg` is writable; any window of this thread.
-                while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {}
+                // The hook runs inside this loop, and the hot key's
+                // `WM_HOTKEY` (a thread message) arrives in it; it ends with
+                // the process.
+                // SAFETY: `msg` is writable; any window of this thread and its
+                // thread messages.
+                while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
+                    if msg.message == WM_HOTKEY && msg.wParam == HOT_KEY_ID as usize {
+                        let _ = tx.send(Source::HotKey);
+                    }
+                }
             })?;
         hooked
             .recv()
@@ -591,11 +683,323 @@ pub(crate) mod win {
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
             {
-                let _ = tx.send(());
+                let _ = tx.send(Source::Hook);
             }
         }
         // SAFETY: passes the event on unchanged, as a hook must.
         unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+}
+
+/// Where a press of the panic key came from (audits premortem-windows-4 and
+/// platform-windows-elevation-2). Windows watches the chord twice: the
+/// low-level keyboard hook, which sees physical keys only (it skips injected
+/// ones) but may miss keys while a window that runs as administrator is in
+/// front; and a system hot key (`RegisterHotKey`), which cannot tell a key a
+/// remote viewer injected from one pressed at the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The keyboard hook: a physical press.
+    Hook,
+    /// The system hot key: a physical or an injected press.
+    HotKey,
+}
+
+/// How close the hook's and the hot key's report of one physical press
+/// are taken to be: both come on key-down, to the same thread (the hook
+/// runs in its message loop, where `WM_HOTKEY` arrives), so a few
+/// milliseconds apart; two presses of the chord are much further apart.
+pub const PAIR_WITHIN: Duration = Duration::from_millis(100);
+
+/// What a press does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// A press of the panic key (`pressed`): every session ends, and a
+    /// second within two seconds turns unattended access off.
+    Press,
+    /// Every session ends, and nothing more (`end_only`).
+    EndOnly,
+}
+
+/// The two paths' reports, made into presses. The hook's report is a
+/// physical press: [`Act::Press`] at once. The hot key's report cannot be
+/// told from an injected key, so it never makes a press: when the hook
+/// reported the same press within [`PAIR_WITHIN`] (before or after), it is
+/// dropped; alone, after [`PAIR_WITHIN`], it is [`Act::EndOnly`]. So one
+/// physical press counts once whichever report arrives first, a remote
+/// viewer's injected chord can only end sessions, and the hot key never
+/// counts toward the second press that turns unattended access off.
+#[derive(Debug, Default)]
+pub struct Pairing {
+    /// The hot key's report waiting for the hook's.
+    hot_key_at: Option<Instant>,
+    /// The hook's last report.
+    hook_at: Option<Instant>,
+}
+
+impl Pairing {
+    /// A report from `source` at `now`: what is due ([`Self::tick`] first,
+    /// then the report's own).
+    pub fn feed(&mut self, source: Source, now: Instant) -> Vec<Act> {
+        let mut acts: Vec<Act> = self.tick(now).into_iter().collect();
+        match source {
+            Source::Hook => {
+                // A hot key's report still waiting is this same press.
+                self.hot_key_at = None;
+                self.hook_at = Some(now);
+                acts.push(Act::Press);
+            }
+            Source::HotKey => {
+                let paired = self
+                    .hook_at
+                    .is_some_and(|at| now.saturating_duration_since(at) <= PAIR_WITHIN);
+                if !paired && self.hot_key_at.is_none() {
+                    self.hot_key_at = Some(now);
+                }
+            }
+        }
+        acts
+    }
+
+    /// When [`Self::tick`] has something to do.
+    #[must_use]
+    pub fn due(&self) -> Option<Instant> {
+        self.hot_key_at.map(|at| at + PAIR_WITHIN)
+    }
+
+    /// The hot key's report the hook did not pair within [`PAIR_WITHIN`]:
+    /// [`Act::EndOnly`].
+    pub fn tick(&mut self, now: Instant) -> Option<Act> {
+        let at = self.hot_key_at?;
+        if now.saturating_duration_since(at) < PAIR_WITHIN {
+            return None;
+        }
+        self.hot_key_at = None;
+        Some(Act::EndOnly)
+    }
+}
+
+/// Do `act`: a press with `pressed`, an end with `end_only` (nothing
+/// without it).
+pub fn act(act: Act, pressed: &Pressed, end_only: Option<&Pressed>) {
+    match act {
+        Act::Press => pressed(),
+        Act::EndOnly => {
+            if let Some(end_only) = end_only {
+                end_only();
+            }
+        }
+    }
+}
+
+/// What ends every session for the system hot key ([`act`]); set by the
+/// host before its panic key is bound, or the hot key is not registered.
+static END_ONLY: std::sync::Mutex<Option<Pressed>> = std::sync::Mutex::new(None);
+
+/// Let the system hot key end every session with `end` (Windows), and
+/// nothing more: set before [`bind`], which registers the hot key only when
+/// this was set.
+pub fn set_end_only(end: Pressed) {
+    *END_ONLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(end);
+}
+
+/// What [`set_end_only`] set.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn end_only() -> Option<Pressed> {
+    END_ONLY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The panic key's second path, the system hot key (Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotKey {
+    /// This system has no second path (not Windows), or none was tried yet.
+    NotApplicable,
+    /// Not registered: nothing ends sessions for it in this host.
+    NotUsed,
+    /// Registered: a second path.
+    Registered,
+    /// Another program holds the chord as its own hot key.
+    Taken,
+    /// Windows refused it for another reason.
+    Failed,
+}
+
+/// This process's system hot key.
+static HOT_KEY: AtomicU8 = AtomicU8::new(0);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn set_hot_key(hot_key: HotKey) {
+    HOT_KEY.store(
+        match hot_key {
+            HotKey::NotApplicable => 0,
+            HotKey::NotUsed => 1,
+            HotKey::Registered => 2,
+            HotKey::Taken => 3,
+            HotKey::Failed => 4,
+        },
+        Ordering::SeqCst,
+    );
+}
+
+/// What became of this process's system hot key.
+#[must_use]
+pub fn hot_key() -> HotKey {
+    match HOT_KEY.load(Ordering::SeqCst) {
+        1 => HotKey::NotUsed,
+        2 => HotKey::Registered,
+        3 => HotKey::Taken,
+        4 => HotKey::Failed,
+        _ => HotKey::NotApplicable,
+    }
+}
+
+/// The readiness row "Panic key" (§B.8.7.4) from the key's `state` and its
+/// system `hot_key`: bound with every path this system has is green; bound
+/// to the Windows keyboard hook alone warns, in words that say which path
+/// is live and what that misses; not bound fails, as before (badge only).
+#[must_use]
+pub fn probe(state: KeyState, hot_key: HotKey) -> tornect_core::unattended::readiness::Probe {
+    use tornect_core::unattended::readiness::Probe;
+    const MISSES: &str = "so it may do nothing while a window that runs as administrator is in \
+         front (the Stop button always works)";
+    match (state, hot_key) {
+        (KeyState::Bound, HotKey::NotApplicable | HotKey::Registered) => Probe::Ok,
+        (KeyState::Bound, HotKey::NotUsed) => {
+            Probe::Warn(format!("bound to the keyboard hook only, {MISSES}"))
+        }
+        (KeyState::Bound, HotKey::Taken) => Probe::Warn(format!(
+            "bound to the keyboard hook only: another program holds its keys as a shortcut, \
+             {MISSES}"
+        )),
+        (KeyState::Bound, HotKey::Failed) => Probe::Warn(format!(
+            "bound to the keyboard hook only: Windows refused it as a system hot key, {MISSES}"
+        )),
+        (KeyState::NotTried | KeyState::Unavailable, _) => Probe::Fail(state.row().to_owned()),
+    }
+}
+
+/// The two paths of the panic key, tested on every system (premortem-windows-4).
+#[cfg(test)]
+mod hot_key_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use tornect_core::unattended::readiness::{MAX_PROBE_MESSAGE, Probe};
+
+    use super::*;
+
+    /// A callback that counts its calls.
+    fn counter() -> (Pressed, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&n);
+        (
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+            n,
+        )
+    }
+
+    /// The reports at `ms` milliseconds from a start, through [`Pairing`]
+    /// as the watcher's thread runs it (a tick when one is due, before the
+    /// next report and at the end); the presses and ends made.
+    fn run(reports: &[(Source, u64)]) -> (usize, usize) {
+        let (pressed, presses) = counter();
+        let (end, ends) = counter();
+        let start = Instant::now();
+        let mut pairing = Pairing::default();
+        for (source, ms) in reports {
+            let now = start + Duration::from_millis(*ms);
+            if let Some(due) = pairing.due().filter(|due| *due <= now)
+                && let Some(a) = pairing.tick(due)
+            {
+                act(a, &pressed, Some(&end));
+            }
+            for a in pairing.feed(*source, now) {
+                act(a, &pressed, Some(&end));
+            }
+        }
+        if let Some(due) = pairing.due()
+            && let Some(a) = pairing.tick(due)
+        {
+            act(a, &pressed, Some(&end));
+        }
+        (presses.load(Ordering::SeqCst), ends.load(Ordering::SeqCst))
+    }
+
+    /// The hot key only ever ends sessions: it never makes a press, whose
+    /// second within two seconds turns unattended access off; the hook
+    /// always does. One physical press both report is one press, in either
+    /// order.
+    #[test]
+    fn the_hot_key_only_ends_sessions_and_the_hook_counts() {
+        use Source::{Hook, HotKey};
+        for (reports, want) in [
+            (&[(HotKey, 0), (HotKey, 700)][..], (0, 2)),
+            (&[(Hook, 0), (Hook, 700)][..], (2, 0)),
+            (&[(Hook, 0), (HotKey, 3)][..], (1, 0)),
+            (&[(HotKey, 0), (Hook, 3)][..], (1, 0)),
+            (
+                &[(HotKey, 0), (Hook, 3), (Hook, 700), (HotKey, 702)][..],
+                (2, 0),
+            ),
+            (&[(Hook, 0), (HotKey, 2), (HotKey, 700)][..], (1, 1)),
+            (&[(HotKey, 0), (HotKey, 300), (HotKey, 600)][..], (0, 3)),
+            (&[][..], (0, 0)),
+        ] {
+            assert_eq!(run(reports), want, "{reports:?}");
+        }
+    }
+
+    /// The hot key's report waits [`PAIR_WITHIN`] for the hook's, no
+    /// longer; without anything to end sessions with it does nothing.
+    #[test]
+    fn a_lone_hot_key_ends_sessions_after_the_pairing_wait() {
+        let start = Instant::now();
+        let mut pairing = Pairing::default();
+        assert_eq!(pairing.feed(Source::HotKey, start), []);
+        assert_eq!(pairing.due(), Some(start + PAIR_WITHIN));
+        assert_eq!(pairing.tick(start + Duration::from_millis(99)), None);
+        assert_eq!(pairing.tick(start + PAIR_WITHIN), Some(Act::EndOnly));
+        assert_eq!(pairing.due(), None);
+        assert_eq!(pairing.tick(start + Duration::from_secs(1)), None);
+        let (pressed, presses) = counter();
+        act(Act::EndOnly, &pressed, None);
+        assert_eq!(presses.load(Ordering::SeqCst), 0);
+    }
+
+    /// The readiness row says which paths are live: both (or the one this
+    /// system has) is green; the hook alone warns and says why; unbound
+    /// fails as before. No message is cut by the IPC decoder.
+    #[test]
+    fn the_row_says_which_paths_are_live() {
+        for hot_key in [HotKey::NotApplicable, HotKey::Registered] {
+            assert_eq!(probe(KeyState::Bound, hot_key), Probe::Ok, "{hot_key:?}");
+        }
+        for (hot_key, says) in [
+            (HotKey::NotUsed, "keyboard hook only, so"),
+            (HotKey::Taken, "another program holds its keys"),
+            (HotKey::Failed, "Windows refused it"),
+        ] {
+            let Probe::Warn(text) = probe(KeyState::Bound, hot_key) else {
+                panic!("{hot_key:?} does not warn");
+            };
+            assert!(text.contains(says), "{text}");
+            assert!(text.contains("administrator"), "{text}");
+            assert!(text.chars().count() <= MAX_PROBE_MESSAGE, "{text}");
+        }
+        for state in [KeyState::NotTried, KeyState::Unavailable] {
+            assert_eq!(
+                probe(state, HotKey::Registered),
+                Probe::Fail("Panic key: unavailable".to_owned())
+            );
+        }
     }
 }
 

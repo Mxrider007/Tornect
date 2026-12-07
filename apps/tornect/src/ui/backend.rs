@@ -1095,14 +1095,11 @@ impl ManagerWatch {
             tornect_platform::autostart::AutostartError,
         >,
     ) -> tornect_core::unattended::readiness::ReadinessSnapshot {
-        use tornect_core::unattended::readiness::Probe;
-        use tornect_platform::hotkey::{self, KeyState};
+        use tornect_platform::hotkey;
         let mut snap = self.ctx.readiness.get();
         snap.autostart = tornect_platform::autostart::readiness_probe(autostart);
-        snap.panic_key = match hotkey::state() {
-            KeyState::Bound => Probe::Ok,
-            state => Probe::Fail(state.row().to_owned()),
-        };
+        // Which of the panic key's paths are live (premortem-windows-4).
+        snap.panic_key = hotkey::probe(hotkey::state(), hotkey::hot_key());
         if let Some(shown) = &self.ctx.indicator {
             snap.consent_indicator = shown.row();
         }
@@ -2348,6 +2345,11 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
         c.show = Some(show_hook(Arc::clone(&b.shared)));
         c
     });
+    // The panic key's system hot key ends every session and nothing more
+    // (premortem-windows-4); set before the key is bound, which registers it.
+    if !cfg!(test) {
+        tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(deps.kill.clone()));
+    }
     let ipc = crate::host::start_control_channel(&b.paths, ctx, deps.kill.clone(), control)
         .await
         .map_err(|e| format!("{e:#}"))?;

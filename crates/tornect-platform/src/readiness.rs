@@ -30,6 +30,8 @@ pub struct Facts {
     pub auto_login: Option<bool>,
     /// The panic key.
     pub panic_key: KeyState,
+    /// The panic key's system hot key (Windows; premortem-windows-4).
+    pub hot_key: crate::hotkey::HotKey,
     /// The window host is running, which shows the indicator; `false` for the
     /// terminal host.
     pub window: bool,
@@ -83,10 +85,7 @@ pub fn rows(facts: &Facts) -> ReadinessSnapshot {
     } else {
         Probe::Ok
     };
-    snap.panic_key = match facts.panic_key {
-        KeyState::Bound => Probe::Ok,
-        state @ (KeyState::NotTried | KeyState::Unavailable) => Probe::Fail(state.row().to_owned()),
-    };
+    snap.panic_key = crate::hotkey::probe(facts.panic_key, facts.hot_key);
     snap.consent_indicator = indicator_row(facts.window, facts.indicator_drawn);
     // A warning off the console, never a refusal (premortem-windows-2).
     snap.console_owner = crate::session::readiness_probe(facts.session);
@@ -146,6 +145,7 @@ pub fn facts_now(
         file_keystore,
         auto_login: auto_login(),
         panic_key: crate::hotkey::state(),
+        hot_key: crate::hotkey::hot_key(),
         window,
         indicator_drawn,
         admin_grant,
@@ -204,6 +204,7 @@ mod tests {
             file_keystore: false,
             auto_login: Some(true),
             panic_key: KeyState::Bound,
+            hot_key: crate::hotkey::HotKey::NotApplicable,
             window: true,
             indicator_drawn: None,
             admin_grant: false,
@@ -253,6 +254,11 @@ mod tests {
         assert_eq!(rows(&f).auto_login, Probe::Unknown);
         f.file_keystore = true;
         assert!(matches!(rows(&f).keystore, Probe::Warn(_)));
+        // premortem-windows-4: the hook alone, its hot key held elsewhere.
+        f.hot_key = crate::hotkey::HotKey::Taken;
+        assert!(matches!(rows(&f).panic_key, Probe::Warn(_)), "hook only");
+        f.hot_key = crate::hotkey::HotKey::Registered;
+        assert_eq!(rows(&f).panic_key, Probe::Ok);
         f.panic_key = KeyState::Unavailable;
         assert_eq!(
             rows(&f).panic_key,
@@ -285,6 +291,7 @@ mod tests {
                             file_keystore: true,
                             auto_login: Some(false),
                             panic_key,
+                            hot_key: crate::hotkey::HotKey::Taken,
                             window: false,
                             indicator_drawn: None,
                             admin_grant: true,
