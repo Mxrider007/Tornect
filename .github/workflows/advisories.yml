@@ -1,0 +1,64 @@
+# Daily advisory check (audit finding supply-chain-release-7; sources and dates: docs/research/ci.md,
+# section "2026-11-30"). ci.yml checks advisories only when something is pushed, so a RustSec
+# advisory published against the committed Cargo.lock while main is quiet would go unnoticed until
+# the next push. This job fetches the current database and runs the gate's advisory check, nothing
+# else; a failed run is GitHub's notice. It builds nothing and runs no code of the repository.
+name: Advisories
+
+on:
+  schedule:
+    # Every day at 06:17 UTC: off the hour, since GitHub delays (or drops) scheduled runs under
+    # high load, "the start of every hour" included. A scheduled run uses main's copy of this file.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+# Nothing in this workflow writes to the repository, the releases or the packages.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# One run per ref at a time; a newer one replaces an older one still running.
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    name: Advisories (cargo-deny check advisories, current database)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml pins the toolchain; cargo-deny reads the dependency graph through
+      # `cargo metadata`. No third-party toolchain action.
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install --profile minimal
+          cargo --version
+      # A Cargo.lock that does not match the manifests fails here, before anything else resolves, instead of being re-resolved.
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
+      # Exactly cargo-deny 0.20.2, as the gate in ci.yml downloads and checks it (xtask:
+      # CARGO_DENY_VERSION). The SHA-256 is the one the release page publishes as the asset's digest.
+      - name: cargo-deny 0.20.2 and the RustSec database
+        run: |
+          set -euo pipefail
+          url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+          sha=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-deny.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          mkdir -p target/tools
+          tar xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C target/tools
+          deny=target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
+          "$deny" --version
+          # The check below reads the database offline: fetch it (one copy, under $CARGO_HOME/advisory-dbs).
+          # --locked: without it the index fetch runs an unlocked `cargo fetch`, which rewrites a stale lock.
+          "$deny" --locked fetch
+      # The gate's check (xtask `deny`: `cargo-deny --offline check`), advisories only, against the
+      # database just fetched; deny.toml's ignores apply as in the gate.
+      - name: cargo-deny check advisories
+        run: target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny --offline check advisories

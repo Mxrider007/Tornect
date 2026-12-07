@@ -43,8 +43,15 @@ fn sets_nightly_cfg(text: &str) -> bool {
     tokens.contains(&"--cfg=nightly") || tokens.windows(2).any(|w| w == ["--cfg", "nightly"])
 }
 
+/// A cargo configuration file's text without the one UTF-8 byte-order mark an editor may write
+/// first: cargo's TOML parser skips it (toml_parser's lexer), and `str::trim` keeps U+FEFF, so a
+/// line check that did not drop it would miss a key or table on the first line.
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// `key` (or a dotted `a.b.key`) is assigned on this line, or an inline table on it assigns it.
-fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
+pub(crate) fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
     let (lhs, rhs) = line.split_once('=')?;
     let unq = |k: &str| k.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
     let last = unq(lhs.rsplit('.').next().unwrap_or(lhs));
@@ -122,7 +129,7 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
         }
     }
     for (name, text) in files {
-        let lines: Vec<&str> = text
+        let lines: Vec<&str> = without_bom(text)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -157,9 +164,45 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
     found
 }
 
+/// `(name, path)` of every cargo configuration file a cargo run in `root` may merge, whether it
+/// exists or not: `root`'s `.cargo/config.toml` and `.cargo/config`, the same two in every
+/// ancestor directory, and `config.toml` and `config` in `cargo_home` (`$CARGO_HOME`, else
+/// `~/.cargo`). cargo reads `config` in place of `config.toml` where both exist; both are listed.
+pub(crate) fn cargo_config_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+) -> Vec<(String, std::path::PathBuf)> {
+    let mut candidates = vec![
+        (
+            ".cargo/config.toml".to_owned(),
+            root.join(".cargo/config.toml"),
+        ),
+        (".cargo/config".to_owned(), root.join(".cargo/config")),
+    ];
+    // Cargo merges the configuration of every parent directory too.
+    for dir in root.ancestors().skip(1) {
+        for file in ["config.toml", "config"] {
+            candidates.push((
+                format!("{}/.cargo/{file}", dir.display()),
+                dir.join(".cargo").join(file),
+            ));
+        }
+    }
+    if let Some(home) = cargo_home {
+        candidates.push((
+            "$CARGO_HOME/config.toml".to_owned(),
+            home.join("config.toml"),
+        ));
+        candidates.push(("$CARGO_HOME/config".to_owned(), home.join("config")));
+    }
+    candidates
+}
+
 /// Refuse a build whose compiler, environment or configuration could reach curve25519-dalek's
-/// AVX-512 backend. Reads the rustc `root`'s toolchain selects, `root/.cargo/config.toml`,
-/// `root/rust-toolchain.toml` and `$CARGO_HOME/config.toml`.
+/// AVX-512 backend. Reads the rustc `root`'s toolchain selects, `root/rust-toolchain.toml` and
+/// every cargo configuration file [`cargo_config_files`] lists for `root` (its own and every
+/// ancestor's `.cargo/config.toml` and `.cargo/config`, and `$CARGO_HOME`'s two), skipping one
+/// that cannot be read (`dist` refuses that first).
 pub fn check(root: &Path) -> anyhow::Result<()> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     // As curve25519-dalek's build script (rustc_version) asks: `$RUSTC_WRAPPER $RUSTC -vV`.
@@ -184,33 +227,11 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
-    let mut candidates = vec![
-        (
-            "rust-toolchain.toml".to_owned(),
-            root.join("rust-toolchain.toml"),
-        ),
-        (
-            ".cargo/config.toml".to_owned(),
-            root.join(".cargo/config.toml"),
-        ),
-        (".cargo/config".to_owned(), root.join(".cargo/config")),
-    ];
-    // Cargo merges the configuration of every parent directory too.
-    for dir in root.ancestors().skip(1) {
-        for file in ["config.toml", "config"] {
-            candidates.push((
-                format!("{}/.cargo/{file}", dir.display()),
-                dir.join(".cargo").join(file),
-            ));
-        }
-    }
-    if let Some(home) = cargo_home {
-        candidates.push((
-            "$CARGO_HOME/config.toml".to_owned(),
-            home.join("config.toml"),
-        ));
-        candidates.push(("$CARGO_HOME/config".to_owned(), home.join("config")));
-    }
+    let mut candidates = vec![(
+        "rust-toolchain.toml".to_owned(),
+        root.join("rust-toolchain.toml"),
+    )];
+    candidates.extend(cargo_config_files(root, cargo_home.as_deref()));
     let texts: Vec<(String, String)> = candidates
         .into_iter()
         .filter_map(|(name, path)| Some((name, std::fs::read_to_string(path).ok()?)))
@@ -588,6 +609,25 @@ mod tests {
             release_env_hazards(&env(&[("RUSTC_WRAPPER", "sccache")])).len(),
             1
         );
+    }
+
+    /// cargo's TOML parser skips a UTF-8 byte-order mark at the start of a configuration file,
+    /// so a key on the first line behind one counts (supply-chain-release-2, review).
+    #[test]
+    fn a_byte_order_mark_hides_nothing() {
+        for config in [
+            "\u{feff}include = [\"x.toml\"]\n",
+            "\u{feff}\"include\" = \"x.toml\"\n",
+            "\u{feff}[build]\nrustc-wrapper = \"w\"\n",
+        ] {
+            assert_eq!(
+                hazards(STABLE, &[], &[("$CARGO_HOME/config.toml", config)]).len(),
+                1,
+                "{config:?}"
+            );
+        }
+        let ok = "\u{feff}[build]\nrustflags = [\"-C\", \"debuginfo=0\"]\n";
+        assert!(hazards(STABLE, &[], &[("config.toml", ok)]).is_empty());
     }
 
     #[test]
