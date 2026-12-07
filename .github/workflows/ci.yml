@@ -37,20 +37,26 @@ jobs:
           persist-credentials: false
       # rust-toolchain.toml pins 1.96.1 with its components and targets; rustup (on the
       # runner image) reads it. No third-party toolchain action.
+      # `cargo xtask verify` refuses a rustc or cargo of another release than the file's
+      # (xtask/src/toolchain.rs), so this job needs no check of its own beyond the printout.
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install --profile minimal
-          rustc --version
+          rustup --version
+          rustc -vV
           cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # openh264's build script uses nasm when it finds it (docs/DEPENDENCIES.md); cc, g++ and
       # make are on the image. PipeWire is dlopen'ed at run time, so no -dev package is needed.
+      # dbus-daemon (the package that owns /usr/bin/dbus-daemon on Ubuntu 26.04): the fake
+      # desktop portal's tests (crates/tornect-capture/src/wayland/fake_bus.rs) start a private
+      # one; TORNECT_FAKE_BUS below makes its absence a failure instead of a silent skip.
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm
+          sudo apt-get install -y --no-install-recommends nasm dbus-daemon
       # The gate runs exactly cargo-deny 0.20.2 (xtask: CARGO_DENY_VERSION), looked for in
       # target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/ first. The SHA-256 is the
       # one the release page publishes as the asset's digest, and equals the archive hashed on
@@ -73,6 +79,8 @@ jobs:
           # --locked: without it the index fetch runs an unlocked `cargo fetch`, which rewrites a stale lock.
           "$deny" --locked fetch
       - name: cargo xtask verify
+        env:
+          TORNECT_FAKE_BUS: "1"
         run: cargo xtask verify
       # M0 acceptance (docs/PLAN.md): a fresh home creates the identity, the second run reads it.
       # `tornect id --json` prints one object: tornect_id (56 characters + ".onion"), created, ...
@@ -100,7 +108,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install --profile minimal
+        run: |
+          rustup toolchain install --profile minimal
+          rustup --version
+          rustc -vV
+      # This job does not run `cargo xtask verify`, whose first check holds rustc to
+      # rust-toolchain.toml's release: the same comparison, before anything is built.
+      - name: rustc is the release rust-toolchain.toml pins
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          release=$(rustc -vV | sed -n 's/^release: //p')
+          echo "rust-toolchain.toml pins '$pin'; rustc reports release '$release'"
+          test -n "$pin"
+          test "$release" = "$pin"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -137,7 +158,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install --profile minimal
+        shell: pwsh
+        run: |
+          rustup toolchain install --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed" }
+          rustup --version
+          rustc -vV
+      # This job does not run `cargo xtask verify`, whose first check holds rustc to
+      # rust-toolchain.toml's release: the same comparison, before anything is built.
+      - name: rustc is the release rust-toolchain.toml pins
+        shell: pwsh
+        run: |
+          $pin = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "(.*)"$').Matches[0].Groups[1].Value
+          $release = ((rustc -vV) | Select-String -Pattern '^release: (.*)$').Matches[0].Groups[1].Value
+          "rust-toolchain.toml pins '$pin'; rustc reports release '$release'"
+          if (-not $pin -or $release -cne $pin) { throw "rustc reports release '$release', not the '$pin' rust-toolchain.toml pins" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -179,7 +214,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install --profile minimal
+        run: |
+          rustup toolchain install --profile minimal
+          rustup --version
+          rustc -vV
+      # This job does not run `cargo xtask verify`, whose first check holds rustc to
+      # rust-toolchain.toml's release: the same comparison, before anything is built.
+      - name: rustc is the release rust-toolchain.toml pins
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          release=$(rustc -vV | sed -n 's/^release: //p')
+          echo "rust-toolchain.toml pins '$pin'; rustc reports release '$release'"
+          test -n "$pin"
+          test "$release" = "$pin"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
