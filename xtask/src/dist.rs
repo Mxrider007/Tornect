@@ -322,7 +322,8 @@ fn release_profile_overrides(names: impl Iterator<Item = std::ffi::OsString>) ->
 /// The first line of a cargo configuration file that sets a profile: a
 /// `[profile…]` table (any spacing or quoting of its first key) or, before any
 /// table, a `profile…` key (dotted, or an inline table). Read by lines, as
-/// xtask has no TOML parser; a `[profile` line inside a multi-line string
+/// xtask has no TOML parser, after a leading byte-order mark, which cargo
+/// skips ([`crate::avx512::without_bom`]); a `[profile` line inside a multi-line string
 /// counts too, which only refuses more.
 fn cargo_config_profile(config: &str) -> Option<String> {
     let first_key = |name: &str| {
@@ -335,7 +336,7 @@ fn cargo_config_profile(config: &str) -> Option<String> {
             == "profile"
     };
     let mut top_level = true;
-    for line in config.lines().map(str::trim) {
+    for line in crate::avx512::without_bom(config).lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -390,7 +391,7 @@ fn config_overrides(text: &str, own: bool) -> Vec<String> {
             "`{line}` sets a profile, which BUILD-INFO.txt's profile line does not record"
         ));
     }
-    for line in text.lines().map(str::trim) {
+    for line in crate::avx512::without_bom(text).lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -2116,6 +2117,42 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         // The same text in a parent directory's file is refused: its rustflags
         // would reach the build unrecorded.
         assert!(!config_overrides(&config, false).is_empty());
+    }
+
+    /// supply-chain-release-2 (review): cargo's TOML parser skips a UTF-8
+    /// byte-order mark at the start of a configuration file (cargo 1.96.1
+    /// applied `[profile.release] debug-assertions = true` behind one on the
+    /// build VM, 2026-12-06), so the line checks read the first line without it.
+    #[test]
+    fn a_byte_order_mark_hides_nothing() {
+        for (text, line) in [
+            (
+                "\u{feff}[profile.release]\ndebug-assertions = true\n",
+                "[profile.release]",
+            ),
+            (
+                "\u{feff}profile.release.debug-assertions = true\n",
+                "profile.release.debug-assertions = true",
+            ),
+            ("\u{feff}[[include]]\npath = \"x.toml\"\n", "[[include]]"),
+        ] {
+            for own in [false, true] {
+                let found = config_overrides(text, own);
+                assert_eq!(found.len(), 1, "{text:?} own={own} {found:?}");
+                assert!(found[0].contains(&format!("`{line}`")), "{found:?}");
+            }
+        }
+        assert_eq!(
+            cargo_config_profile("\u{feff}[profile.release]\ndebug-assertions = true\n").as_deref(),
+            Some("[profile.release]")
+        );
+        // A mark before a harmless file finds nothing.
+        for own in [false, true] {
+            assert_eq!(
+                config_overrides("\u{feff}[alias]\nx = \"run\"\n", own),
+                Vec::<String>::new()
+            );
+        }
     }
 
     /// supply-chain-release-2: dist reads every file cargo merges, the

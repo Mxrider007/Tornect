@@ -43,6 +43,13 @@ fn sets_nightly_cfg(text: &str) -> bool {
     tokens.contains(&"--cfg=nightly") || tokens.windows(2).any(|w| w == ["--cfg", "nightly"])
 }
 
+/// A cargo configuration file's text without the one UTF-8 byte-order mark an editor may write
+/// first: cargo's TOML parser skips it (toml_parser's lexer), and `str::trim` keeps U+FEFF, so a
+/// line check that did not drop it would miss a key or table on the first line.
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// `key` (or a dotted `a.b.key`) is assigned on this line, or an inline table on it assigns it.
 pub(crate) fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
     let (lhs, rhs) = line.split_once('=')?;
@@ -122,7 +129,7 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
         }
     }
     for (name, text) in files {
-        let lines: Vec<&str> = text
+        let lines: Vec<&str> = without_bom(text)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -600,6 +607,25 @@ mod tests {
             release_env_hazards(&env(&[("RUSTC_WRAPPER", "sccache")])).len(),
             1
         );
+    }
+
+    /// cargo's TOML parser skips a UTF-8 byte-order mark at the start of a configuration file,
+    /// so a key on the first line behind one counts (supply-chain-release-2, review).
+    #[test]
+    fn a_byte_order_mark_hides_nothing() {
+        for config in [
+            "\u{feff}include = [\"x.toml\"]\n",
+            "\u{feff}\"include\" = \"x.toml\"\n",
+            "\u{feff}[build]\nrustc-wrapper = \"w\"\n",
+        ] {
+            assert_eq!(
+                hazards(STABLE, &[], &[("$CARGO_HOME/config.toml", config)]).len(),
+                1,
+                "{config:?}"
+            );
+        }
+        let ok = "\u{feff}[build]\nrustflags = [\"-C\", \"debuginfo=0\"]\n";
+        assert!(hazards(STABLE, &[], &[("config.toml", ok)]).is_empty());
     }
 
     #[test]
