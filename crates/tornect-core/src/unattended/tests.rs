@@ -342,6 +342,278 @@ fn u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed() {
     assert_eq!((f.pending, f.consecutive), (false, 0));
 }
 
+/// Every append to `sessions.log` fails while this lives: a directory stands where the
+/// file was, so no byte of a line is written, as with a full disk or a rotation whose
+/// rename failed. [`BrokenLog::restore`] puts the file back.
+struct BrokenLog {
+    path: std::path::PathBuf,
+    held: std::path::PathBuf,
+}
+
+impl BrokenLog {
+    fn new(env: &Env) -> Self {
+        let path = env.paths.sessions_log();
+        let held = path.with_file_name("sessions.log.held-by-test");
+        std::fs::rename(&path, &held).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        Self { path, held }
+    }
+
+    fn restore(self) {
+        std::fs::remove_dir(&self.path).unwrap();
+        std::fs::rename(&self.held, &self.path).unwrap();
+    }
+}
+
+/// The outcome lines (`unattended_auth_succeeded` / `unattended_auth_failed`) of
+/// `device`'s last charge: those after its last `unattended_challenge_issued` line.
+fn outcomes_of_last_charge(env: &Env, device: &DeviceId) -> Vec<SessionRecord> {
+    let mine: Vec<SessionRecord> = env
+        .log_events()
+        .into_iter()
+        .filter(|r| r.peer_device == Some(*device))
+        .collect();
+    let from = mine
+        .iter()
+        .rposition(|r| r.event == SessionEvent::UnattendedChallengeIssued)
+        .expect("the device was charged");
+    mine[from..]
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.event,
+                SessionEvent::UnattendedAuthSucceeded | SessionEvent::UnattendedAuthFailed
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// Finding B of the review of the first fix round: since unattended-auth-1 a settle
+/// whose `sessions.log` append failed kept its result in memory and dropped its line,
+/// and the next store write of any kind (housekeeping, a session's start, another
+/// device's charge) then wrote the grant settled. The attempt had no outcome line, and
+/// a reload no longer wrote "abandoned" for it either. The line is owed now: no store
+/// write lands before it, it goes ahead of every later line, and it is written once.
+#[test]
+fn b_a_settle_whose_line_cannot_be_appended_owes_it_ahead_of_every_store_write() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let other = dev(2);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    g.create_grant(
+        Actor::Ui,
+        &other,
+        Preset::MyMachines,
+        &waived(),
+        &upload(),
+        false,
+    )
+    .unwrap();
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let on_disk = env.file_bytes();
+
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Fail(FailKind::BadKe3)).is_err());
+    let f = fail_of(&store, &d);
+    assert_eq!(
+        (f.pending, f.consecutive),
+        (false, 1),
+        "the settlement stands in memory"
+    );
+    assert!(
+        store.housekeeping().is_err(),
+        "housekeeping wrote the store before the attempt's line"
+    );
+    assert!(
+        store
+            .record_session_start(&other, TransportKind::TorRelay)
+            .is_err(),
+        "a session start wrote the store before the attempt's line"
+    );
+    assert!(lim.charge(&other).is_err(), "another device was charged");
+    assert!(lim.charge(&d).is_err(), "the device was charged again");
+    assert!(env.file_bytes() == on_disk, "a store write landed");
+    broken.restore();
+    assert!(
+        outcomes_of_last_charge(&env, &d).is_empty(),
+        "not appended yet"
+    );
+
+    // The next line through the store is the owed one, then the new one.
+    lim.charge(&other).unwrap();
+    let events = env.log_events();
+    let owed_at = events
+        .iter()
+        .position(|r| r.event == SessionEvent::UnattendedAuthFailed && r.peer_device == Some(d))
+        .expect("the owed line was appended");
+    let charged_at = events
+        .iter()
+        .rposition(|r| {
+            r.event == SessionEvent::UnattendedChallengeIssued && r.peer_device == Some(other)
+        })
+        .unwrap();
+    assert!(owed_at < charged_at, "the owed line came after a newer one");
+    lim.settle(&other, Settle::Ok).unwrap();
+    store.housekeeping().unwrap();
+    let lines = outcomes_of_last_charge(&env, &d);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].reason.as_deref(), Some("bad_ke3"));
+    assert_eq!(lines[0].failures, Some(1));
+    let report = store.verify_log().unwrap();
+    assert_eq!(report.status, ChainStatus::Valid, "{report:?}");
+
+    drop((lim, g, store));
+    let store = env.open();
+    assert_eq!(
+        outcomes_of_last_charge(&env, &d).len(),
+        1,
+        "a reload added one"
+    );
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// Finding B, a crash at each step: the attempt whose line was owed ends with exactly one
+/// outcome line, and with the counters an append that worked would have left at the same
+/// point. The last point is that baseline itself (the line appended, the store write
+/// failed, then the crash), which used to get a second, "abandoned" line at the reload.
+#[test]
+fn b_a_crash_at_any_step_leaves_one_outcome_line_and_the_counters_of_a_working_append() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Crash {
+        /// Right after the settle whose append failed.
+        AfterTheFailedAppend,
+        /// The owed line appended by the next write, whose store write failed.
+        AfterTheOwedLine,
+        /// The owed line appended, then the store written.
+        AfterTheWrite,
+        /// The baseline: the settle's line appended, its store write failed.
+        AppendedNotWritten,
+    }
+    let mut wrong = Vec::new();
+    for outcome in [Settle::Ok, Settle::Fail(FailKind::BadKe3)] {
+        for crash in [
+            Crash::AfterTheFailedAppend,
+            Crash::AfterTheOwedLine,
+            Crash::AfterTheWrite,
+            Crash::AppendedNotWritten,
+        ] {
+            let env = Env::new();
+            let store = env.open();
+            let d = dev(1);
+            let g = enable(&env, &store, d, Preset::MyMachines);
+            let lim = AttemptLimiter::new(store.clone());
+            fail_once(&env, &lim, &d);
+            lim.charge(&d).unwrap();
+            if crash == Crash::AppendedNotWritten {
+                store.fail_next_write(WriteClass::Runtime);
+                assert!(lim.settle(&d, outcome).is_err());
+            } else {
+                let broken = BrokenLog::new(&env);
+                assert!(lim.settle(&d, outcome).is_err());
+                broken.restore();
+            }
+            match crash {
+                Crash::AfterTheOwedLine => {
+                    store.fail_next_write(WriteClass::Runtime);
+                    assert!(store.housekeeping().is_err());
+                }
+                Crash::AfterTheWrite => store.housekeeping().unwrap(),
+                Crash::AfterTheFailedAppend | Crash::AppendedNotWritten => {}
+            }
+            drop((lim, g, store));
+            let store = env.open();
+            let lines: Vec<String> = outcomes_of_last_charge(&env, &d)
+                .into_iter()
+                .map(|r| format!("{:?} {:?}", r.event, r.reason))
+                .collect();
+            if lines.len() != 1 {
+                wrong.push(format!("{outcome:?} {crash:?}: outcome lines {lines:?}"));
+            }
+            let f = fail_of(&store, &d);
+            // A charge still pending on disk is settled as a failure at the load
+            // (§B.8.5.1), whether or not its line was appended before the crash.
+            let expected = match (crash, outcome) {
+                (Crash::AfterTheWrite, Settle::Ok) => (false, 0, 1),
+                _ => (false, 2, 2),
+            };
+            let found = (f.pending, f.consecutive, f.since_unlock);
+            if found != expected {
+                wrong.push(format!(
+                    "{outcome:?} {crash:?}: (pending, consecutive, since_unlock) {found:?}, \
+                     expected {expected:?}"
+                ));
+            }
+            let report = store.verify_log().unwrap();
+            if report.status != ChainStatus::Valid {
+                wrong.push(format!("{outcome:?} {crash:?}: {:?}", report.status));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Finding B at the load: a charge found pending is settled as a failure and gets its
+/// "abandoned" line before the load's store write. When that line could not be
+/// appended, the load still wrote the grant settled, and the attempt had no line.
+#[test]
+fn b_an_abandoned_charge_found_at_load_keeps_its_line_ahead_of_the_store_write() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 before the settle
+    let on_disk = env.file_bytes();
+
+    let broken = BrokenLog::new(&env);
+    let store = env.open();
+    assert!(!fail_of(&store, &d).pending, "settled in memory");
+    assert!(
+        env.file_bytes() == on_disk,
+        "the load wrote the store before the abandoned line"
+    );
+    broken.restore();
+    store.housekeeping().unwrap();
+    let lines = outcomes_of_last_charge(&env, &d);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].reason.as_deref(), Some("abandoned"));
+
+    drop(store);
+    let store = env.open();
+    assert_eq!(outcomes_of_last_charge(&env, &d).len(), 1);
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// Finding B, Rotate ID: a line still owed when the store is wiped is not lost with it;
+/// it goes ahead of the `host_id_rotated` line.
+#[test]
+fn b_a_line_owed_at_rotate_id_is_appended_before_the_rotation_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    broken.restore();
+    g.rotate_id(Actor::Ui).unwrap();
+    let events = env.log_events();
+    let succeeded = events
+        .iter()
+        .filter(|r| r.event == SessionEvent::UnattendedAuthSucceeded)
+        .count();
+    assert_eq!(succeeded, 1, "{events:?}");
+    let at = |ev| events.iter().position(|r| r.event == ev).unwrap();
+    assert!(at(SessionEvent::UnattendedAuthSucceeded) < at(SessionEvent::HostIdRotated));
+}
+
 #[test]
 fn u1_ladder_timings_per_n() {
     let env = Env::new();

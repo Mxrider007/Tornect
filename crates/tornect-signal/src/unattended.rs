@@ -180,8 +180,9 @@ impl InFlight {
 
     /// Settle this handshake's charge, then let a pre-empting stream charge.
     /// A settle that could not be written still settled the charge in memory
-    /// (its write is owed, unattended-auth-1), so `settled` is set either way;
-    /// the error is said here, the callers go on.
+    /// (its write is owed, unattended-auth-1, and its line too when that could
+    /// not be appended, finding B), so `settled` is set either way; the error is
+    /// said here, the callers go on.
     fn settle(
         &self,
         outcome: Settle,
@@ -247,6 +248,11 @@ fn settle_failed(device: &DeviceId, e: &LimiterError) {
             peer = ?device,
             error = %e,
             "the charge was settled but its store write failed; the write is owed"
+        ),
+        LimiterError::LineOwed(_) => tracing::warn!(
+            peer = ?device,
+            error = %e,
+            "the charge was settled but its line could not be appended; the line is owed"
         ),
         _ => tracing::debug!(error = %e, "the charge was not settled"),
     }
@@ -1078,7 +1084,21 @@ impl UnattendedAuth {
         };
 
         // ---- F2 reached: settle, then the post-PAKE policy checks ----
-        let fail_summary = slot.settle(Settle::Ok).unwrap_or(None);
+        let fail_summary = match slot.settle(Settle::Ok) {
+            Ok(summary) => summary,
+            // Finding B: the success stands, but its `unattended_auth_succeeded`
+            // line is not in `sessions.log`; it is owed, and goes ahead of the
+            // next line and the next store write. No session starts that the log
+            // does not show (§B.8.13): the retryable `UA_BUSY`, the answer a
+            // charge whose own line cannot be appended gets. An admin command
+            // goes on: its own line and write append the owed one first, or fail.
+            Err(LimiterError::LineOwed(_)) if req.intent != intent::ADMIN => {
+                return Ok(UnattendedVerdict::Reject(SessionReject::new(
+                    reject::UA_BUSY,
+                )));
+            }
+            Err(_) => None,
+        };
         // §B.8.5.2 counts charged `AwaitKe3` streams only: release the host-wide
         // slot now, so the popup and block window below do not occupy one of the
         // four for up to another 90 s.
@@ -2763,6 +2783,99 @@ mod tests {
             .map(|r| r.reason)
             .collect();
         assert_eq!(failed, vec![Some("disconnected".to_owned())]);
+        let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+        assert_accepted(verdict, "the next request");
+    }
+
+    /// Finding B of the review of the first fix round: a PAKE that succeeded
+    /// while `sessions.log` could not be appended to went on to a session, and
+    /// its `unattended_auth_succeeded` line was dropped. The line is owed now,
+    /// and no session starts without it: the retryable `UA_BUSY`, as a charge
+    /// whose own line cannot be appended gets. The next store write appends the
+    /// line, once.
+    #[tokio::test]
+    async fn a_success_whose_line_cannot_be_appended_starts_no_session() {
+        use tornect_core::session_log::SessionEvent;
+        let env = env(PW);
+        let log = env.guard.store().log().path().to_owned();
+        let held = log.with_file_name("sessions.log.held-by-test");
+
+        /// Makes every append fail from the challenge on (the charge is on
+        /// disk by then): a directory stands where the log was.
+        struct BreaksTheLog {
+            inner: RealClient,
+            log: std::path::PathBuf,
+            held: std::path::PathBuf,
+        }
+        impl crate::fsm::AuthExchange for BreaksTheLog {
+            fn challenge<'a>(
+                &'a mut self,
+                challenge: AuthChallenge,
+            ) -> BoxFuture<'a, Result<(AuthResponse, [u8; 32]), HandshakeError>> {
+                std::fs::rename(&self.log, &self.held).unwrap();
+                std::fs::create_dir(&self.log).unwrap();
+                self.inner.challenge(challenge)
+            }
+        }
+
+        let ctx_bytes = auth::context(&TH_REQ, auth::SUITE_OPAQUE, intent::SESSION);
+        let (state, ke1) = auth::ClientLogin::start(PW).unwrap();
+        let mut exchange = BreaksTheLog {
+            inner: RealClient {
+                password: PW.to_owned(),
+                th_after_response: [0x44; 32],
+                client_key: Arc::new(Mutex::new(None)),
+                state: Some(state),
+                ctx: ctx_bytes,
+                device_pk: *env.device.public_key_bytes(),
+            },
+            log: log.clone(),
+            held: held.clone(),
+        };
+        let req = request(auth::SUITE_OPAQUE, Some(ke1));
+        let caps = Caps::default();
+        let verdict = env
+            .auth
+            .handle(UnattendedContext {
+                device: env.device,
+                label: "Laptop",
+                request: &req,
+                th_after_request: TH_REQ,
+                host_pk: HOST_PK,
+                host_caps: &caps,
+                exchange: &mut exchange,
+                block_window: &TimerOnlyWindow,
+                local_allow: &DenyAll,
+                activity: &crate::fsm::host::NoSession,
+                audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
+            })
+            .await;
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&held, &log).unwrap();
+        match verdict {
+            Ok(UnattendedVerdict::Reject(r)) => assert_eq!(r.reason, reject::UA_BUSY),
+            Ok(UnattendedVerdict::Accept { .. }) => {
+                panic!("a session was accepted whose success line is not in the log")
+            }
+            Ok(_) => panic!("not the session's answer"),
+            Err(e) => panic!("the handshake failed: {e}"),
+        }
+        let succeeded = |env: &Env| {
+            env.guard
+                .store()
+                .log()
+                .read_all()
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.event == SessionEvent::UnattendedAuthSucceeded)
+                .count()
+        };
+        assert_eq!(succeeded(&env), 0, "the line could not be appended");
+        let grant = env.guard.store().grant(&env.device).unwrap();
+        assert!(!grant.fail.pending, "the success is settled in memory");
+        env.guard.store().housekeeping().unwrap();
+        assert_eq!(succeeded(&env), 1, "the next store write appends it, once");
         let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
         assert_accepted(verdict, "the next request");
     }
