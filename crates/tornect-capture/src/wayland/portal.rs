@@ -1838,6 +1838,65 @@ mod tests {
         }
     }
 
+    /// The live check of capture-input-ffi-1 (`docs/VERIFICATION.md`), on a
+    /// desktop whose grant is already kept: a restored start whose session
+    /// is over before `Start` is made still lets the desktop restore, keeps
+    /// the token, and a second start then opens with no dialog. **No dialog
+    /// may appear**; one that does means the grant was lost (press Cancel).
+    /// Run at the desktop, with its session environment, after the first-run
+    /// grant in the same home:
+    ///
+    /// ```text
+    /// TORNECT_HOME=$PWD/target/tornect-test/ffi1-host \
+    ///   cargo test --workspace -- --ignored --nocapture live_portal_restore_survives
+    /// ```
+    #[test]
+    #[ignore = "opens a real portal session twice: the grant must be kept in TORNECT_HOME first"]
+    #[allow(clippy::print_stderr)] // the live test reports what it saw
+    fn live_portal_restore_survives_a_session_that_ends() {
+        let home = std::env::var_os(tornect_core::paths::HOME_ENV)
+            .expect("TORNECT_HOME names the home whose grant is kept");
+        let file =
+            tornect_core::Paths::from_home(PathBuf::from(home)).portal_restore_token_for(false);
+        let before = read_token(&file).expect("a kept grant (Grant screen sharing first)");
+        let modified = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        let written_before = modified(&file);
+        let setup = |cancel| Setup {
+            bus: Bus::Session,
+            token_file: Some(file.clone()),
+            dialog_wait: Duration::from_secs(30),
+            cancel,
+            spare_remote: false,
+            clipboard: false,
+        };
+        // The session is over before the open begins: `Start` is made only
+        // in the grace.
+        let (_end, over) = watch::channel(true);
+        let began = Instant::now();
+        let ended = Portal::open(setup(Some(over)));
+        let took = began.elapsed();
+        let after = read_token(&file);
+        eprintln!(
+            "ended open: {:?} in {:.2} s; token kept: {}, same token: {}, file rewritten: {}",
+            ended.as_ref().err(),
+            took.as_secs_f64(),
+            after.is_some(),
+            after.as_deref() == Some(before.as_str()),
+            modified(&file) != written_before
+        );
+        assert!(ended.is_err(), "an open for a session that is over started");
+        assert!(after.is_some(), "the grant's token was lost");
+        let began = Instant::now();
+        let (portal, opened) = Portal::open(setup(None)).expect("the second start restores");
+        eprintln!(
+            "LIVE RESTORE CHECK second start in {:.2} s, input={}",
+            began.elapsed().as_secs_f64(),
+            opened.input
+        );
+        drop(opened);
+        drop(portal);
+    }
+
     /// A call queued after the session is over is refused, not lost silently.
     #[test]
     fn input_after_the_session_is_over_is_refused() {
