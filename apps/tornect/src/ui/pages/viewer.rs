@@ -711,7 +711,15 @@ impl ViewerState {
             self.host_notice = None;
         }
         let secure = self.secure_screen();
-        if self.secure_shown && !secure && self.host_notice.is_some() {
+        // A secure screen that gives way to a Windows session no one is
+        // connected to (`DISCONNECTED` in the same code) did not close: the
+        // away line says what is true.
+        if self.secure_shown
+            && !secure
+            && self
+                .host_notice
+                .is_some_and(|code| code & notice::DISCONNECTED == 0)
+        {
             self.toast = Some((Toast::SecureScreenGone, now));
         }
         self.secure_shown = secure;
@@ -3652,6 +3660,30 @@ mod tests {
         w.pass(ms(300), Vec::new());
         w.pass(ms(300), Vec::new());
         assert!(w.has(gone), "the bit cleared: {:?}", w.texts());
+    }
+
+    /// A host whose secure screen showed and whose Windows session then has
+    /// no one connected (Win+L, then switch user) clears the secure bit and
+    /// sets the away one in one change: the away line shows, and nothing
+    /// says the secure screen closed, which may well still be there.
+    #[test]
+    fn a_secure_screen_then_a_disconnected_session_says_nothing_closed() {
+        let away = crate::secure_screen::VIEWER_AWAY;
+        let gone = crate::secure_screen::NOTICE_GONE;
+        let mut w = Window::new(true);
+        w.viewer.host_notice = Some(0x05);
+        w.pass(ms(0), Vec::new());
+        w.pass(ms(0), Vec::new());
+        assert!(w.has(crate::secure_screen::NOTICE), "{:?}", w.texts());
+        w.viewer.host_notice = Some(0x21);
+        w.pass(ms(100), Vec::new());
+        w.pass(ms(100), Vec::new());
+        assert!(w.has(away), "{:?}", w.texts());
+        assert!(
+            !w.has(gone),
+            "says the secure screen closed while no one is connected: {:?}",
+            w.texts()
+        );
     }
 
     /// An open Send keys menu keeps the toolbar, with no move of the
