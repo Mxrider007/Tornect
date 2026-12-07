@@ -1875,7 +1875,9 @@ fn requester_left(
     popup: SuppressedPopup,
     gone: HandshakeError,
 ) -> HandshakeError {
-    tracing::info!(peer = ?device, popup = popup.name(), error = %gone, "the requester left before the answer");
+    // DEBUG: an unpaired key can leave its card once per admission, and its
+    // `REQUESTER_LEFT` line in `sessions.log` records each (finding C).
+    tracing::debug!(peer = ?device, popup = popup.name(), error = %gone, "the requester left before the answer");
     deps.audit.record(AuditEvent::RequesterLeft {
         device,
         label: label.map(str::to_owned),
@@ -2121,7 +2123,11 @@ fn admit_pairing(
 ) -> Result<crate::pairing::InFlight, u16> {
     use messages::pair_reject::{BANNED, IN_FLIGHT, RATE_LIMITED};
     if let Some(until) = deps.trusted.banned_until(device) {
-        tracing::info!(peer = ?device, until, "pairing refused: temp-banned");
+        // DEBUG: a banned key is refused at every HELLO it sends, and the
+        // aggregated BANNED line of `sessions.log` already records it; at
+        // INFO the daily log file would keep a line per attempt (finding C
+        // of the review of the first fix round).
+        tracing::debug!(peer = ?device, until, "pairing refused: temp-banned");
         return Err(refuse_pairing(deps, device, declared_name, BANNED, false));
     }
     let pk = *device.public_key_bytes();

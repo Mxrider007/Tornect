@@ -4106,6 +4106,54 @@ async fn bare_hellos_do_not_stop_a_saved_device_from_pairing_again() {
     assert_eq!(host.consent.sas_shown().len(), 2, "the owner was asked");
 }
 
+/// Finding C (its line in the state machine): since the ban check moved to
+/// `HELLO`, a temp-banned key is refused at every `HELLO` it sends, and the
+/// daily log file keeps every INFO line. Its refusal is on `sessions.log`'s
+/// aggregated `BANNED` line already, so it is logged at DEBUG; so is a
+/// requester that leaves its card, whose `REQUESTER_LEFT` line is there too.
+/// Neither is written to the file once per attempt.
+#[tokio::test]
+async fn what_a_stranger_repeats_is_logged_below_info() {
+    const BANNED_SEED: [u8; 32] = [0x66; 32];
+    let capture = capture_logs();
+    let tmp = tempfile::tempdir().unwrap();
+    let host = host_side(tmp.path(), HOST_SEED);
+    let banned = DeviceIdentity::from_seed(&BANNED_SEED).id();
+    let ban = host.deps.policy.limits().ban;
+    for _ in 0..ban.after_rejects {
+        host.trusted.record_reject(banned, &ban).unwrap();
+    }
+    assert!(host.trusted.banned_until(&banned).is_some());
+    for _ in 0..3 {
+        assert_eq!(
+            first_answer(&host, BANNED_SEED).await,
+            (Kind::PairReject, Some(pair_reject::BANNED))
+        );
+    }
+    host.consent.push_pairing(PairScript::Hang);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, [0x67; 32]);
+    raw.hello_ack().await;
+    raw.chan.send(&raw_pair_request(), None).await.unwrap();
+    while host.deps.stats.pair_pending.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    drop(raw);
+    assert!(task.await.unwrap().is_err());
+
+    let logs = capture.lines.text();
+    let repeated: Vec<&str> = logs
+        .lines()
+        .filter(|l| l.contains("temp-banned") || l.contains("requester left"))
+        .collect();
+    assert_eq!(repeated.len(), 4, "{logs}");
+    assert!(
+        repeated.iter().all(|l| l.contains("DEBUG")),
+        "{repeated:#?}"
+    );
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);
