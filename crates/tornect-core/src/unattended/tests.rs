@@ -650,6 +650,38 @@ fn b_a_line_owed_at_rotate_id_is_appended_before_the_rotation_line() {
     assert!(at(SessionEvent::UnattendedAuthSucceeded) < at(SessionEvent::HostIdRotated));
 }
 
+/// The review of finding B's fix, note 1: Rotate ID deleted the store (the pending
+/// charge a reload would have written "abandoned" for) and the log key before the owed
+/// outcome line was appended; the line then went out after the wipe, untagged, or, when
+/// the rotation's own line could not be appended either, not before the process ended.
+/// It is appended first now, tagged under the key the chain head belongs to.
+#[test]
+fn b_a_line_owed_at_rotate_id_is_appended_tagged_before_the_wipe() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    broken.restore();
+    g.rotate_id(Actor::Ui).unwrap();
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    let owed = text
+        .lines()
+        .find(|l| l.contains("unattended_auth_succeeded"))
+        .expect("the owed line was appended");
+    let chain = crate::session_log::parse_line_chain(owed).unwrap();
+    assert!(
+        chain.tag.is_some(),
+        "appended after the wipe, untagged: {owed}"
+    );
+    let events = env.log_events();
+    let at = |ev| events.iter().position(|r| r.event == ev).unwrap();
+    assert!(at(SessionEvent::UnattendedAuthSucceeded) < at(SessionEvent::HostIdRotated));
+}
+
 #[test]
 fn u1_ladder_timings_per_n() {
     let env = Env::new();

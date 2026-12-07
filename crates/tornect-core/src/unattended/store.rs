@@ -1445,6 +1445,12 @@ impl GrantStore {
     }
 
     fn wipe_locked(&self, st: &mut State) -> Result<(), StoreError> {
+        // An owed outcome line goes first, tagged under the key it belongs to,
+        // as before any store write (the review of finding B's fix, note 1):
+        // the wipe deletes the pending charge that would have had a reload
+        // write its "abandoned" line. Best-effort: Rotate ID is never blocked,
+        // and a line that cannot be appended stays owed, ahead of the next line.
+        let _ = self.append_owed_locked(st);
         match fs_err::remove_file(&self.inner.store_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
