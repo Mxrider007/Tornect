@@ -123,11 +123,16 @@ pub fn box_text(
         );
     }
     if let Some(dir) = log_dir {
-        text.push_str("\n\nThe log files are in this folder:\n");
+        text.push_str("\n\n");
+        text.push_str(FOLDER);
+        text.push('\n');
         text.push_str(&clean(&dir.display().to_string(), MAX_DETAIL_CHARS));
     }
     Some(text)
 }
+
+/// The first line of the box's last paragraph, which names the log folder.
+const FOLDER: &str = "The log files are in this folder:";
 
 /// `text` with every control character (line breaks and tabs included)
 /// made a space, cut to `max` characters with "…" at the cut.
@@ -144,9 +149,15 @@ pub fn clean(text: &str, max: usize) -> String {
     out
 }
 
-/// The box's text as one log line: its lines joined.
+/// The box's text as one log line: its lines joined, without the paragraph
+/// that names the log folder. The line is written into that folder, and the
+/// folder is a path under the home, which names the account (the log
+/// redacts such paths elsewhere, §B.6). The error, [`clean`]ed, has no line
+/// break, so it cannot begin a paragraph of its own.
 fn log_line(text: &str) -> String {
-    text.split('\n')
+    text.split("\n\n")
+        .filter(|paragraph| !paragraph.starts_with(FOLDER))
+        .flat_map(|paragraph| paragraph.split('\n'))
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -294,14 +305,28 @@ mod tests {
         assert_eq!(clean("0123456789A", 10), "0123456789…");
     }
 
-    /// The log line is the box's text on one line.
+    /// The log line is the box's text on one line, without the log folder:
+    /// the line is written into that folder, and the folder names the
+    /// account (a path under the home, which the log redacts elsewhere).
     #[test]
-    fn the_log_line_is_the_box_on_one_line() {
+    fn the_log_line_is_the_box_on_one_line_without_the_folder() {
+        let dir = Path::new("C:/Users/alice/AppData/Local/Tornect/logs");
         let result: anyhow::Result<()> = Err(anyhow::anyhow!("no keystore"));
-        let text = box_text(&result, false, true, Some(Path::new("/l"))).unwrap();
+        let text = box_text(&result, false, true, Some(dir)).unwrap();
+        assert!(text.ends_with(&dir.display().to_string()), "{text}");
+        let line = log_line(&text);
+        assert!(
+            !line.contains("alice"),
+            "the log line names the account's folder: {line}"
+        );
+        assert_eq!(line, format!("{FIRST} What went wrong: no keystore"));
+        let text = box_text(&result, false, false, Some(dir)).unwrap();
         assert_eq!(
             log_line(&text),
-            format!("{FIRST} What went wrong: no keystore The log files are in this folder: /l")
+            format!(
+                "{FIRST} Start tornect.exe from a command prompt, with the same arguments, to \
+                 read what went wrong there."
+            )
         );
     }
 
