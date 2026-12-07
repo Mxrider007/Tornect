@@ -792,6 +792,15 @@ async fn negotiate(
     clipboard: Option<&Clipboard>,
     session: &Session<RemoteDesktop>,
 ) -> Result<(Opened, Option<ClipReady>), CaptureError> {
+    // A session already over presents nothing: the token's lookup at
+    // SelectDevices would take the stored grant away, and the desktop would
+    // show its indicator or dialog for a session nobody wants any more. One
+    // that ends after this point is the grace's (`RESTORE_GRACE`).
+    if setup.cancel.as_ref().is_some_and(|cancel| *cancel.borrow()) {
+        return Err(unavailable(
+            "the session ended before the desktop was asked to share the screen",
+        ));
+    }
     // Persistence belongs on SelectDevices (RemoteDesktop v2), never on
     // SelectSources for a remote-desktop session (ScreenCast.xml 125–140).
     let token_file = setup
@@ -1697,41 +1706,72 @@ mod tests {
     }
 
     /// capture-input-ffi-1: a session that ends while a restored start is
-    /// under way (or before it is made) does not cost the standing grant.
-    /// The portal deleted the stored grant when `SelectDevices` looked the
-    /// token up and stores it again only when `Start` succeeds, so the start
-    /// is still waited for (a restore takes well under a second) and the
-    /// token it returns is kept, the session being over or not.
+    /// under way does not cost the standing grant. The portal deleted the
+    /// stored grant when `SelectDevices` looked the token up and stores it
+    /// again only when `Start` succeeds, so the start is still waited for (a
+    /// restore takes well under a second) and the token it returns is kept,
+    /// the session being over or not. (One over before `SelectDevices` never
+    /// presents the token:
+    /// `fake_bus_a_session_over_before_the_open_presents_no_token`.)
     #[test]
     fn fake_bus_a_restored_start_whose_session_ends_keeps_the_grant() {
-        for ends in [Ends::AtStart, Ends::Before] {
+        let Some(bus) = bus_with(Duration::from_millis(300), 0) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("portal-restore-token");
+        remember_token(&token, Some("old-token"));
+        let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), Ends::AtStart);
+        let why = failed.expect("an open for a session that is over failed");
+        assert!(why.contains("the session ended"), "{why}");
+        assert_eq!(
+            read_token(&token).as_deref(),
+            Some(FRESH_TOKEN),
+            "the grant was lost; calls {:?}",
+            bus.calls()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&token).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // The session the portal started for nobody is closed at once.
+        let calls = bus.calls();
+        assert_eq!(
+            calls[calls.len() - 2..],
+            ["RemoteDesktop.Start answered", "Session.Close"]
+        );
+    }
+
+    /// A session that is over before the token would be presented (a panic,
+    /// the viewer gone) never presents it: no `SelectDevices`, so the portal
+    /// neither takes the grant away nor shows its indicator or dialog for a
+    /// session that is over, and the token file is left exactly as it was. A
+    /// first run makes no call beyond `CreateSession` either.
+    #[test]
+    fn fake_bus_a_session_over_before_the_open_presents_no_token() {
+        for restored in [true, false] {
             let Some(bus) = bus_with(Duration::from_millis(300), 0) else {
                 return;
             };
             let dir = tempfile::tempdir().unwrap();
             let token = dir.path().join("portal-restore-token");
-            remember_token(&token, Some("old-token"));
-            let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), ends);
+            if restored {
+                remember_token(&token, Some("old-token"));
+            }
+            let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), Ends::Before);
             let why = failed.expect("an open for a session that is over failed");
-            assert!(why.contains("the session ended"), "{ends:?}: {why}");
+            assert!(why.contains("the session ended"), "{restored}: {why}");
+            assert_eq!(
+                bus.calls(),
+                ["RemoteDesktop.CreateSession", "Session.Close"],
+                "{restored}"
+            );
             assert_eq!(
                 read_token(&token).as_deref(),
-                Some(FRESH_TOKEN),
-                "{ends:?}: the grant was lost; calls {:?}",
-                bus.calls()
-            );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = std::fs::metadata(&token).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode, 0o600, "{ends:?}");
-            }
-            // The session the portal started for nobody is closed at once.
-            let calls = bus.calls();
-            assert_eq!(
-                calls[calls.len() - 2..],
-                ["RemoteDesktop.Start answered", "Session.Close"],
-                "{ends:?}"
+                restored.then_some("old-token"),
+                "{restored}"
             );
         }
     }
@@ -1857,10 +1897,13 @@ mod tests {
     }
 
     /// The live check of capture-input-ffi-1 (`docs/VERIFICATION.md`), on a
-    /// desktop whose grant is already kept: a restored start whose session
-    /// is over before `Start` is made still lets the desktop restore, keeps
-    /// the token, and a second start then opens with no dialog. **No dialog
-    /// may appear**; one that does means the grant was lost (press Cancel).
+    /// desktop whose grant is already kept: an open whose session is over
+    /// before it begins presents no token, so it fails as a session that
+    /// ended, leaves the token file exactly as it was, and a second start
+    /// then opens with no dialog. **No dialog may appear**; one that does
+    /// means the grant was lost (press Cancel). (A session that ends during
+    /// `Start`, which the grace keeps the grant for, is checked on the fake
+    /// portal only.)
     /// Run at the desktop, with its session environment, after the first-run
     /// grant in the same home:
     ///
@@ -1887,8 +1930,8 @@ mod tests {
             spare_remote: false,
             clipboard: false,
         };
-        // The session is over before the open begins: `Start` is made only
-        // in the grace.
+        // The session is over before the open begins: the token is never
+        // presented.
         let (_end, over) = watch::channel(true);
         let began = Instant::now();
         let ended = Portal::open(setup(Some(over)));
@@ -1903,7 +1946,12 @@ mod tests {
             modified(&file) != written_before
         );
         assert!(ended.is_err(), "an open for a session that is over started");
-        assert!(after.is_some(), "the grant's token was lost");
+        assert_eq!(after, Some(before), "the grant's token was changed or lost");
+        assert_eq!(
+            modified(&file),
+            written_before,
+            "the token file was rewritten"
+        );
         let began = Instant::now();
         let (portal, opened) = Portal::open(setup(None)).expect("the second start restores");
         eprintln!(
