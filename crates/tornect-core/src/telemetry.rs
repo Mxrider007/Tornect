@@ -7,12 +7,14 @@ use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_appender::non_blocking::NonBlocking;
 use tracing_subscriber::{
     EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
 };
 
 use crate::error::Result;
+
+mod daily;
 
 /// The development filter: the default of a debug build when neither
 /// `TORNECT_LOG`, `RUST_LOG` nor `--log` names one ([`default_filter`]).
@@ -50,6 +52,30 @@ pub const LOG_FILE_SUFFIX: &str = "log";
 /// opened the oldest beyond this many are deleted (at the start, and at
 /// each day's rotation).
 pub const LOG_FILES_KEPT: usize = 7;
+
+/// How many bytes of lines of every kind a day's log file takes (the
+/// security review of 2026-12-06, finding C). The line that reaches it is
+/// cut short there and followed by one line that says the file is full until
+/// the day ends (00:00 UTC); from then on only Tornect's own warnings and
+/// errors are written, into [`LOG_FILE_RESERVE`].
+///
+/// 20 MiB is about 130 000 lines: a day at the default filter writes a few
+/// hundred kilobytes, and a day of `--log debug` for a bug report fits, while
+/// a peer that can cause a line per attempt fills it and no more. With
+/// [`LOG_FILES_KEPT`] files the folder holds at most
+/// `7 × (20 + 2) MiB = 154 MiB` of log files.
+pub const LOG_FILE_DAY_CAP: u64 = 20 * 1024 * 1024;
+
+/// How many bytes a day's log file may take beyond [`LOG_FILE_DAY_CAP`] for
+/// Tornect's own `WARN` and `ERROR` lines and the "full" line, so that the
+/// reason for a later failure (the error at the next start after a flood)
+/// still reaches the file: warnings may use all but the last
+/// [`LOG_FILE_ERROR_RESERVE`], which only errors use.
+pub const LOG_FILE_RESERVE: u64 = 2 * 1024 * 1024;
+
+/// The part of [`LOG_FILE_RESERVE`] that only Tornect's own `ERROR` lines
+/// use, so that a flood of warnings cannot take the last of it.
+pub const LOG_FILE_ERROR_RESERVE: u64 = 512 * 1024;
 
 /// The environment variable that, set to `1` (anything but `0`, `false`,
 /// `no`, `off`, `n` or `f`), keeps no log file, as `--no-log-file` does.
@@ -198,7 +224,8 @@ pub struct LogOptions {
     /// [`default_filter`].
     pub filter: Option<String>,
     /// If set, also write a daily log file, `tornect.<date>.log`, into this
-    /// directory (created private), keeping the last [`LOG_FILES_KEPT`]. Its
+    /// directory (created private), keeping the last [`LOG_FILES_KEPT`], each
+    /// at most [`LOG_FILE_DAY_CAP`] plus [`LOG_FILE_RESERVE`] bytes. Its
     /// filter is `TORNECT_LOG` or [`LogOptions::filter`], else
     /// [`FILE_DEFAULT_FILTER`]; its fields are always redacted and the
     /// [`QUIET_TARGETS`] always dropped, whatever
@@ -252,28 +279,56 @@ pub fn init(opts: LogOptions) -> Result<LogGuard> {
 /// The daily log file in `dir` ([`LogOptions::file_dir`]), or why it could
 /// not be opened: an I/O error's kind only, since its text can quote the
 /// path, which names the account.
-fn log_file(dir: &std::path::Path) -> std::result::Result<RollingFileAppender, String> {
+fn log_file(dir: &std::path::Path) -> std::result::Result<daily::DailyFile, String> {
     crate::keystore::create_private_dir(dir).map_err(|e| match e {
         crate::error::CoreError::Io(e) => {
             format!("its directory could not be created ({})", e.kind())
         }
         _ => "its directory could not be created".to_owned(),
     })?;
-    RollingFileAppender::builder()
-        .rotation(Rotation::DAILY)
-        .filename_prefix(LOG_FILE_PREFIX)
-        .filename_suffix(LOG_FILE_SUFFIX)
-        .max_log_files(LOG_FILES_KEPT)
-        .build(dir)
-        .map_err(|e| {
-            let kind = std::error::Error::source(&e)
-                .and_then(|s| s.downcast_ref::<std::io::Error>())
-                .map(std::io::Error::kind);
-            match kind {
-                Some(kind) => format!("it could not be opened ({kind})"),
-                None => "it could not be opened".to_owned(),
-            }
-        })
+    daily::DailyFile::open(
+        dir,
+        LOG_FILES_KEPT,
+        daily::Limits::DEFAULT,
+        Box::new(std::time::SystemTime::now),
+    )
+    .map_err(|e| format!("it could not be opened ({})", e.kind()))
+}
+
+/// The file layer's writer: each line goes to the background writer
+/// ([`daily::DailyFile`]) behind one byte that says whether it may use the
+/// day's reserve ([`daily::class_of`]).
+#[derive(Clone)]
+struct ClassifyingWriter(NonBlocking);
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ClassifyingWriter {
+    type Writer = Classified;
+
+    fn make_writer(&'a self) -> Classified {
+        Classified(self.0.clone(), daily::OTHER)
+    }
+
+    fn make_writer_for(&'a self, meta: &tracing::Metadata<'_>) -> Classified {
+        Classified(self.0.clone(), daily::class_of(meta))
+    }
+}
+
+/// One line's writer: the class byte, then the line, in one message (the
+/// file layer writes each line with one `write_all`).
+struct Classified(NonBlocking, u8);
+
+impl std::io::Write for Classified {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut line = Vec::with_capacity(buf.len() + 1);
+        line.push(self.1);
+        line.extend_from_slice(buf);
+        self.0.write_all(&line)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// What [`init`] installs, its lines written through `stderr` and the
@@ -353,7 +408,7 @@ where
         guard._file = Some(g);
         tracing_subscriber::fmt::layer()
             .fmt_fields(redacting_fields())
-            .with_writer(writer)
+            .with_writer(ClassifyingWriter(writer))
             .with_ansi(false)
             .with_target(true)
             .with_filter(EnvFilter::new(&file_directive))
@@ -571,6 +626,104 @@ mod tests {
         for other in ["sessions.log", "sessions.log.1", "tornect-notes.txt"] {
             assert!(kept.iter().any(|n| n == other), "{other} deleted: {kept:?}");
         }
+    }
+
+    /// The security review of 2026-12-06, finding C: a flood of lines (here
+    /// another crate's warnings, which the default filter keeps, 2 KiB each,
+    /// 24 MiB in all) fills the day's file to [`LOG_FILE_DAY_CAP`] and no
+    /// further; one line says it is full; a warning and an error of ours
+    /// written afterwards are still kept, in the reserve; a flood of our own
+    /// warnings cannot take the errors' part of the reserve, and a flood of
+    /// our errors cannot take more than the reserve.
+    #[test]
+    fn a_flooded_log_file_stays_under_its_cap() {
+        const MIB: u64 = 1024 * 1024;
+        let payload = "x".repeat(2000);
+        let run = || {
+            let dir = tempfile::tempdir().unwrap();
+            let logs = dir.path().join("logs");
+            let (subscriber, guard) = subscriber(
+                LogOptions {
+                    file_dir: Some(logs.clone()),
+                    ..LogOptions::default()
+                },
+                &|_| None,
+                std::io::sink,
+                false,
+            )
+            .unwrap();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
+                for _ in 0..(24 * MIB / 2048) {
+                    tracing::warn!(target: "arti_client", "flood {payload}");
+                }
+                tracing::warn!(target: "arti_client", "another crate's warning after the flood");
+                tracing::info!(target: "tornect_signal::tor::listener", "our info after the flood");
+                tracing::warn!(target: "tornect_signal::tor::listener", "our warning after the flood");
+                tracing::error!(target: "tornect::host", "our error after the flood");
+                for _ in 0..(2 * MIB / 2048) {
+                    tracing::warn!(target: "tornect_signal::fsm::host", "our flood {payload}");
+                }
+                tracing::error!(target: "tornect_core::unattended", "our error after our warnings");
+                for _ in 0..(MIB / 2048) {
+                    tracing::error!(target: "tornect_session::host", "our errors {payload}");
+                }
+            });
+            drop(guard);
+            let mut files = Vec::new();
+            for entry in std::fs::read_dir(&logs).unwrap() {
+                let path = entry.unwrap().path();
+                files.push(std::fs::read(path).unwrap());
+            }
+            files
+        };
+        let day = || time::OffsetDateTime::now_utc().date();
+        let before = day();
+        let mut files = run();
+        if day() != before {
+            // The run crossed midnight (UTC) and wrote two files: once more.
+            files = run();
+        }
+        assert_eq!(files.len(), 1, "one day, one file");
+        let file = String::from_utf8_lossy(&files[0]).into_owned();
+        let size = files[0].len() as u64;
+        assert!(
+            size >= LOG_FILE_DAY_CAP,
+            "{size} bytes: the flood did not fill the file"
+        );
+        assert!(
+            size <= LOG_FILE_DAY_CAP + LOG_FILE_RESERVE,
+            "{size} bytes, more than {} + {}",
+            LOG_FILE_DAY_CAP,
+            LOG_FILE_RESERVE
+        );
+        assert_eq!(
+            file.matches("log file full for today").count(),
+            1,
+            "one line says the file is full"
+        );
+        for kept in [
+            "our warning after the flood",
+            "our error after the flood",
+            "our error after our warnings",
+        ] {
+            assert!(file.contains(kept), "\"{kept}\" missing");
+        }
+        for left_out in [
+            "another crate's warning after the flood",
+            "our info after the flood",
+        ] {
+            assert!(!file.contains(left_out), "\"{left_out}\" kept past the cap");
+        }
+        let warnings_end = file.find("our error after our warnings").unwrap() as u64;
+        assert!(
+            warnings_end <= LOG_FILE_DAY_CAP + LOG_FILE_RESERVE - LOG_FILE_ERROR_RESERVE,
+            "our warnings took the errors' reserve: they end at {warnings_end}"
+        );
+        assert!(
+            file.contains("our errors"),
+            "no error in the errors' reserve"
+        );
     }
 
     /// Audit core-storage-6 (g): a log file that cannot be opened (here its
