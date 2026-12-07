@@ -130,6 +130,15 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
          [profile.release] alone (audit finding B30). Unset them",
         overrides.join(", ")
     );
+    let flags = rustflags_variables(&std::env::vars().collect::<Vec<_>>());
+    ensure!(
+        flags.is_empty(),
+        "{} set: dist adds the release build's rustflags to .cargo/config.toml's, and \
+         BUILD-INFO.txt records both; RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS, even empty, would \
+         replace them all, and the others would add flags it does not record (audit finding \
+         supply-chain-release-2). Unset them",
+        flags.join(", ")
+    );
     // The repository's own cargo configuration reaches every build too.
     // BUILD-INFO.txt records `.cargo/config.toml` line by line, under a profile
     // line that names Cargo.toml alone, so a profile set there is refused, and
@@ -139,15 +148,17 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
         ".cargo/config exists: cargo reads it in place of .cargo/config.toml, the file \
          BUILD-INFO.txt records. Merge it into .cargo/config.toml and remove it"
     );
-    let config = fs::read_to_string(root.join(".cargo").join("config.toml"))
-        .context("reading .cargo/config.toml")?;
-    if let Some(line) = cargo_config_profile(&config) {
-        bail!(
-            ".cargo/config.toml sets a profile (`{line}`): it would change the release build, \
-             and BUILD-INFO.txt's profile line records Cargo.toml's [profile.release] alone \
-             (audit finding B30). Move it to Cargo.toml"
-        );
-    }
+    // So does every other configuration file cargo merges, which BUILD-INFO.txt
+    // does not record at all.
+    let found = cargo_config_overrides(root, crate::cargo_home().as_deref())?;
+    ensure!(
+        found.is_empty(),
+        "a cargo configuration file would change the release build behind BUILD-INFO.txt, whose \
+         profile line records Cargo.toml's [profile.release] alone and whose rustflags are dist's \
+         and .cargo/config.toml's (audit findings B30, supply-chain-release-2):\n  {}\nMove a \
+         profile to Cargo.toml, and take the rest out of those files",
+        found.join("\n  ")
+    );
     // The precondition of deny.toml's RUSTSEC-2026-0620 ignore.
     crate::avx512::check(root)?;
     let release_env: Vec<(String, String)> = std::env::vars().collect();
@@ -339,6 +350,105 @@ fn cargo_config_profile(config: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The rustflags variables set in `env`, sorted (audit finding
+/// supply-chain-release-2). cargo takes `CARGO_ENCODED_RUSTFLAGS`, else
+/// `RUSTFLAGS`, in place of every configuration file's rustflags, so these two
+/// count even when empty: an empty one drops dist's flags and the Windows
+/// ones of `.cargo/config.toml`. `CARGO_BUILD_RUSTFLAGS` and
+/// `CARGO_TARGET_<triple>_RUSTFLAGS` add flags unrecorded when not empty.
+fn rustflags_variables(env: &[(String, String)]) -> Vec<String> {
+    let mut found: Vec<String> = env
+        .iter()
+        .filter(|(name, value)| {
+            name == "RUSTFLAGS"
+                || name == "CARGO_ENCODED_RUSTFLAGS"
+                || (!value.is_empty()
+                    && (name == "CARGO_BUILD_RUSTFLAGS"
+                        || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    found.sort();
+    found
+}
+
+/// What in one cargo configuration file `text` would change the release
+/// build unrecorded, a line each (audit findings B30, supply-chain-release-2):
+/// a profile ([`cargo_config_profile`]); an `include` table (`[[include]]`,
+/// `[include]`), which names a file read nowhere here (the AVX-512 guard
+/// refuses the `include = …` key form in the same files); and unless `own`
+/// (the repository's `.cargo/config.toml`, which BUILD-INFO.txt records line
+/// by line), a `rustflags` key in any table, dotted or inline. Read by lines,
+/// as [`cargo_config_profile`] is; a match inside a multi-line string only
+/// refuses more.
+fn config_overrides(text: &str, own: bool) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Some(line) = cargo_config_profile(text) {
+        found.push(format!(
+            "`{line}` sets a profile, which BUILD-INFO.txt's profile line does not record"
+        ));
+    }
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let name = header.trim_start_matches('[').split(']').next();
+            let first = name
+                .unwrap_or_default()
+                .split('.')
+                .next()
+                .unwrap_or_default();
+            if first.trim().trim_matches(|c| c == '"' || c == '\'').trim() == "include" {
+                found.push(format!(
+                    "`{line}` includes another file, which dist does not read"
+                ));
+            }
+        } else if !own && crate::avx512::assigns_key(line, &["rustflags"]).is_some() {
+            found.push(format!(
+                "`{line}` sets rustflags, which BUILD-INFO.txt does not record"
+            ));
+        }
+    }
+    found
+}
+
+/// [`config_overrides`] of every cargo configuration file that cargo, run in
+/// `root`, merges ([`crate::avx512::cargo_config_files`]), each line prefixed
+/// with its file's name. cargo walks up from its working directory as the
+/// system gives it, symbolic links resolved, so the ancestors of `root`'s real
+/// path are read too. A file that exists but cannot be read is an error.
+fn cargo_config_overrides(root: &Path, cargo_home: Option<&Path>) -> anyhow::Result<Vec<String>> {
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(real) = root.canonicalize()
+        && real != root
+    {
+        roots.push(real);
+    }
+    let own: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| r.join(".cargo").join("config.toml"))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for dir in &roots {
+        for (name, path) in crate::avx512::cargo_config_files(dir, cargo_home) {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            };
+            for line in config_overrides(&text, own.contains(&path)) {
+                found.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `[profile.release]` of the workspace's `Cargo.toml` and its sub-tables
@@ -1862,6 +1972,214 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 "CARGO_PROFILE_RELEASE_LTO"
             ]
         );
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    /// supply-chain-release-2: rustflags from the environment, which cargo
+    /// takes over every configuration file's (RUSTFLAGS and
+    /// CARGO_ENCODED_RUSTFLAGS, even empty) or adds unrecorded (the build and
+    /// target ones), stop dist; the build VM's own variables do not.
+    #[test]
+    fn rustflags_in_the_environment_are_refused() {
+        for (name, value) in [
+            ("RUSTFLAGS", "-C debug-assertions"),
+            ("RUSTFLAGS", ""),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Cdebug-assertions"),
+            ("CARGO_ENCODED_RUSTFLAGS", ""),
+            ("CARGO_BUILD_RUSTFLAGS", "-C overflow-checks"),
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                "-C debug-assertions",
+            ),
+            (
+                "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS",
+                "-Copt-level=0",
+            ),
+        ] {
+            assert_eq!(
+                rustflags_variables(&vars(&[("PATH", "/bin"), (name, value)])),
+                [name],
+                "{name}={value:?}"
+            );
+        }
+        assert_eq!(
+            rustflags_variables(&vars(&[
+                ("RUSTFLAGS", "-Cx"),
+                ("CARGO_BUILD_RUSTFLAGS", "-Cy"),
+                ("CARGO_ENCODED_RUSTFLAGS", "-Cz"),
+            ])),
+            [
+                "CARGO_BUILD_RUSTFLAGS",
+                "CARGO_ENCODED_RUSTFLAGS",
+                "RUSTFLAGS"
+            ]
+        );
+        // How the build VM and docs/RELEASING.md run dist: none of it is refused.
+        let build_vm = vars(&[
+            ("CARGO_BUILD_JOBS", "8"),
+            ("CARGO_INCREMENTAL", "0"),
+            ("TMPDIR", "/w/target/tmp"),
+            ("RUST_TEST_THREADS", "4"),
+            ("CARGO_TERM_COLOR", "always"),
+            ("CARGO_HOME", "/h/.cargo"),
+            ("RUSTDOCFLAGS", "-D warnings"),
+            ("CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER", "clang"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", ""),
+            ("CARGO_BUILD_RUSTFLAGS", ""),
+            ("MY_RUSTFLAGS", "-Cx"),
+        ]);
+        assert_eq!(rustflags_variables(&build_vm), Vec::<String>::new());
+        assert_eq!(
+            release_profile_overrides(build_vm.iter().map(|(n, _)| n.into())),
+            Vec::<String>::new()
+        );
+        assert!(crate::avx512::release_env_hazards(&build_vm).is_empty());
+    }
+
+    /// supply-chain-release-2: what a cargo configuration file may not set.
+    /// Any of them: a profile (any `[profile…]` table, sub-tables included)
+    /// and an `include` in table form, which the AVX-512 guard's line check
+    /// does not see. Any but the repository's own `.cargo/config.toml`,
+    /// whose lines BUILD-INFO.txt records: rustflags, in any table.
+    #[test]
+    fn a_profile_or_rustflags_in_a_cargo_config_are_found() {
+        for (text, line) in [
+            (
+                "[profile.release]\ndebug-assertions = true\n",
+                "[profile.release]",
+            ),
+            (
+                "[build]\njobs = 2\n[profile.release.package.tornect-platform]\n\
+                 debug-assertions = true\n",
+                "[profile.release.package.tornect-platform]",
+            ),
+            (
+                "[profile.release.build-override]\nopt-level = 0\n",
+                "[profile.release.build-override]",
+            ),
+            (
+                "profile.release.overflow-checks = true\n",
+                "profile.release.overflow-checks = true",
+            ),
+            ("[[include]]\npath = \"more.toml\"\n", "[[include]]"),
+            ("[ include ]\npath = \"more.toml\"\n", "[ include ]"),
+        ] {
+            for own in [false, true] {
+                let found = config_overrides(text, own);
+                assert_eq!(found.len(), 1, "{text} {found:?}");
+                assert!(found[0].contains(&format!("`{line}`")), "{found:?}");
+            }
+        }
+        for (text, line) in [
+            (
+                "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"debug-assertions\"]\n",
+                "rustflags = [\"-C\", \"debug-assertions\"]",
+            ),
+            (
+                "[build]\nrustflags = [\n  \"-C\",\n  \"debug-assertions\",\n]\n",
+                "rustflags = [",
+            ),
+            (
+                "target.x86_64-pc-windows-gnullvm.rustflags = [\"-Copt-level=0\"]\n",
+                "target.x86_64-pc-windows-gnullvm.rustflags = [\"-Copt-level=0\"]",
+            ),
+            (
+                "[target.'cfg(all())']\n\"rustflags\" = [\"-Cdebug-assertions\"]\n",
+                "\"rustflags\" = [\"-Cdebug-assertions\"]",
+            ),
+            (
+                "target = { x86_64-unknown-linux-gnu = { rustflags = [\"-Cx\"] } }\n",
+                "target = { x86_64-unknown-linux-gnu = { rustflags = [\"-Cx\"] } }",
+            ),
+        ] {
+            let found = config_overrides(text, false);
+            assert_eq!(found.len(), 1, "{text} {found:?}");
+            assert!(found[0].contains(&format!("`{line}`")), "{found:?}");
+            assert_eq!(config_overrides(text, true), Vec::<String>::new(), "{text}");
+        }
+        // Harmless neighbours, and the repository's own file as committed.
+        let clean = "# [profile.release]\n# rustflags = [\"-Cx\"]\n[alias]\nxtask = \"run\"\n\
+                     [build]\njobs = 8\nrustdocflags = [\"-Dwarnings\"]\n[env]\nprofile = \"x\"\n\
+                     [net]\ngit-fetch-with-cli = true\n";
+        for own in [false, true] {
+            assert_eq!(config_overrides(clean, own), Vec::<String>::new());
+        }
+        let root = crate::workspace_root().unwrap();
+        let config = fs::read_to_string(root.join(".cargo").join("config.toml")).unwrap();
+        assert_eq!(config_overrides(&config, true), Vec::<String>::new());
+        // The same text in a parent directory's file is refused: its rustflags
+        // would reach the build unrecorded.
+        assert!(!config_overrides(&config, false).is_empty());
+    }
+
+    /// supply-chain-release-2: dist reads every file cargo merges, the
+    /// ancestors' and `CARGO_HOME`'s (both `config.toml` and `config`), not
+    /// only the repository's own; the repository's own may set rustflags.
+    #[test]
+    fn every_cargo_config_file_cargo_merges_is_read() {
+        let base = std::env::temp_dir().join(format!(
+            "tornect-xtask-cargo-configs-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("parent").join("repo");
+        let home = base.join("cargo-home");
+        for dir in [
+            root.join(".cargo"),
+            base.join("parent/.cargo"),
+            home.clone(),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[target.x86_64-pc-windows-gnullvm]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n",
+        )
+        .unwrap();
+        let mine = |found: &[String]| -> Vec<String> {
+            found
+                .iter()
+                .filter(|f| {
+                    f.starts_with('$')
+                        || f.starts_with(".cargo/")
+                        || f.contains(&*base.to_string_lossy())
+                })
+                .cloned()
+                .collect()
+        };
+        let found = cargo_config_overrides(&root, Some(&home)).unwrap();
+        assert_eq!(mine(&found), Vec::<String>::new(), "{found:?}");
+
+        fs::write(
+            base.join("parent/.cargo/config"),
+            "[profile.release]\ndebug-assertions = true\n",
+        )
+        .unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"debug-assertions\"]\n",
+        )
+        .unwrap();
+        let found = mine(&cargo_config_overrides(&root, Some(&home)).unwrap());
+        let parent = base.join("parent/.cargo/config");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].starts_with(&format!("{}: ", parent.display()))
+                && found[0].contains("`[profile.release]`"),
+            "{found:?}"
+        );
+        assert!(
+            found[1].starts_with("$CARGO_HOME/config.toml: ")
+                && found[1].contains("debug-assertions"),
+            "{found:?}"
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable

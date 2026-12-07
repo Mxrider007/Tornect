@@ -44,7 +44,7 @@ fn sets_nightly_cfg(text: &str) -> bool {
 }
 
 /// `key` (or a dotted `a.b.key`) is assigned on this line, or an inline table on it assigns it.
-fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
+pub(crate) fn assigns_key(line: &str, wanted: &[&str]) -> Option<String> {
     let (lhs, rhs) = line.split_once('=')?;
     let unq = |k: &str| k.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
     let last = unq(lhs.rsplit('.').next().unwrap_or(lhs));
@@ -157,6 +157,40 @@ fn hazards(rustc_vv: &str, env: &[(String, String)], files: &[(&str, &str)]) -> 
     found
 }
 
+/// `(name, path)` of every cargo configuration file a cargo run in `root` may merge, whether it
+/// exists or not: `root`'s `.cargo/config.toml` and `.cargo/config`, the same two in every
+/// ancestor directory, and `config.toml` and `config` in `cargo_home` (`$CARGO_HOME`, else
+/// `~/.cargo`). cargo reads `config` in place of `config.toml` where both exist; both are listed.
+pub(crate) fn cargo_config_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+) -> Vec<(String, std::path::PathBuf)> {
+    let mut candidates = vec![
+        (
+            ".cargo/config.toml".to_owned(),
+            root.join(".cargo/config.toml"),
+        ),
+        (".cargo/config".to_owned(), root.join(".cargo/config")),
+    ];
+    // Cargo merges the configuration of every parent directory too.
+    for dir in root.ancestors().skip(1) {
+        for file in ["config.toml", "config"] {
+            candidates.push((
+                format!("{}/.cargo/{file}", dir.display()),
+                dir.join(".cargo").join(file),
+            ));
+        }
+    }
+    if let Some(home) = cargo_home {
+        candidates.push((
+            "$CARGO_HOME/config.toml".to_owned(),
+            home.join("config.toml"),
+        ));
+        candidates.push(("$CARGO_HOME/config".to_owned(), home.join("config")));
+    }
+    candidates
+}
+
 /// Refuse a build whose compiler, environment or configuration could reach curve25519-dalek's
 /// AVX-512 backend. Reads the rustc `root`'s toolchain selects, `root/.cargo/config.toml`,
 /// `root/rust-toolchain.toml` and `$CARGO_HOME/config.toml`.
@@ -184,33 +218,11 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
-    let mut candidates = vec![
-        (
-            "rust-toolchain.toml".to_owned(),
-            root.join("rust-toolchain.toml"),
-        ),
-        (
-            ".cargo/config.toml".to_owned(),
-            root.join(".cargo/config.toml"),
-        ),
-        (".cargo/config".to_owned(), root.join(".cargo/config")),
-    ];
-    // Cargo merges the configuration of every parent directory too.
-    for dir in root.ancestors().skip(1) {
-        for file in ["config.toml", "config"] {
-            candidates.push((
-                format!("{}/.cargo/{file}", dir.display()),
-                dir.join(".cargo").join(file),
-            ));
-        }
-    }
-    if let Some(home) = cargo_home {
-        candidates.push((
-            "$CARGO_HOME/config.toml".to_owned(),
-            home.join("config.toml"),
-        ));
-        candidates.push(("$CARGO_HOME/config".to_owned(), home.join("config")));
-    }
+    let mut candidates = vec![(
+        "rust-toolchain.toml".to_owned(),
+        root.join("rust-toolchain.toml"),
+    )];
+    candidates.extend(cargo_config_files(root, cargo_home.as_deref()));
     let texts: Vec<(String, String)> = candidates
         .into_iter()
         .filter_map(|(name, path)| Some((name, std::fs::read_to_string(path).ok()?)))
