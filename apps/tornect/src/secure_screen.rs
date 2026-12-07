@@ -201,8 +201,13 @@ pub fn on_change(live: &LiveSessions, id: &str, change: Change) -> &'static str 
 }
 
 /// Look at `desktop` every `every` while `live()` holds; `told(change)` each
-/// time the screen becomes something else (and once more at the end, back
-/// to [`Screen::Shared`], if it was not).
+/// time the screen becomes something else.
+///
+/// Nothing is told when the session ends: the screen did not change then
+/// (a secure screen may still show, the Windows session may still have no
+/// one connected), and the session's code, bits included, went with its
+/// entry (`LiveSessions::on_end`, which both hosts run before `live()`
+/// turns false).
 pub async fn run(
     desktop: Arc<dyn InputDesktop>,
     every: Duration,
@@ -215,9 +220,6 @@ pub async fn run(
     loop {
         tick.tick().await;
         if !live() {
-            if let Some(change) = watch.read(Some(Screen::Shared)) {
-                told(change);
-            }
             return;
         }
         if let Some(change) = watch.read(desktop.screen()) {
@@ -331,6 +333,52 @@ mod tests {
         }
     }
 
+    /// A session that ends while no one is connected to the Windows session
+    /// (the capture outage ends it after 60 s in a closed Remote Desktop
+    /// session) says nothing more of the Windows session: it is still
+    /// disconnected, and "connected again" is what the device recipe reads
+    /// as the sign that someone reconnected.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_ending_while_away_does_not_say_connected_again() {
+        struct Away;
+        impl InputDesktop for Away {
+            fn screen(&self) -> Option<Screen> {
+                Some(Screen::Away { remote: true })
+            }
+        }
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let live = Arc::new(AtomicBool::new(true));
+        let task = {
+            let (told, live) = (Arc::clone(&told), Arc::clone(&live));
+            tokio::spawn(async move {
+                run(
+                    Arc::new(Away),
+                    EVERY,
+                    move || live.load(Ordering::SeqCst),
+                    move |c: Change| told.lock().unwrap().push(c),
+                )
+                .await;
+            })
+        };
+        tokio::time::sleep(EVERY * 3).await;
+        live.store(false, Ordering::SeqCst);
+        tokio::time::sleep(EVERY * 2).await;
+        task.await.unwrap();
+        let told = told.lock().unwrap().clone();
+        with_session(SessionMode::Control, Elevation::None, |live, session| {
+            on_start(live, session, true);
+            let lines: Vec<&str> = told
+                .iter()
+                .map(|c| on_change(live, session.session_id, *c))
+                .collect();
+            assert!(
+                !lines.contains(&NOTICE_BACK),
+                "the session ended while still disconnected, yet the host says: {lines:?}"
+            );
+            assert_eq!(lines, [NOTICE_AWAY_REMOTE]);
+        });
+    }
+
     /// A fake desktop that plays a script of readings.
     struct Script(Mutex<Vec<Option<bool>>>);
 
@@ -342,7 +390,8 @@ mod tests {
     }
 
     /// The watch over a fake: the notice when the secure screen appears,
-    /// its end when it goes, and at the session's end if still shown.
+    /// its end when it goes, and nothing when the session ends while it
+    /// still shows (it did not close then).
     #[tokio::test(start_paused = true)]
     async fn the_watch_tells_the_secure_screen_while_the_session_lives() {
         let desktop = Arc::new(Script(Mutex::new(vec![
@@ -371,7 +420,7 @@ mod tests {
         live.store(false, Ordering::SeqCst);
         tokio::time::sleep(EVERY * 2).await;
         task.await.unwrap();
-        assert_eq!(*told.lock().unwrap(), vec![true, false, true, false]);
+        assert_eq!(*told.lock().unwrap(), vec![true, false, true]);
         assert!(NOTICE.starts_with("The computer is showing a secure Windows screen"));
     }
 
@@ -495,7 +544,8 @@ mod tests {
     }
 
     /// The watch over the fake desktop, told through `on_change`: the bit the
-    /// viewer reads follows the secure screen, and clears at the end.
+    /// viewer reads follows the secure screen; the session's end, with the
+    /// secure screen still shown, adds no line.
     #[tokio::test(start_paused = true)]
     async fn the_secure_screen_bit_follows_the_watch() {
         use tornect_signal::fsm::host::SessionSink as _;
@@ -558,7 +608,6 @@ mod tests {
                 (NOTICE, Some(0x07)),
                 (NOTICE_GONE, Some(0x03)),
                 (NOTICE, Some(0x07)),
-                (NOTICE_GONE, Some(0x03)),
             ]
         );
     }
