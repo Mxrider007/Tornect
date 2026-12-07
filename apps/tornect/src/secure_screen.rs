@@ -222,7 +222,17 @@ pub async fn run(
         if !live() {
             return;
         }
-        if let Some(change) = watch.read(desktop.screen()) {
+        // Off the runtime's threads: on Windows a reading loads wtsapi32 and
+        // asks the Remote Desktop service and the registry, which block. One
+        // that panics is unreadable.
+        let reading = {
+            let desktop = Arc::clone(&desktop);
+            tokio::task::spawn_blocking(move || desktop.screen())
+                .await
+                .ok()
+                .flatten()
+        };
+        if let Some(change) = watch.read(reading) {
             told(change);
         }
     }
@@ -377,6 +387,45 @@ mod tests {
             );
             assert_eq!(lines, [NOTICE_AWAY_REMOTE]);
         });
+    }
+
+    /// The desktop is read off the runtime's threads: on Windows a reading
+    /// loads wtsapi32 and asks the Remote Desktop service (two RPCs) and the
+    /// registry, every second of every Control session.
+    #[tokio::test(start_paused = true)]
+    async fn the_desktop_is_read_off_the_runtime_thread() {
+        struct Where(Mutex<Vec<std::thread::ThreadId>>);
+        impl InputDesktop for Where {
+            fn screen(&self) -> Option<Screen> {
+                self.0.lock().unwrap().push(std::thread::current().id());
+                Some(Screen::Shared)
+            }
+        }
+        let desktop = Arc::new(Where(Mutex::new(Vec::new())));
+        let live = Arc::new(AtomicBool::new(true));
+        let task = {
+            let (desktop, live) = (Arc::clone(&desktop), Arc::clone(&live));
+            tokio::spawn(async move {
+                run(
+                    desktop,
+                    EVERY,
+                    move || live.load(Ordering::SeqCst),
+                    |_: Change| {},
+                )
+                .await;
+            })
+        };
+        tokio::time::sleep(EVERY * 3).await;
+        live.store(false, Ordering::SeqCst);
+        tokio::time::sleep(EVERY * 2).await;
+        task.await.unwrap();
+        let read = desktop.0.lock().unwrap().clone();
+        assert!(read.len() >= 3, "read {} times", read.len());
+        let runtime = std::thread::current().id();
+        assert!(
+            read.iter().all(|t| *t != runtime),
+            "the desktop was read on the runtime's thread"
+        );
     }
 
     /// A fake desktop that plays a script of readings.
