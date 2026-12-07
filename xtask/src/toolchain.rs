@@ -363,6 +363,18 @@ mod tests {
         assert!(format!("{:#}", older.unwrap_err()).contains("PINNED_COMMIT"));
     }
 
+    /// [`check`] with its real probes, as the gate runs it (security review of release-tooling-2):
+    /// under rustup with this repository's rust-toolchain.toml, here and in CI, this run's rustc
+    /// and cargo are the pin, so it passes; with any other compiler this test fails and says why.
+    /// Linux only, the platform of the gate and of dist.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_rustc_and_cargo_of_this_run_pass() {
+        if let Err(e) = check(&crate::workspace_root().unwrap()) {
+            panic!("{e:#}");
+        }
+    }
+
     /// A rustup that installed the file's channel reports [`PINNED_COMMIT`]; docs/DEPENDENCIES.md
     /// names the same release and the commit's first nine digits (`rustc 1.96.1 (31fca3adb …)`).
     #[test]
