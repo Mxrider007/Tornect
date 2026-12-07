@@ -351,12 +351,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let moved = text.replace(&format!("\"{pinned}\""), "\"1.95.0\"");
         std::fs::write(dir.join("rust-toolchain.toml"), &moved).unwrap();
-        let refused = check_with(&dir, &ok, &cargo(&pinned), None);
+        // A cargo of the file's release, so that only rustc's line can name the pinned release.
+        let refused = check_with(&dir, &ok, &cargo("1.95.0"), None);
         let older = check_with(&dir, &rustc("1.95.0", PIN_COMMIT), &cargo("1.95.0"), None);
         let _ = std::fs::remove_dir_all(&dir);
         let refused = format!("{:#}", refused.unwrap_err());
         assert!(
-            refused.contains(&format!("release `{pinned}`")) && refused.contains("pins 1.95.0"),
+            refused.contains(&format!("rustc reports release `{pinned}`"))
+                && refused.contains("pins 1.95.0"),
             "{refused}"
         );
         // A matching 1.95.0 gets as far as the commit, which xtask knows for its own pin only.
