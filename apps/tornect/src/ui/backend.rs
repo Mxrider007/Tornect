@@ -2782,11 +2782,15 @@ fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHand
 
 /// Recent activity's "pairing is being refused" line (finding A of the
 /// review of the first fix round): the newest takes the place of the one
-/// before, so a state that lasts pushes none of the other lines out.
-fn note_starved(m: &mut super::model::Model, line: String) {
+/// before, so a state that lasts pushes none of the other lines out; `None`,
+/// the state is over, takes it out (Recent activity has no times, so a line
+/// left there would still say pairing is refused when it no longer is).
+fn note_starved(m: &mut super::model::Model, line: Option<String>) {
     m.events
         .retain(|e| !e.starts_with(crate::host::STARVED_LINE_START));
-    m.note(line);
+    if let Some(line) = line {
+        m.note(line);
+    }
 }
 
 /// Recent activity's line for a publish that is not going well (Tor keeps
@@ -7037,12 +7041,15 @@ mod tests {
     /// Finding A of the review of the first fix round: Recent activity keeps
     /// one "pairing is being refused" line, the newest, so a drain that lasts
     /// pushes none of the other lines out, however many minutes it lasts.
+    /// Once the state is over the line goes (the security review of the
+    /// follow-ups): Recent activity has no times, so a line left there would
+    /// still say pairing is refused when it no longer is.
     #[test]
     fn recent_activity_keeps_one_pairing_refused_line() {
         let mut m = Model::default();
         m.note("you stopped sharing");
         for unanswered in 20..28 {
-            note_starved(&mut m, crate::host::starved_line(unanswered));
+            note_starved(&mut m, Some(crate::host::starved_line(unanswered)));
         }
         assert_eq!(
             m.events,
@@ -7051,6 +7058,8 @@ mod tests {
                 crate::host::starved_line(27)
             ]
         );
+        note_starved(&mut m, None);
+        assert_eq!(m.events, ["you stopped sharing".to_owned()]);
     }
 
     /// Review N-4: closing a window that both views another host and shares

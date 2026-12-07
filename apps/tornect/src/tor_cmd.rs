@@ -484,7 +484,9 @@ async fn run_host(
     // Pairing refused for everyone while attempts nobody could answer spent
     // the budget (finding A): a line when it begins, at most one a minute.
     let starved = crate::host::watch_starved(Arc::clone(&deps.policy), |line| {
-        crate::host::note(format_args!("{line}"));
+        if let Some(line) = line {
+            crate::host::note(format_args!("{line}"));
+        }
     });
 
     // Answered pings and finished sessions, for `--once`.
