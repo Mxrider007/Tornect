@@ -29,3 +29,23 @@ What to adapt before running anything:
 - **The security review.** The first round was reviewed on 2026-12-06 and its findings are not
   fixed (`review-round1-followups.md`). The remaining groups need their own review afterwards, with
   the portal update, the dependency refresh and its hand-set lock edges, which no reviewer has read.
+
+## What the second build machine did with it (`second-machine/`)
+
+The work went on from 2026-12-06 on a second build machine (16 cores), where the groups ran in
+parallel "lanes": one git worktree and one branch per lane (`fix/slice3-a` to `-e`), each with
+its own target directory, and a build lock with three slots. `second-machine/` holds what the
+agents there were really given, as it was given to them:
+
+| File | What it is |
+|---|---|
+| `followups-a.md`, `followups-b1.md`, `followups-b2.md` | The security review's follow-ups, split by the files they touch (the signaling state machine and the host application; the unattended store; the log file, the Tor listener's warnings and the keystore). `followups-b1-review-notes.md` holds the notes the reviews of the second group left for the third. |
+| `release-tooling.md`, `portal-token.md`, `tor.md` | The three groups whose briefs were inside `main-tree-groups.workflow.js`, written out and brought up to date. |
+| `r2-windows.md`, `r2-host-cli-1.md`, `r2-host-cli-2.md`, `r2-ui.md`, `linux-host.md` (with `linux-host-1.md` and `linux-host-2.md`) | What changed since the briefs above were written; each names the older brief it builds on and wins where the two differ. `r2-windows.md` corrects the older brief from `docs/research/windows-beta-fixes.md` (a disconnected session does not make `OpenInputDesktop` fail). |
+| `release-tooling-2.md` | A group that came out of the review of the dependency work: the compiler pin enforced by dist and the gate. |
+| `fix-group.workflow.js` | The workflow that ran each group: an author in the lane, then a security reviewer reading a snapshot and a second check that takes each fix away to see its test fail, both at once, then follow-up fixes for what they block and a second reading. |
+| `dependency-review.workflow.js` | The review of the dependency work nobody had read (the portal update, the refresh's code and lock file, the compiler pin), with a second reader for each blocking finding. |
+
+These files name the build machine's paths (`/home/mx/Tornect/target/tmp/briefs/`, the lane
+worktrees under `target/wt/`, the wrappers in `target/tools/`): none of that exists in a clone.
+What the agents returned is in `../results/second-round.json` and `../results/dependency-review.json`.
