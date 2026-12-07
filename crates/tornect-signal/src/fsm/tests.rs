@@ -3856,6 +3856,201 @@ async fn an_unpinned_key_gets_one_round_trip_for_its_pair_request() {
     drop(raw);
 }
 
+/// The `sessions.log` lines of pairing admissions that ended without a
+/// `PAIR_REQUEST` (finding A): `(count, distinct, peer_device)` of each.
+fn abandoned_lines(log: &SessionLog) -> Vec<(Option<u32>, Option<u32>, Option<DeviceId>)> {
+    log.read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.event == LogEvent::PairRejected && r.detail.as_deref() == Some("NO_PAIR_REQUEST")
+        })
+        .map(|r| (r.count, r.distinct, r.peer_device))
+        .collect()
+}
+
+/// A host whose audit goes to a `sessions.log` in `tmp` and whose host-wide
+/// pairing bucket holds `burst` tokens, never refilled within a test.
+fn host_with_log(tmp: &std::path::Path, burst: u32) -> (HostSide, Arc<SessionLog>, Arc<HostAudit>) {
+    let mut host = host_side(tmp, HOST_SEED);
+    let log = Arc::new(SessionLog::new(tmp.join("sessions.log")));
+    let audit = Arc::new(HostAudit::new(log.clone()));
+    host.deps.audit = audit.clone();
+    host.deps.policy = Arc::new(PairingPolicy::new(PairingLimits {
+        host_burst: burst,
+        host_refill: Duration::from_secs(3600),
+        ..PairingLimits::default()
+    }));
+    (host, log, audit)
+}
+
+/// Finding A of the review of the first fix round: since signal-protocol-1 a
+/// key this host does not pin takes its pairing admission at `HELLO`. Fresh
+/// keys that drop their streams after `HELLO_ACK` used to empty the
+/// host-wide bucket with no popup and no line: every honest first pairing
+/// was then refused `RATE_LIMITED` and `sessions.log` showed nothing of what
+/// emptied it. Each such admission is now counted on one host-wide line per
+/// window, without a device, and the honest pairing's refusal comes with it.
+#[tokio::test]
+async fn hellos_that_never_ask_leave_a_host_wide_line() {
+    const DROPPED: u8 = 21;
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), u32::from(DROPPED));
+    for i in 0..DROPPED {
+        let mut seed = [0x5a; 32];
+        seed[0] = i;
+        assert_eq!(first_answer(&host, seed).await, (Kind::HelloAck, None));
+    }
+    assert_eq!(host.consent.sas_shown().len(), 0, "nobody was asked");
+    audit.flush();
+    let lines = abandoned_lines(&log);
+    let total: u32 = lines.iter().filter_map(|l| l.0).sum();
+    assert_eq!(total, u32::from(DROPPED), "{lines:?}");
+    assert!(lines.iter().all(|l| l.2.is_none()), "{lines:?}");
+    assert_eq!(lines[0].1, Some(u32::from(DROPPED)), "{lines:?}");
+
+    // The honest first pairing that follows is refused, with that line there.
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let err = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            HandshakeError::PairRejected {
+                reason: pair_reject::RATE_LIMITED,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let _ = task.await;
+    audit.flush();
+    assert_eq!(abandoned_lines(&log), lines, "the line is still there");
+    let limited: Vec<_> = log
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.detail.as_deref() == Some("RATE_LIMITED"))
+        .map(|r| (r.count, r.peer_device))
+        .collect();
+    assert_eq!(limited, [(Some(1), None)]);
+}
+
+/// Finding A: every way an admission taken at `HELLO` ends before its
+/// `PAIR_REQUEST` opened the `HELLO`'s commitment is counted: the stream
+/// closed, the wait for `PAIR_REQUEST` ran out, a `SESSION_REQUEST` where a
+/// `PAIR_REQUEST` was due, a `PAIR_REQUEST` whose nonce does not open the
+/// commitment. None of them showed a popup or wrote a line of its own.
+#[tokio::test(start_paused = true)]
+async fn every_admission_that_ends_before_its_request_is_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    // Closed after HELLO_ACK.
+    assert_eq!(
+        first_answer(&host, [0x61; 32]).await,
+        (Kind::HelloAck, None)
+    );
+    // Silent until the wait runs out.
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut silent = RawClient::new(b, &host.identity, [0x62; 32]);
+    silent.hello_ack().await;
+    let err = task.await.unwrap().unwrap_err();
+    assert!(
+        matches!(err, HandshakeError::Timeout("PAIR_REQUEST")),
+        "{err}"
+    );
+    drop(silent);
+    // A SESSION_REQUEST in place of the PAIR_REQUEST.
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut asks = RawClient::new(b, &host.identity, [0x63; 32]);
+    asks.hello_ack().await;
+    assert_eq!(asks.request_session().await.env.kind, Kind::Error);
+    assert!(task.await.unwrap().is_err());
+    drop(asks);
+    // A PAIR_REQUEST that does not open the HELLO's commitment.
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut wrong = RawClient::new(b, &host.identity, [0x64; 32]);
+    wrong.hello_ack().await;
+    let request = PairRequest {
+        sas_nonce: [0x45; 32],
+        ..PairRequest::default()
+    };
+    wrong.chan.send(&request, None).await.unwrap();
+    assert_eq!(wrong.recv().await.unwrap().env.kind, Kind::Error);
+    assert!(task.await.unwrap().is_err());
+    drop(wrong);
+
+    assert_eq!(host.consent.sas_shown().len(), 0);
+    audit.flush();
+    assert_eq!(abandoned_lines(&log), [(Some(4), Some(4), None)]);
+}
+
+/// Finding A, the other side: a pairing whose `PAIR_REQUEST` came in writes
+/// its own lines (`pair_requested`, then the answer, or `REQUESTER_LEFT`
+/// when its stream dies at the popup) and is never counted as abandoned,
+/// whether it completes or not.
+#[tokio::test]
+async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    // Completed.
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let outcome = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, ClientOutcome::Paired { .. }));
+    let _ = task.await;
+    // The stream dies while its card is up.
+    host.consent.push_pairing(PairScript::Hang);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let mut raw = RawClient::new(b, &host.identity, [0x65; 32]);
+    raw.hello_ack().await;
+    raw.chan.send(&raw_pair_request(), None).await.unwrap();
+    while host.deps.stats.pair_pending.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    drop(raw);
+    assert!(task.await.unwrap().is_err());
+
+    audit.flush();
+    assert_eq!(abandoned_lines(&log), []);
+    let records = log.read_all().unwrap();
+    let requested = records
+        .iter()
+        .filter(|r| r.event == LogEvent::PairRequested)
+        .count();
+    assert_eq!(requested, 2, "{records:?}");
+    assert!(
+        records
+            .iter()
+            .any(|r| r.detail.as_deref() == Some(REQUESTER_LEFT)),
+        "{records:?}"
+    );
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);

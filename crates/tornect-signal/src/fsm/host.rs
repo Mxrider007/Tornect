@@ -1173,7 +1173,8 @@ where
     // once) before it gets one; otherwise a proxying MITM could read a code
     // per throw-away stream, uncharged and unlogged, until one matched its
     // victim's. The admission is held until the pairing is decided, `pair`
-    // uses it (an honest first pairing costs one), and a refusal is the
+    // uses it (an honest first pairing costs one), one that ends before its
+    // `PAIR_REQUEST` is recorded host-wide (`HelloAdmission`), and a refusal is the
     // `PAIR_REJECT` the key would have got after its `PAIR_REQUEST`, in place
     // of `HELLO_ACK`. A pinned key is not charged here; its re-pair is
     // admitted in `pair`. Pings never get here: `dispatch` routes them on
@@ -1181,7 +1182,11 @@ where
     let admission = match pinned {
         Some(_) => None,
         None => match admit_pairing(deps, &device, &declared_name) {
-            Ok(admission) => Some(admission),
+            Ok(slot) => Some(HelloAdmission {
+                slot: Some(slot),
+                deps,
+                device,
+            }),
             Err(reason) => {
                 send_pair_reject(&mut chan, reason).await?;
                 return Ok(HostOutcome::PairRejected { device, reason });
@@ -1916,6 +1921,40 @@ where
     })
 }
 
+/// The pairing admission a key this host does not pin takes at its `HELLO`
+/// (signal-protocol-1), held until its `PAIR_REQUEST` opened the `HELLO`'s
+/// commitment. Dropped before that, however the stream ended (closed or
+/// broken, the wait for the request run out, a violation, the task
+/// cancelled), it was abandoned: nobody was asked and the host-wide budget
+/// paid for it, so it is recorded ([`AuditEvent::PairAbandoned`], one
+/// host-wide line per window; finding A of the review of the first fix
+/// round). A request that opened the commitment writes lines of its own from
+/// there: its `pair_requested` and its answer, or the `BUSY` of a live session.
+struct HelloAdmission<'a> {
+    slot: Option<crate::pairing::InFlight>,
+    deps: &'a HostDeps,
+    device: DeviceId,
+}
+
+impl HelloAdmission<'_> {
+    /// The `PAIR_REQUEST` came in and opened the commitment: the slot, held
+    /// on until the pairing is decided, no longer an abandoned admission.
+    fn asked(mut self) -> Option<crate::pairing::InFlight> {
+        self.slot.take()
+    }
+}
+
+impl Drop for HelloAdmission<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            drop(slot);
+            self.deps.audit.record(AuditEvent::PairAbandoned {
+                device: self.device,
+            });
+        }
+    }
+}
+
 /// `PairRequested → PairAccepted | PairRejected` for the received
 /// `PAIR_REQUEST` `rx`: the pinned label, or the `PAIR_REJECT` reason that
 /// was sent (the stream is closed then). `pinned` is the label of an already
@@ -1938,7 +1977,7 @@ async fn pair<S>(
     device: &DeviceId,
     declared_name: &str,
     pinned: Option<&str>,
-    admission: Option<crate::pairing::InFlight>,
+    admission: Option<HelloAdmission<'_>>,
     rx: &Received,
     sas: SasBinding<'_>,
 ) -> Result<Result<String, u16>, HandshakeError>
@@ -1953,6 +1992,7 @@ where
         return Err(chan.fail(codes::E_BAD_LEN, "sas_commit").await);
     }
     chan.absorb(rx);
+    let admission = admission.and_then(HelloAdmission::asked);
     let sas = crate::pairing::Sas::derive(sas.th_hello_ack, &request.sas_nonce);
 
     // Logged before it is answered (B11): a requester whose stream broke
