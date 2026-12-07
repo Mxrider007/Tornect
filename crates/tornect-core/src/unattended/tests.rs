@@ -590,6 +590,42 @@ fn b_an_abandoned_charge_found_at_load_keeps_its_line_ahead_of_the_store_write()
     assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
 }
 
+/// Finding B: the load counts an outcome line beyond the stored head as the pending
+/// charge's own only when its tag verifies under `K_log`. A line forged by someone who
+/// can write the file but holds no `K_master` does not stand in for the "abandoned"
+/// line, which is still written.
+#[test]
+fn b_a_forged_outcome_line_beyond_the_head_does_not_replace_the_abandoned_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let id = store.grant(&d).unwrap().id;
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 before the settle
+
+    let forger = SessionLog::new(env.paths.sessions_log());
+    forger.set_log_key(Some(Zeroizing::new([0x5A; 32])));
+    forger
+        .append(
+            &SessionRecord::at(T0, SessionEvent::UnattendedAuthSucceeded)
+                .device(d)
+                .grant(&id)
+                .unattended(true),
+        )
+        .unwrap();
+
+    let store = env.open();
+    let reasons: Vec<Option<String>> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| r.reason)
+        .collect();
+    assert_eq!(reasons, [None, Some("abandoned".to_owned())]);
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
 /// Finding B, Rotate ID: a line still owed when the store is wiped is not lost with it;
 /// it goes ahead of the `host_id_rotated` line.
 #[test]
