@@ -250,6 +250,13 @@ fn preflight(
     // BUILD-INFO.txt records `.cargo/config.toml` line by line, under a profile
     // line that names Cargo.toml alone, so a profile set there is refused, and
     // so is an extensionless `.cargo/config`, which cargo would read instead.
+    // Without the file the Windows build would lose its rustflags and `[env]`,
+    // and BUILD-INFO.txt could not be written after the build.
+    ensure!(
+        root.join(".cargo").join("config.toml").is_file(),
+        ".cargo/config.toml is missing: the release build needs its Windows rustflags and [env], \
+         and BUILD-INFO.txt records it. Restore it from the commit"
+    );
     ensure!(
         !root.join(".cargo").join("config").exists(),
         ".cargo/config exists: cargo reads it in place of .cargo/config.toml, the file \
@@ -2434,6 +2441,11 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             env.push((name.to_owned(), value.to_owned()));
             refused(&env, needle);
         }
+        let own = root.join(".cargo/config.toml");
+        let kept = fs::read(&own).unwrap();
+        fs::remove_file(&own).unwrap();
+        refused(&clean, ".cargo/config.toml is missing: ");
+        fs::write(&own, kept).unwrap();
         let extensionless = root.join(".cargo/config");
         fs::write(&extensionless, "").unwrap();
         refused(&clean, ".cargo/config exists: ");
