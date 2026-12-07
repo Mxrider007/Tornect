@@ -4057,6 +4057,55 @@ async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
     );
 }
 
+/// Finding A of the review of the first fix round, its open question:
+/// re-pairs of saved devices (decision M1-32) draw from a host-wide budget
+/// of their own. A saved device's re-pair takes nothing from the budget of
+/// the keys this host does not pin, and bare `HELLO`s that empty that budget
+/// no longer stop it from pairing again; it still asks the owner, and is
+/// still charged to its own per-key bucket.
+#[tokio::test]
+async fn bare_hellos_do_not_stop_a_saved_device_from_pairing_again() {
+    async fn re_pair(host: &HostSide) -> ClientOutcome<DuplexStream> {
+        // A client that lost this host from its own list pairs again.
+        let tmp = tempfile::tempdir().unwrap();
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+        let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+        let (a, b) = pipe();
+        let task = spawn_host(a, host);
+        let outcome = connect(
+            b,
+            &client.cfg,
+            &client.identity,
+            &client.deps,
+            Intent::PairOnly,
+        )
+        .await
+        .unwrap();
+        let _ = task.await;
+        outcome
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _log, _audit) = host_with_log(tmp.path(), 2);
+    host.trusted
+        .pin(DeviceIdentity::from_seed(&CLIENT_SEED).id(), "Laptop")
+        .unwrap();
+    assert!(matches!(re_pair(&host).await, ClientOutcome::Paired { .. }));
+    // Both tokens of the strangers' budget are still there.
+    for i in 0..2u8 {
+        let mut seed = [0x70; 32];
+        seed[0] = i;
+        assert_eq!(first_answer(&host, seed).await, (Kind::HelloAck, None));
+    }
+    assert_eq!(
+        first_answer(&host, [0x7f; 32]).await,
+        (Kind::PairReject, Some(pair_reject::RATE_LIMITED))
+    );
+    // That budget is empty: the saved device pairs again all the same.
+    assert!(matches!(re_pair(&host).await, ClientOutcome::Paired { .. }));
+    assert_eq!(host.consent.sas_shown().len(), 2, "the owner was asked");
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);

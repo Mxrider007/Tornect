@@ -360,8 +360,15 @@ pub struct PairingLimits {
     /// none is, the request is rate-limited.
     pub max_tracked_peers: usize,
     /// Most requests admitted at once, all keys together: past it a request
-    /// is refused as the empty host bucket refuses it.
+    /// is refused as the empty host bucket refuses it. Re-pairs of saved
+    /// devices ([`PairingPolicy::admit_saved`]) are not held to it.
     pub max_in_flight: usize,
+    /// Burst of re-pairs of the devices this host already pins (decision
+    /// M1-32), all of them together: a host-wide bucket of their own, which
+    /// no key the host does not pin can spend.
+    pub saved_burst: u32,
+    /// Time to earn one more re-pair of a saved device.
+    pub saved_refill: Duration,
     /// When rejects become bans.
     pub ban: BanPolicy,
 }
@@ -379,7 +386,8 @@ pub const MAX_PAIRING_IN_FLIGHT: usize = 8;
 
 impl Default for PairingLimits {
     /// 3 per peer per 5 min (burst 3), 20 host-wide per 10 min (burst 20),
-    /// 4096 tracked peers, [`MAX_PAIRING_IN_FLIGHT`] at once, default
+    /// 4096 tracked peers, [`MAX_PAIRING_IN_FLIGHT`] at once, re-pairs of
+    /// saved devices 6 per 5 min of their own (burst 6), default
     /// [`BanPolicy`].
     fn default() -> Self {
         Self {
@@ -389,6 +397,8 @@ impl Default for PairingLimits {
             host_refill: Duration::from_secs(30),
             max_tracked_peers: 4096,
             max_in_flight: MAX_PAIRING_IN_FLIGHT,
+            saved_burst: 6,
+            saved_refill: Duration::from_secs(50),
             ban: BanPolicy::default(),
         }
     }
@@ -419,7 +429,8 @@ pub enum PairRefusal {
     InFlight,
     /// This key's own bucket is empty: it spent host-wide tokens to get there.
     PeerRateLimited,
-    /// The host-wide bucket is empty, no more keys can be tracked, or
+    /// The host-wide bucket is empty (for the re-pair of a saved device, the
+    /// saved devices' own), no more keys can be tracked, or
     /// [`PairingLimits::max_in_flight`] requests are in flight: any key, a
     /// freshly made one included, is refused this way, so its audit line is
     /// host-wide (`RejectAggregator::note_host_wide`, core-storage-1).
@@ -485,6 +496,8 @@ struct PolicyState {
     in_flight: HashSet<[u8; 32]>,
     per_peer: HashMap<[u8; 32], Bucket>,
     host: Bucket,
+    /// The saved devices' re-pairs ([`PairingLimits::saved_burst`]).
+    saved: Bucket,
     /// When admissions ended before their `PAIR_REQUEST`, oldest first.
     abandoned: VecDeque<Instant>,
 }
@@ -511,6 +524,7 @@ impl PairingPolicy {
                 in_flight: HashSet::new(),
                 per_peer: HashMap::new(),
                 host: Bucket::full(limits.host_burst, Instant::now()),
+                saved: Bucket::full(limits.saved_burst, Instant::now()),
                 abandoned: VecDeque::new(),
             }),
         }
@@ -525,17 +539,39 @@ impl PairingPolicy {
     /// Admit a `PAIR_REQUEST` from `pk`; the returned guard holds the
     /// in-flight slot until dropped.
     pub fn admit(self: &Arc<Self>, pk: [u8; 32]) -> Result<InFlight, PairRefusal> {
+        self.admit_from(pk, false)
+    }
+
+    /// Admit the re-pair of `pk`, a device this host already pins (decision
+    /// M1-32): as [`admit`](Self::admit), its one request in flight and its
+    /// per-key bucket included, but charged to the saved devices' own
+    /// host-wide bucket ([`PairingLimits::saved_burst`]) and not held to
+    /// [`PairingLimits::max_in_flight`]. Keys the host does not pin emptying
+    /// their budget, or holding the admissions at once, stop no saved device
+    /// from pairing again (finding A of the review of the first fix round);
+    /// a saved device's re-pair takes nothing from theirs.
+    pub fn admit_saved(self: &Arc<Self>, pk: [u8; 32]) -> Result<InFlight, PairRefusal> {
+        self.admit_from(pk, true)
+    }
+
+    fn admit_from(self: &Arc<Self>, pk: [u8; 32], saved: bool) -> Result<InFlight, PairRefusal> {
         let now = Instant::now();
         let limits = self.limits;
         let mut st = lock(&self.state);
         if st.in_flight.contains(&pk) {
             return Err(PairRefusal::InFlight);
         }
-        if st.in_flight.len() >= limits.max_in_flight {
+        if !saved && st.in_flight.len() >= limits.max_in_flight {
             return Err(PairRefusal::HostRateLimited);
         }
-        st.host.refill(limits.host_burst, limits.host_refill, now);
-        if st.host.tokens == 0 {
+        let (burst, per) = if saved {
+            (limits.saved_burst, limits.saved_refill)
+        } else {
+            (limits.host_burst, limits.host_refill)
+        };
+        let host = if saved { &mut st.saved } else { &mut st.host };
+        host.refill(burst, per, now);
+        if host.tokens == 0 {
             return Err(PairRefusal::HostRateLimited);
         }
         if !st.per_peer.contains_key(&pk) && st.per_peer.len() >= limits.max_tracked_peers {
@@ -559,7 +595,11 @@ impl PairingPolicy {
             return Err(PairRefusal::PeerRateLimited);
         }
         peer.take();
-        st.host.take();
+        if saved {
+            st.saved.take();
+        } else {
+            st.host.take();
+        }
         st.in_flight.insert(pk);
         Ok(InFlight {
             policy: Arc::clone(self),
@@ -1034,6 +1074,7 @@ mod tests {
             max_tracked_peers: 2,
             max_in_flight: 16,
             ban: BanPolicy::default(),
+            ..PairingLimits::default()
         };
         let p = Arc::new(PairingPolicy::new(limits));
         let a = [1u8; 32];
@@ -1119,6 +1160,53 @@ mod tests {
         );
     }
 
+    /// Finding A (its open question): re-pairs of saved devices draw from
+    /// a host-wide bucket of their own. Keys the host does not pin can empty
+    /// theirs, or hold every admission at once, and a saved device is still
+    /// admitted; it never spends theirs, and its own bucket and its one
+    /// request in flight hold as for any key.
+    #[test]
+    fn saved_devices_re_pair_from_a_budget_of_their_own() {
+        let p = Arc::new(PairingPolicy::new(PairingLimits {
+            per_peer_burst: 1,
+            host_burst: 2,
+            host_refill: Duration::from_secs(3600),
+            max_in_flight: 1,
+            saved_burst: 2,
+            saved_refill: Duration::from_secs(3600),
+            ..PairingLimits::default()
+        }));
+        let stranger = p.admit([1u8; 32]).unwrap();
+        assert_eq!(
+            p.admit([2u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited,
+            "the admissions at once"
+        );
+        let saved = p.admit_saved([3u8; 32]).unwrap();
+        assert_eq!(p.admit_saved([3u8; 32]).unwrap_err(), PairRefusal::InFlight);
+        drop((stranger, saved));
+        assert_eq!(
+            p.admit_saved([3u8; 32]).unwrap_err(),
+            PairRefusal::PeerRateLimited
+        );
+        drop(p.admit_saved([4u8; 32]).unwrap());
+        assert_eq!(
+            p.admit_saved([5u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited,
+            "their own budget is spent"
+        );
+        // The re-pairs took none of the other budget: its second token is
+        // still there.
+        drop(p.admit([6u8; 32]).unwrap());
+        assert_eq!(
+            p.admit([7u8; 32]).unwrap_err(),
+            PairRefusal::HostRateLimited
+        );
+        let defaults = PairingLimits::default();
+        assert!(defaults.saved_burst < defaults.host_burst);
+        assert!(defaults.saved_refill > defaults.host_refill);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn buckets_refill_over_time_and_tracked_peers_are_bounded() {
         let limits = PairingLimits {
@@ -1129,6 +1217,7 @@ mod tests {
             max_tracked_peers: 2,
             max_in_flight: 16,
             ban: BanPolicy::default(),
+            ..PairingLimits::default()
         };
         let p = Arc::new(PairingPolicy::new(limits));
         drop(p.admit([1u8; 32]).unwrap());

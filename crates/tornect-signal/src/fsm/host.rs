@@ -1181,7 +1181,7 @@ where
     // their first frame.
     let admission = match pinned {
         Some(_) => None,
-        None => match admit_pairing(deps, &device, &declared_name) {
+        None => match admit_pairing(deps, &device, &declared_name, false) {
             Ok(slot) => Some(HelloAdmission {
                 slot: Some(slot),
                 deps,
@@ -2006,10 +2006,11 @@ where
     // M1-9, amended): a BUSY answer costs a per-peer and a host-wide token
     // and takes the in-flight slot, so an unpaired key cannot poll whether a
     // remote session is live faster than it could open pairing popups. A key
-    // this host does not pin was admitted at its `HELLO` (signal-protocol-1).
+    // this host does not pin was admitted at its `HELLO` (signal-protocol-1);
+    // a pinned one's re-pair is charged to the saved devices' own budget.
     let _in_flight = match admission {
         Some(admission) => admission,
-        None => match admit_pairing(deps, device, declared_name) {
+        None => match admit_pairing(deps, device, declared_name, pinned.is_some()) {
             Ok(admission) => admission,
             Err(reason) => return pair_refused(chan, reason).await,
         },
@@ -2107,30 +2108,37 @@ where
 }
 
 /// Admit `device` to a pairing (§B.3): its temp-ban, then the pairing
-/// limiter. The in-flight slot, held until the pairing is decided, or the
-/// `PAIR_REJECT` reason, already logged (B11; a refusal any key gets on the
-/// host-wide line, core-storage-1).
+/// limiter, from the saved devices' own budget for the re-pair of a pinned
+/// device (`saved`, [`PairingPolicy::admit_saved`]). The in-flight slot,
+/// held until the pairing is decided, or the `PAIR_REJECT` reason, already
+/// logged (B11; a refusal any key gets on the host-wide line,
+/// core-storage-1).
 fn admit_pairing(
     deps: &HostDeps,
     device: &DeviceId,
     declared_name: &str,
+    saved: bool,
 ) -> Result<crate::pairing::InFlight, u16> {
     use messages::pair_reject::{BANNED, IN_FLIGHT, RATE_LIMITED};
     if let Some(until) = deps.trusted.banned_until(device) {
         tracing::info!(peer = ?device, until, "pairing refused: temp-banned");
         return Err(refuse_pairing(deps, device, declared_name, BANNED, false));
     }
-    deps.policy
-        .admit(*device.public_key_bytes())
-        .map_err(|refusal| match refusal {
-            PairRefusal::InFlight => refuse_pairing(deps, device, declared_name, IN_FLIGHT, false),
-            PairRefusal::PeerRateLimited => {
-                refuse_pairing(deps, device, declared_name, RATE_LIMITED, false)
-            }
-            PairRefusal::HostRateLimited => {
-                refuse_pairing(deps, device, declared_name, RATE_LIMITED, true)
-            }
-        })
+    let pk = *device.public_key_bytes();
+    let admitted = if saved {
+        deps.policy.admit_saved(pk)
+    } else {
+        deps.policy.admit(pk)
+    };
+    admitted.map_err(|refusal| match refusal {
+        PairRefusal::InFlight => refuse_pairing(deps, device, declared_name, IN_FLIGHT, false),
+        PairRefusal::PeerRateLimited => {
+            refuse_pairing(deps, device, declared_name, RATE_LIMITED, false)
+        }
+        PairRefusal::HostRateLimited => {
+            refuse_pairing(deps, device, declared_name, RATE_LIMITED, true)
+        }
+    })
 }
 
 /// Log the pairing refusal `reason` of `device` (before it is answered, B11);
