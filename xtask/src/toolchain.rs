@@ -294,7 +294,7 @@ mod tests {
             "1.96.1x",
             "1.96",
             "nightly-2026-11-01",
-            "/home/u/rust-custom",
+            "/opt/rust-custom",
         ] {
             let found = problems("1.96.1", &ok, &cargo, Some(refuse));
             assert_eq!(found.len(), 1, "{refuse}: {found:?}");
