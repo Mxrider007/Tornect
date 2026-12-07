@@ -307,17 +307,37 @@ fn prune(dir: &Path, kept: usize, today: &str) {
     }
 }
 
-/// `day`'s file in `dir`, for appending, after [`prune`]. Opened for
+/// `day`'s file in `dir`, for appending, after [`prune`]. On Unix it is
+/// owner-only (`0600`), whatever the umask: created so, and made so when an
+/// earlier build left it readable by others (the security review of
+/// 2026-12-06, note 3); on Windows it takes the ACL of the log folder, which
+/// is the account's own (`%LOCALAPPDATA%`). A link or anything else that is
+/// not a regular file in its place is refused, never followed. Opened for
 /// reading too: Windows grants its file lock only to a handle that may read
 /// or write the whole file, and an appending handle may not.
 fn open_day(dir: &Path, kept: usize, day: Date) -> io::Result<File> {
     let name = file_name(day);
     prune(dir, kept, &name);
-    OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .open(dir.join(name))
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the day's log file is not a regular file",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -632,6 +652,45 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == kept), "{kept} gone: {names:?}");
         }
+    }
+
+    /// The security review of 2026-12-06, note 3: the day's file is
+    /// owner-only (`0600`) whatever the umask, at the open and at the change
+    /// of day; one an earlier build left readable by others is made so; a
+    /// link in its place is refused, and what it points to is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn the_days_files_are_owner_only_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let (now, first) = clock();
+        let mut file = DailyFile::open(dir.path(), 7, SMALL, first).unwrap();
+        file.write_all(&line(OTHER, "a line")).unwrap();
+        assert_eq!(mode(&day_file(dir.path(), NOON)), 0o600);
+        *now.lock().unwrap() += Duration::from_secs(86_400);
+        file.write_all(&line(OTHER, "the next day's line")).unwrap();
+        let next = day_file(dir.path(), NOON + 86_400);
+        assert!(read(&next).contains("the next day's line"));
+        assert_eq!(mode(&next), 0o600);
+
+        let earlier = tempfile::tempdir().unwrap();
+        let path = day_file(earlier.path(), NOON);
+        std::fs::write(&path, "an earlier build's line\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (_, second) = clock();
+        drop(DailyFile::open(earlier.path(), 7, SMALL, second).unwrap());
+        assert_eq!(mode(&path), 0o600);
+
+        let linked = tempfile::tempdir().unwrap();
+        let target = linked.path().join("elsewhere.txt");
+        std::fs::write(&target, "not a log\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, day_file(linked.path(), NOON)).unwrap();
+        let (_, third) = clock();
+        assert!(DailyFile::open(linked.path(), 7, SMALL, third).is_err());
+        assert_eq!(read(&target), "not a log\n");
+        assert_eq!(mode(&target), 0o644);
     }
 
     /// The class byte: only Tornect's own warnings and errors are reserved.
