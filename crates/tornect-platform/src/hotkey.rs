@@ -805,8 +805,14 @@ pub fn set_end_only(end: Pressed) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(end);
 }
 
+/// Whether [`set_end_only`] was called: [`bind`] registers the system hot
+/// key only then.
+#[must_use]
+pub fn end_only_set() -> bool {
+    end_only().is_some()
+}
+
 /// What [`set_end_only`] set.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn end_only() -> Option<Pressed> {
     END_ONLY
         .lock()

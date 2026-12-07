@@ -2345,11 +2345,6 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
         c.show = Some(show_hook(Arc::clone(&b.shared)));
         c
     });
-    // The panic key's system hot key ends every session and nothing more
-    // (premortem-windows-4); set before the key is bound, which registers it.
-    if !cfg!(test) {
-        tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(deps.kill.clone()));
-    }
     let ipc = crate::host::start_control_channel(&b.paths, ctx, deps.kill.clone(), control)
         .await
         .map_err(|e| format!("{e:#}"))?;
