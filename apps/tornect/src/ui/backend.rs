@@ -2361,7 +2361,7 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
             }
         });
     }
-    // Pairing refused for everyone while admissions that asked nobody spent
+    // Pairing refused for everyone while attempts nobody could answer spent
     // the budget (finding A), in recent activity too: when it begins, then at
     // most once a minute, read on a timer and never per stream.
     let shared = Arc::clone(&b.shared);
@@ -6562,6 +6562,126 @@ mod tests {
         }
     }
 
+    /// Finding A, its part (b) as the security review of the follow-ups
+    /// found it open, at the window: a pairing request whose requester leaves
+    /// at once is over before its sheet could come up. The window shows a
+    /// pairing sheet only after the paced derivation of the key's device
+    /// words, and the answer the state machine drops when the requester
+    /// leaves cancels that derivation (F-3): no sheet, nobody who could have
+    /// answered. So such a request is counted where the window says that
+    /// pairing is being refused ([`PairingPolicy::starved`]), or a stranger
+    /// could use the budget up that way unseen.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_requester_gone_before_its_sheet_is_counted_as_unanswered() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_signal::pairing::{PairingLimits, PairingPolicy};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure().unwrap();
+        let identity = Arc::new(HostIdentity::from_seed(&[0x11; 32]));
+        let host_pk = HostSigner::public_key(&DeviceIdentity::from_seed(&[0x12; 32]));
+        let media = Arc::new(MediaHost::new(
+            Arc::new(SystemBackend::new(Source::TestCard)),
+            Arc::new(tornect_session::NoObserver),
+            MediaLimits::default(),
+        ));
+        let mut wiring = crate::host::wire_window(
+            &paths,
+            &Config::default(),
+            Arc::clone(&identity),
+            crate::direct::DirectWiring::for_test(0x12),
+            Arc::new(AutoDeny),
+            media,
+            ControlChannel::default(),
+            None,
+        )
+        .unwrap();
+        let popups = Popups::new(Shared::new(Model::default(), Arc::new(|_| {})));
+        let (_started_tx, started) = watch::channel(0u64);
+        let live = Arc::clone(&wiring.live);
+        let words = Arc::new(super::super::recognize::Recognizer::new(
+            paths.clone(),
+            super::super::recognize::Me {
+                name: "Linux PC".to_owned(),
+                onion: identity.id(),
+                device: tornect_core::DeviceId::from_bytes(host_pk),
+            },
+        ));
+        let consent = Arc::new(
+            GuiConsent::new(
+                Arc::clone(&popups),
+                Withdraw {
+                    kill: wiring.deps.kill.clone(),
+                    started,
+                    live: Arc::new(move || live.session_live()),
+                },
+            )
+            .with_words(Arc::clone(&words)),
+        );
+        wiring.deps.consent = consent.clone();
+        wiring.deps.local_allow = consent;
+        // One token, never refilled within the test: the request below
+        // takes it.
+        let policy = Arc::new(PairingPolicy::new(PairingLimits {
+            host_burst: 1,
+            host_refill: Duration::from_secs(3600),
+            ..PairingLimits::default()
+        }));
+        wiring.deps.policy = Arc::clone(&policy);
+        let (cfg, deps) = (wiring.cfg.clone(), wiring.deps.clone());
+
+        // The pacer is busy with another run until the requester left, so
+        // the request's derivation is still queued then however loaded this
+        // machine is.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let busy = {
+            let words = Arc::clone(&words);
+            std::thread::spawn(move || {
+                words.pacer().run(|| {
+                    let _ = released.recv();
+                });
+            })
+        };
+        let begun = Instant::now();
+        while words.pacer().runs() < 1 {
+            assert!(begun.elapsed() < Duration::from_secs(30), "no run");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let (client_end, host_end) = tokio::io::duplex(64 * 1024);
+        let stats = Arc::clone(&deps.stats);
+        let serving = tokio::spawn(async move {
+            crate::host::serve_signaling(host_end, &cfg, &deps, |_| {}).await
+        });
+        let known = paths.state_dir.join("known-0x55.toml");
+        let host = identity.id();
+        let client = tokio::spawn(async move {
+            let known = Arc::new(KnownHostStore::with(known, KnownHosts::default()));
+            let mut cdeps = ClientDeps::headless(known);
+            cdeps.ui = Arc::new(ScriptedClientUi::new(true));
+            let ccfg = ClientConfig::new(host, "Hall");
+            let device = DeviceIdentity::from_seed(&[0x55; 32]);
+            let _ = connect(client_end, &ccfg, &device, &cdeps, Intent::PairOnly).await;
+        });
+        // Its request is at the host's card; the requester leaves.
+        while stats.pair_pending.load(Ordering::SeqCst) == 0 {
+            assert!(begun.elapsed() < Duration::from_secs(30), "never asked");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        client.abort();
+        let _ = client.await;
+        let _ = serving.await;
+        release.send(()).unwrap();
+        busy.join().unwrap();
+        // Well past the pacer's second: the queued run, given its turn, saw
+        // the answer gone and derived nothing.
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert_eq!(words.pacer().runs(), 1, "derived for a requester gone");
+        assert!(popups.shared().read(|m| m.popups.is_empty()), "a sheet");
+        assert_eq!(policy.starved(), Some(1));
+    }
+
     /// §B.8.6.2, which decision M1-92 rests on (the port's security review,
     /// round 2, SR2-1): while a session is live the window host puts no
     /// request on the window, so nothing another device sends can wait over
@@ -6921,8 +7041,8 @@ mod tests {
     fn recent_activity_keeps_one_pairing_refused_line() {
         let mut m = Model::default();
         m.note("you stopped sharing");
-        for abandoned in 20..28 {
-            note_starved(&mut m, crate::host::starved_line(abandoned));
+        for unanswered in 20..28 {
+            note_starved(&mut m, crate::host::starved_line(unanswered));
         }
         assert_eq!(
             m.events,

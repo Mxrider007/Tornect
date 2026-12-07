@@ -4006,11 +4006,15 @@ async fn every_admission_that_ends_before_its_request_is_counted() {
 /// Finding A, the other side: a pairing whose `PAIR_REQUEST` came in writes
 /// its own lines (`pair_requested`, then the answer, or `REQUESTER_LEFT`
 /// when its stream dies at the popup) and is never counted as abandoned,
-/// whether it completes or not.
-#[tokio::test]
+/// whether it completes or not. Where the host's person is told that pairing
+/// is being refused ([`PairingPolicy::starved`]), the pairings the owner
+/// answered, or whose card's time ran out, are not counted; the one whose
+/// requester left before anyone answered is (the security review of the
+/// follow-ups).
+#[tokio::test(start_paused = true)]
 async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
     let tmp = tempfile::tempdir().unwrap();
-    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    let (host, log, audit) = host_with_log(tmp.path(), 4);
     // Completed.
     host.consent
         .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
@@ -4028,6 +4032,28 @@ async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
     .unwrap();
     assert!(matches!(outcome, ClientOutcome::Paired { .. }));
     let _ = task.await;
+    // Denied by the owner, and left unanswered until the card's time ran out.
+    for (seed, script, reason) in [
+        (
+            [0x68; 32],
+            PairScript::Decide(PairDecision::Reject),
+            pair_reject::DENIED,
+        ),
+        ([0x69; 32], PairScript::Hang, pair_reject::TIMEOUT),
+    ] {
+        host.consent.push_pairing(script);
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut raw = RawClient::new(b, &host.identity, seed);
+        raw.hello_ack().await;
+        raw.chan.send(&raw_pair_request(), None).await.unwrap();
+        let outcome = task.await.unwrap().unwrap();
+        assert!(
+            matches!(outcome, HostOutcome::PairRejected { reason: r, .. } if r == reason),
+            "{outcome:?}"
+        );
+        assert_eq!(raw.recv().await.unwrap().env.kind, Kind::PairReject);
+    }
     // The stream dies while its card is up.
     host.consent.push_pairing(PairScript::Hang);
     let (a, b) = pipe();
@@ -4048,13 +4074,126 @@ async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
         .iter()
         .filter(|r| r.event == LogEvent::PairRequested)
         .count();
-    assert_eq!(requested, 2, "{records:?}");
+    assert_eq!(requested, 4, "{records:?}");
     assert!(
         records
             .iter()
             .any(|r| r.detail.as_deref() == Some(REQUESTER_LEFT)),
         "{records:?}"
     );
+    // The four emptied the budget; only the requester that left before
+    // anyone answered is counted.
+    assert_eq!(host.deps.policy.starved(), Some(1));
+}
+
+/// Finding A, its part (b) as the security review of the follow-ups found
+/// it open: a stranger knows its own `sas_nonce`, so it can always open its
+/// `HELLO`'s commitment and leave at once. Its request then waits for
+/// nobody: the leave wins the race with the card (the window and the
+/// terminal show theirs only after a paced derivation), and each such
+/// attempt spent a host-wide token as a bare `HELLO` does. They used to be
+/// left out of the count the host's person is told, so a drain made of them
+/// refused every honest first pairing unseen. They are counted now, as
+/// attempts that ended before anyone could answer; each keeps its own
+/// `REQUESTER_LEFT` line, and none is a `NO_PAIR_REQUEST` one.
+#[tokio::test]
+async fn requests_that_leave_at_once_are_counted_as_unanswered() {
+    const LEFT: u8 = 21;
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), u32::from(LEFT));
+    for i in 0..LEFT {
+        // A card that would never be answered: only the leave ends it.
+        host.consent.push_pairing(PairScript::Hang);
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut seed = [0x58; 32];
+        seed[0] = i;
+        let mut raw = RawClient::new(b, &host.identity, seed);
+        raw.hello_ack().await;
+        raw.chan.send(&raw_pair_request(), None).await.unwrap();
+        drop(raw);
+        assert!(task.await.unwrap().is_err());
+    }
+    assert_eq!(host.deps.policy.starved(), Some(u32::from(LEFT)));
+
+    // The honest first pairing that follows is refused.
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let err = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            HandshakeError::PairRejected {
+                reason: pair_reject::RATE_LIMITED,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let _ = task.await;
+
+    audit.flush();
+    let records = log.read_all().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.event == LogEvent::PairAccepted || r.detail.as_deref() == Some("DENIED")),
+        "nobody answered: {records:?}"
+    );
+    let left = records
+        .iter()
+        .filter(|r| r.detail.as_deref() == Some(REQUESTER_LEFT))
+        .count();
+    assert_eq!(left, usize::from(LEFT), "{records:?}");
+    assert_eq!(abandoned_lines(&log), []);
+    assert_eq!(host.deps.policy.starved(), Some(u32::from(LEFT)));
+}
+
+/// The same part of finding A: while a remote session is live a pairing
+/// request is answered `BUSY` with no card at all (§B.8.6.2), after it spent
+/// a host-wide token. Those attempts ended before anyone could answer too,
+/// so a drain made of them is counted where the host's person is told.
+#[tokio::test]
+async fn busy_answers_are_counted_as_unanswered() {
+    struct Live;
+    impl SessionActivity for Live {
+        fn session_live(&self) -> bool {
+            true
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, _log, _audit) = host_with_log(tmp.path(), 2);
+    host.deps.activity = Arc::new(Live);
+    for seed in [[0x5b; 32], [0x5c; 32]] {
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut raw = RawClient::new(b, &host.identity, seed);
+        raw.hello_ack().await;
+        raw.chan.send(&raw_pair_request(), None).await.unwrap();
+        assert_eq!(raw.recv().await.unwrap().env.kind, Kind::PairReject);
+        let outcome = task.await.unwrap().unwrap();
+        assert!(
+            matches!(
+                outcome,
+                HostOutcome::PairRejected {
+                    reason: pair_reject::BUSY,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(host.consent.sas_shown().len(), 0, "no card");
+    assert_eq!(host.deps.policy.starved(), Some(2));
 }
 
 /// Finding A of the review of the first fix round, its open question:

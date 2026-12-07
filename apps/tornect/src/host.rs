@@ -1934,7 +1934,7 @@ pub(crate) const STARVED_POLL: Duration = Duration::from_secs(5);
 pub(crate) const STARVED_EVERY: Duration = Duration::from_secs(60);
 
 /// When the host tells its person that pairing is being refused for
-/// everyone while admissions that asked nobody spent the budget (finding A of
+/// everyone while attempts nobody could answer spent the budget (finding A of
 /// the review of the first fix round): when the state begins, then at most
 /// once a [`STARVED_EVERY`] while it lasts, and only with a count that
 /// changed or after the state had ended. The state is read on a timer,
@@ -1951,39 +1951,40 @@ pub(crate) struct StarvedNotice {
 impl StarvedNotice {
     /// The count to tell now, for the state `starved` read at `now`.
     pub(crate) fn tell(&mut self, now: Instant, starved: Option<u32>) -> Option<u32> {
-        let Some(abandoned) = starved else {
+        let Some(unanswered) = starved else {
             self.ended = true;
             return None;
         };
         if let Some((at, told)) = self.told
             && (now.saturating_duration_since(at) < STARVED_EVERY
-                || (told == abandoned && !self.ended))
+                || (told == unanswered && !self.ended))
         {
             return None;
         }
-        self.told = Some((now, abandoned));
+        self.told = Some((now, unanswered));
         self.ended = false;
-        Some(abandoned)
+        Some(unanswered)
     }
 }
 
 /// How every [`starved_line`] begins.
 pub(crate) const STARVED_LINE_START: &str = "pairing is being refused";
 
-/// The words for the "pairing is being refused" state with `abandoned`
-/// admissions in the last ten minutes: what is true, what a person can do,
-/// and no device, key or name.
-pub(crate) fn starved_line(abandoned: u32) -> String {
-    let attempts = if abandoned == 1 {
+/// The words for the "pairing is being refused" state with `unanswered`
+/// attempts in the last ten minutes that ended before the host's person
+/// could answer them: what is true, what a person can do, and no device, key
+/// or name.
+pub(crate) fn starved_line(unanswered: u32) -> String {
+    let attempts = if unanswered == 1 {
         "1 attempt".to_owned()
     } else {
-        format!("{abandoned} attempts")
+        format!("{unanswered} attempts")
     };
     format!(
         "{STARVED_LINE_START} for now (the pairing limit is used up): {attempts} in the last \
-         10 minutes stopped before asking you. Paired devices can still connect. To pair a new \
-         device, try again later, or restart Tornect just before pairing (the limit is kept in \
-         memory only)."
+         10 minutes ended before you could answer. Paired devices can still connect. To pair a \
+         new device, try again later, or restart Tornect just before pairing (the limit is kept \
+         in memory only)."
     )
 }
 
@@ -2000,8 +2001,8 @@ pub(crate) fn watch_starved(
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            if let Some(abandoned) = notice.tell(Instant::now(), policy.starved()) {
-                say(starved_line(abandoned));
+            if let Some(unanswered) = notice.tell(Instant::now(), policy.starved()) {
+                say(starved_line(unanswered));
             }
         }
     })
@@ -2052,14 +2053,14 @@ mod tests {
     }
 
     /// Finding A: the line says what is true (pairing is refused, how many
-    /// attempts stopped before asking, in what time), what a person can do,
-    /// and names nothing that could identify a device.
+    /// attempts ended before anyone could answer them, in what time), what a
+    /// person can do, and names nothing that could identify a device.
     #[test]
     fn the_starved_line_says_what_is_true_and_what_to_do() {
         let line = starved_line(21);
         assert!(line.starts_with("pairing is being refused"), "{line}");
         assert!(
-            line.contains("21 attempts in the last 10 minutes stopped before asking you"),
+            line.contains("21 attempts in the last 10 minutes ended before you could answer"),
             "{line}"
         );
         assert!(line.contains("Paired devices can still connect"), "{line}");
@@ -2092,11 +2093,11 @@ mod tests {
         tokio::time::sleep(STARVED_POLL * 3).await;
         assert!(said.lock().unwrap().is_empty());
         drop(policy.admit([1; 32]).unwrap());
-        policy.note_abandoned();
+        policy.note_unanswered();
         tokio::time::sleep(STARVED_POLL * 2).await;
         assert_eq!(*said.lock().unwrap(), [starved_line(1)]);
         for _ in 0..4 {
-            policy.note_abandoned();
+            policy.note_unanswered();
         }
         tokio::time::sleep(STARVED_POLL * 2).await;
         assert_eq!(said.lock().unwrap().len(), 1, "not twice a minute");

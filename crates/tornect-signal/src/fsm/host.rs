@@ -1173,8 +1173,8 @@ where
     // once) before it gets one; otherwise a proxying MITM could read a code
     // per throw-away stream, uncharged and unlogged, until one matched its
     // victim's. The admission is held until the pairing is decided, `pair`
-    // uses it (an honest first pairing costs one), one that ends before its
-    // `PAIR_REQUEST` is recorded host-wide (`HelloAdmission`), and a refusal is the
+    // uses it (an honest first pairing costs one), one that ends before anyone
+    // could answer it is counted (`HelloAdmission`), and a refusal is the
     // `PAIR_REJECT` the key would have got after its `PAIR_REQUEST`, in place
     // of `HELLO_ACK`. A pinned key is not charged here; its re-pair is
     // admitted in `pair`. Pings never get here: `dispatch` routes them on
@@ -1186,6 +1186,7 @@ where
                 slot: Some(slot),
                 deps,
                 device,
+                stage: AdmissionStage::Admitted,
             }),
             Err(reason) => {
                 send_pair_reject(&mut chan, reason).await?;
@@ -1927,35 +1928,66 @@ where
 }
 
 /// The pairing admission a key this host does not pin takes at its `HELLO`
-/// (signal-protocol-1), held until its `PAIR_REQUEST` opened the `HELLO`'s
-/// commitment. Dropped before that, however the stream ended (closed or
-/// broken, the wait for the request run out, a violation, the task
-/// cancelled), it was abandoned: nobody was asked and the host-wide budget
-/// paid for it, so it is recorded ([`AuditEvent::PairAbandoned`], one
-/// host-wide line per window; finding A of the review of the first fix
-/// round) and counted where the host's person is told that pairing is being
-/// refused ([`PairingPolicy::starved`]). A request that opened the
-/// commitment writes lines of its own from
-/// there: its `pair_requested` and its answer, or the `BUSY` of a live session.
+/// (signal-protocol-1), held until the pairing is decided. The host-wide
+/// budget paid for it, so every one that ends before anyone could answer it
+/// is counted where the host's person is told that pairing is being refused
+/// ([`PairingPolicy::starved`]); otherwise a stranger could use the budget up
+/// unseen (finding A of the review of the first fix round, and its part (b)
+/// as the review of the follow-ups found it open). Those are:
+///
+/// - the ones dropped before their `PAIR_REQUEST` opened the `HELLO`'s
+///   commitment, however the stream ended (closed or broken, the wait for
+///   the request run out, a violation, the task cancelled). Nobody was
+///   asked, and each is recorded ([`AuditEvent::PairAbandoned`], one
+///   host-wide line per window);
+/// - after it, the ones whose requester left before the owner answered (a
+///   stranger knows its own nonce, opens the commitment and can leave at
+///   once: the window and the terminal show their card only after a paced
+///   derivation, so none came up), or that were answered `BUSY` during a
+///   live session. They write lines of their own: `pair_requested` and
+///   `REQUESTER_LEFT`, or the `BUSY` refusal.
+///
+/// An attempt the owner answered, or whose card's time ran out, is not
+/// counted.
 struct HelloAdmission<'a> {
     slot: Option<crate::pairing::InFlight>,
     deps: &'a HostDeps,
     device: DeviceId,
+    stage: AdmissionStage,
+}
+
+/// How far a [`HelloAdmission`] got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdmissionStage {
+    /// Waiting for its `PAIR_REQUEST`.
+    Admitted,
+    /// Its `PAIR_REQUEST` opened the commitment; nobody answered yet.
+    Asked,
+    /// The owner answered, or the card's time ran out.
+    Answered,
 }
 
 impl HelloAdmission<'_> {
-    /// The `PAIR_REQUEST` came in and opened the commitment: the slot, held
-    /// on until the pairing is decided, no longer an abandoned admission.
-    fn asked(mut self) -> Option<crate::pairing::InFlight> {
-        self.slot.take()
+    /// The `PAIR_REQUEST` came in and opened the commitment: no longer an
+    /// abandoned admission, still one nobody answered.
+    fn asked(&mut self) {
+        self.stage = AdmissionStage::Asked;
+    }
+
+    /// The owner answered, or the card's time ran out.
+    fn answered(&mut self) {
+        self.stage = AdmissionStage::Answered;
     }
 }
 
 impl Drop for HelloAdmission<'_> {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.take() {
-            drop(slot);
-            self.deps.policy.note_abandoned();
+        drop(self.slot.take());
+        if self.stage == AdmissionStage::Answered {
+            return;
+        }
+        self.deps.policy.note_unanswered();
+        if self.stage == AdmissionStage::Admitted {
             self.deps.audit.record(AuditEvent::PairAbandoned {
                 device: self.device,
             });
@@ -1985,7 +2017,7 @@ async fn pair<S>(
     device: &DeviceId,
     declared_name: &str,
     pinned: Option<&str>,
-    admission: Option<HelloAdmission<'_>>,
+    mut admission: Option<HelloAdmission<'_>>,
     rx: &Received,
     sas: SasBinding<'_>,
 ) -> Result<Result<String, u16>, HandshakeError>
@@ -2000,7 +2032,9 @@ where
         return Err(chan.fail(codes::E_BAD_LEN, "sas_commit").await);
     }
     chan.absorb(rx);
-    let admission = admission.and_then(HelloAdmission::asked);
+    if let Some(admission) = &mut admission {
+        admission.asked();
+    }
     let sas = crate::pairing::Sas::derive(sas.th_hello_ack, &request.sas_nonce);
 
     // Logged before it is answered (B11): a requester whose stream broke
@@ -2011,14 +2045,16 @@ where
     // M1-9, amended): a BUSY answer costs a per-peer and a host-wide token
     // and takes the in-flight slot, so an unpaired key cannot poll whether a
     // remote session is live faster than it could open pairing popups. A key
-    // this host does not pin was admitted at its `HELLO` (signal-protocol-1);
-    // a pinned one's re-pair is charged to the saved devices' own budget.
-    let _in_flight = match admission {
-        Some(admission) => admission,
-        None => match admit_pairing(deps, device, declared_name, pinned.is_some()) {
-            Ok(admission) => admission,
+    // this host does not pin was admitted at its `HELLO` (signal-protocol-1)
+    // and holds that admission until the pairing is decided; a pinned one's
+    // re-pair is charged to the saved devices' own budget.
+    let _saved = if admission.is_some() {
+        None
+    } else {
+        match admit_pairing(deps, device, declared_name, pinned.is_some()) {
+            Ok(slot) => Some(slot),
             Err(reason) => return pair_refused(chan, reason).await,
-        },
+        }
     };
     if deps.activity.session_live() {
         deps.audit.record(AuditEvent::PopupSuppressed {
@@ -2053,6 +2089,9 @@ where
             decision = tokio::time::timeout(timeouts::POPUP, deps.consent.pairing(&peer, &sas)) => decision,
         }
     };
+    if let Some(admission) = &mut admission {
+        admission.answered();
+    }
     match decision {
         Err(_) => pair_refused(chan, refuse(messages::pair_reject::TIMEOUT)).await,
         Ok(PairDecision::Reject) => {
