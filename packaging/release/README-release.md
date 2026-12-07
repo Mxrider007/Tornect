@@ -267,18 +267,28 @@ new one is opened. On Linux it is in
 `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\`
 (with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside
 `sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines
-from INFO up and every warning. In its fields, names, labels, Tornect IDs,
-device keys and addresses read `<redacted>`, with or without
-`--log-identifiers`, but error texts are written as they are and can name a
-file path. To make it detailed, run `./tornect --log debug` (or
+from INFO up and every warning, at most 20 MiB a day: when a day's file reaches
+that, a line says it is full, and until midnight (UTC) only Tornect's own
+warnings and errors are added, up to 2 MiB more, so the seven files never take
+more than about 154 MiB. On Linux the files can be read by your account only.
+In the fields of Tornect's own lines, names, labels, Tornect IDs, device keys
+and addresses read `<redacted>`, with or without `--log-identifiers`; but
+message and error texts are written as they are and can name a file path, a
+warning of a library Tornect uses (Tor's, for one) can name your Tornect folder
+and the first characters of this computer's Tornect ID, and with `--log debug`
+or `TORNECT_LOG` every library adds its own debug lines, in its own words.
+Rotate ID deletes the log files (today's is emptied), unless the `logs` folder is
+itself a link to another folder: then it leaves them, and does not say so; a file
+it cannot delete (one that another program holds open, for one) stays as well,
+also unsaid. To make it detailed, run `./tornect --log debug` (or
 `./tornect host --log debug`); for a window you open by a double-click on
 Windows, add a user environment variable `TORNECT_LOG` with the value `debug`
 (Start menu: "Edit environment variables for your account"), open Tornect, and
 delete the variable when you are done; on Linux, start it as
 `TORNECT_LOG=debug ./tornect`. To keep no log file at all, add `--no-log-file`,
 or set `TORNECT_NO_LOG_FILE=1`. To send it, attach that day's
-`tornect.<date>.log` to your report after reading it: it can hold file paths
-and error texts. The window's diagnostics report (Settings, About) says whether
+`tornect.<date>.log` to your report after reading it: it can hold file paths,
+error texts and the first characters of your Tornect ID. The window's diagnostics report (Settings, About) says whether
 a log file is kept and for how long, not where. When a session that tried a
 direct connection goes over Tor instead, the log file of each computer that tried
 it gets a line starting `direct path given up`, with counts only (no address,
@@ -561,7 +571,9 @@ own, and anywhere else other accounts on the PC could read and change its keys.
 Settings › Security › **Rotate ID…** gives this computer a new Tornect ID and
 deletes the old one's keys. Every pairing stops working (each device pairs
 again, with the new ID), unattended access is removed for every device, and
-the unattended passwords this computer remembers for others are deleted. The
+the unattended passwords this computer remembers for others are deleted, and so
+are this computer's daily log files, which can name the old ID (today's is
+emptied; see *The log file* for when they stay). The
 dialog names the devices that lose access and asks you to type ROTATE; Tornect
 then ends every session, closes, and shows the new ID when you start it again.
 `tornect rotate-id --yes` does the same from a terminal while Tornect is
@@ -621,8 +633,8 @@ in the source lists each one). What has run live:
   warnings and errors, and the log file (*The command line* above) holds
   Tornect's own INFO lines too. Fields that name someone stay redacted on the
   terminal unless `--log-identifiers` is given, and in the log file whatever
-  that switch says, except error texts, which are written as they are (*The
-  log file* above).
+  that switch says; message and error texts and other libraries' lines are
+  written as they are (*The log file* above).
 - A computer on `v0.1.0-slice.2` that asks a computer on this build to pair
   while this one is refusing pairings (too many requests, a temp-ban, one
   already in flight) stops with a protocol error instead of "refused": update

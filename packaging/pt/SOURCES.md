@@ -74,7 +74,9 @@ recipe below for one Tor Browser version, with every value above compiled into `
    retired subkey can backdate a signature to before the expiry, and pt-fetch cannot tell; the
    SHA-256 pins still decide what is installed and shipped. `BADSIG`, `ERRSIG`, `NO_PUBKEY`,
    `REVKEYSIG` and `EXPSIG` refuse. Without `gpg` and `gpgv` on `PATH` the run prints "signature
-   NOT CHECKED" and relies on the SHA-256 pins.
+   NOT CHECKED" and relies on the SHA-256 pins. `cargo xtask pt-fetch` still installs such a lyrebird, but `cargo
+   xtask dist` refuses to package it unless given `--allow-dirty` (a trial build, whose
+   `BUILD-INFO.txt` then says "signature NOT CHECKED"; audit finding supply-chain-release-5).
 4. `tar` extracts only the two members into a scratch directory; each must match its pin, and the
    copy placed under `target/pt/<os>/` (at the member's path in the tarball, mode 0755 or 0644) is
    hashed again before it is renamed into place.

@@ -574,8 +574,12 @@ sends anything else, and it can drop each stream whose code misses its victim's.
 a key it does not pin through the pairing limiter before it sends `HELLO_ACK` (temp-ban, one in flight per
 key, the per-key and host-wide buckets, at most 8 admissions held at once), holds that admission until the
 pairing is decided (an honest pairing costs one), and answers a refused key
-`PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` in place of `HELLO_ACK`, which the client treats as a
-`PAIR_REJECT` after `PAIR_REQUEST`; a pinned key is not charged at `HELLO`, and pings never reach it. A
+`PAIR_REJECT{BANNED | IN_FLIGHT | RATE_LIMITED}` in place of `HELLO_ACK`, which a client that has not
+saved this host treats as a `PAIR_REJECT` after `PAIR_REQUEST`; a pinned key is not charged at `HELLO`,
+and pings never reach it. A client that has saved this host ends at such an answer with `PairingLost`
+("forget the host and pair again"), since only a key the host does not pin is refused at `HELLO`; that
+answer drops the reason, so a removed device that is also rate-limited or banned gets the `RATE_LIMITED`
+or `BANNED` words only after it has forgotten the host (decision M1-111). A
 stranger sees at most the host bucket's codes: 20, then one per 30 s, about 23 within a client's 90 s
 `PAIR_ACCEPT` wait (≈ 2·10⁻⁵ per pairing attempt). The complete fix, a host commitment in `HELLO_ACK`
 revealed only after the admission, is a wire change for v2. Signing `PAIR_REQUEST` would **not** be sufficient on its own — the MITM holds its
@@ -588,12 +592,38 @@ alternating HELLO…ACCEPT window of §B.8.4.5; the unattended reject codes are 
 `v = 1`, the lowest version the client supports; the host answers with the chosen `v` and
 both sides use it from `HELLO_ACK` on.
 
+Until the v2 host commitment, anyone who knows the ID can use
+up the first-pairing budget (20, then one per 30 s) without a popup: with `HELLO`s that never send
+`PAIR_REQUEST`, with `PAIR_REQUEST`s that open their own commitment and leave before the card comes up,
+or, during a live session, with requests answered `BUSY`; the bucket is in memory, so restarting the
+host refills it. Every such attempt is in `sessions.log`: one that ended before its `PAIR_REQUEST`
+opened the `HELLO`'s commitment (the stream closed or broke, the 20 s wait ran out, a violation, the
+task cancelled) on one host-wide `pair_rejected` line with `detail` `NO_PAIR_REQUEST` per 60 s window
+(`count` and `distinct` keys, no device), written at the first event after its window closes, at the
+host's flush on shutdown, or when the audit sink is dropped (a host killed before then loses that
+line); one that left at the card on its own `pair_requested` and `REQUESTER_LEFT` lines; a `BUSY` one
+on its `BUSY` line. While the host-wide bucket is empty and such attempts happened in the last 10
+minutes, the terminal host prints on stderr, and the window shows in Recent activity (one such line,
+the newest): "pairing is being refused for now (the pairing limit is used up): N attempts in the last
+10 minutes ended before you could answer", with what to do. The state is read every 5 s, said when it
+begins and at most once a minute while it lasts, and the window takes its line out once the state has
+been over for a minute. An attempt the owner answered, or whose 60 s card ran out, is not counted,
+also on the terminal host when that question waited behind another one and was never printed; and the
+notice does not look at a full set of 8 admissions, so a stranger who holds them with requests left to
+time out stays out of it (the owner sees one question a minute, and `sessions.log` has their lines;
+both an open low finding of the security review). The re-pair of a device the host already pins (decision M1-32)
+is charged to a host-wide bucket of the saved devices' own (6, then one per 50 s) and to its per-key
+bucket, and is not held to the cap of 8 admissions at once: those attempts stop no saved device from
+pairing again, a re-pair takes nothing from the budget of the keys the host does not pin, and a
+refusal from the saved devices' budget is logged per device (decision M1-111).
+
 Host side listens as an onion service with **PoW DoS protection enabled** and a
 small accept queue; a peer whose key the host does not pin is admitted to pairing at its
 `HELLO`, before `HELLO_ACK`: exactly one in flight per key, at most 8 admitted at once host-wide,
 a token-bucket rate limit per key and host-wide, `PAIR_REJECT` in place of `HELLO_ACK` when
 refused, and 20 s after `HELLO_ACK` for its `PAIR_REQUEST`; repeated rejects ⇒ temp-ban list
-persisted per client pk.
+persisted per client pk. A pinned device's re-pair (M1-32) is admitted at its `PAIR_REQUEST` from a
+host-wide bucket of its own, not held to the 8.
 Optional **restricted mode**: onion service client-authorization so only devices
 possessing a pre-shared x25519 key can even *discover* the service (power users).
 
@@ -1289,6 +1319,7 @@ ClientLogin::finish(pw, ke2, {context, identifiers, ksf})  (Argon2id ≈ 0.3 s, 
 AUTH_RESPONSE{ke3} ────────────────────────────────────────────►  ServerLogin::finish(ke3, {context, identifiers}) — F2
                                                                     fail ⇒ REJECT{AUTH_FAILED}; close
                                                                     ok ⇒ limiter.settle(ok) → FailSummary; PolicyReceipt: schedule · mode (clamp) · transport · readiness · busy · concurrency · fail_summary
+                                                                      settle finds the line owed or nothing pending, request not admin ⇒ REJECT{UA_BUSY}; close (B.8.4.6, B.8.13)
                                                                     intent = admin ⇒ grant Active? op in scope (B.8.4.1)? ⇒ execute → ADMIN_RESULT{ok}; close
                                                                                    (schedule · readiness · transport · busy · concurrency gates skipped)
                                                                     session_token = HKDF(session_key, th); [ask_before_start ⇒ Allow/Deny popup, 60 s ⇒ REJECT{DENIED}];
@@ -1409,7 +1440,10 @@ supports); host picks `v ≤ v_max` in `HELLO_ACK` and both sides use it from `H
 NOT_GRANTED` (no grant · disabled · expired · master off · paused · keystore locked at start,
 B.8.9 — deliberately merged), `0x0011 LOCKED_OUT` (`retry_after_s`, rounded **up** to the next
 10 s — the ladder, not the display, is the control), `0x0012 HARD_LOCKED`, `0x0013 UA_BUSY`
-(in-flight/global budget, B.8.5.2 — distinct from the attended `0x0003 BUSY`),
+(in-flight/global budget, B.8.5.2 — distinct from the attended `0x0003 BUSY`; also the answer after F2
+to a session request whose `unattended_auth_succeeded` line is not in `sessions.log`: its append failed
+and the line is owed, B.8.13, or an unlock of the grant (or a load) settled the charge during `AwaitKe3`; decision
+M1-112),
 `0x0014 UNSUPPORTED_SUITE`, `0x0015 NOT_YET_ACTIVE` (cooling-off; `next_open_in_s` — also the answer of a rollback-closed grant, with `next_open_in_s = last_seen − now`, B.8.5.3), `0x0016
 SUSPENDED` (`Suspended{LocalBlock|Panic|Admin|Local}`; `cause` 1 local · 2 admin, B.8.4.1; no `retry_after_s` — cleared only per B.8.6.3, so
 no PAKE runs for a suspended grant). PAKE
@@ -1629,7 +1663,7 @@ endpoint (B.8.7.4) and runs the OPAQUE client role itself for registration, so t
 never crosses IPC; with no host running it takes the store lock and runs the same `MutationGuard`
 + `ReAuth` code (B.8.14) — the only offline path, under identical rules.
 Consent popups (PAIR/SESSION) are **not presented while a remote session is active** (answered
-with the attended `BUSY` `0x0003` — not the pre-PAKE `UA_BUSY` `0x0013` of B.8.4.6 — owner notified
+with the attended `BUSY` `0x0003` — not the unattended `UA_BUSY` `0x0013` of B.8.4.6 — owner notified
 afterwards, `popup_suppressed_remote_session` logged). An in-app banner
 "N devices can connect without asking — last change <when> by <ui|cli|import>" stays until
 acknowledged with re-auth after any grant creation, widening or backup export.
@@ -2294,7 +2328,25 @@ verification starts at the first tagged line; the chain head is written into the
 (`log_chain_head`) at every unattended/grant event. The log append and the store-head write cannot
 be one atomic operation, so the order is fixed: append + fsync the log line first, then write the
 store head (a `kill -9` in between, A6, therefore leaves at most one validly tagged line beyond the
-head, never a head pointing past the file). Verifier (startup): walk the file verifying `prev`
+head, never a head pointing past the file). An outcome line (`UnattendedAuthSucceeded` /
+`UnattendedAuthFailed`, the load's "abandoned" one included) that cannot be appended (a full disk, a
+sharing violation, a failed rotation) is owed: the settlement stands in memory, and the store appends
+owed lines, oldest first, before any other line it appends and before every store write, which fails
+while it cannot; a crash before then leaves the charge `pending` on disk, settled with its "abandoned"
+line at the next load, and a running host appends an owed line at its next store write or at its
+housekeeping, every 10 minutes. A charge appends its own line after the owed ones, so nothing is
+charged while a line is owed (at most one owed line per grant), and a PAKE success whose line is owed
+starts no session: `UA_BUSY` (B.8.4.6). An outcome line owed when the store is wiped (Rotate ID, the
+reset of a failed-closed store) is appended before the wipe, tagged; if that append fails as well, the
+line stays owed in memory and goes, untagged, ahead of the next line (Rotate ID's own); if that fails
+too, it is lost when the process ends. A load that finds a `pending` charge
+whose outcome line is already beyond the stored head writes no second line (the charge is still settled
+as a failure); such a line counts only when its tag verifies under `K_log` and it stands on the chain
+from the head, each `prev` the hash of the line before it. Known limits (decision M1-112): a store write
+by an offline command between a crash and the next host load still leaves two outcome lines for one
+attempt; a copy of a torn fragment followed by the genuine line that came after it still counts as the
+charge's line; and a success answered `UA_BUSY` because an unlock (or a load) settled its charge has no outcome
+line. Verifier (startup): walk the file verifying `prev`
 links and tags; the stored head must equal the hash of some line; every line after it must carry a
 valid tag (only `K_master` holders can produce one) and is then accepted, after which the head is
 advanced (a runtime-state store write, B.8.9 — the keychain is not involved); a missing
@@ -2425,10 +2477,10 @@ A18 and A19 are used in docs/VERIFICATION.md.
 - Host derives `credential_identifier`, `context`, `identifiers` from the signature-verified pk; `context` includes `th_after(SESSION_REQUEST)`, suite, intent; both host OPAQUE calls pass `ServerLoginParameters`; `ksf` never `None`; sizes 96/320/64 asserted.
 - Client: fresh `ClientLogin::start` per stream; `HELLO_ACK` verified against the dialed address; `server_s_pk` pinned (`hosts.toml`, checked in `ClientLogin::finish`); the suite is a build-time constant, never taken from `HELLO_ACK.feats` when suite 1 is compiled in; `export_key` dropped/zeroized in the same scope as `finish`, never persisted or logged; aborts on `session_type` mismatch, `AUTH_CHALLENGE.suite ≠ requested`, `session_token` present for unattended, `token_confirm` mismatch (constant time), `quic_spki` ≠ the pinned host SPKI (constant time, §B.6); grant policy (`block_window_s`, `ask_before_start`) is read only from the signed `SESSION_ACCEPT`, never from `AUTH_CHALLENGE`; never auto-retries (nor with another suite); the remembered password is kept only after this stream's signed `SESSION_ACCEPT` with `grant_reach = 0`, never after an `ADMIN_RESULT`, and is deleted (first, whatever `hosts.toml` holds), before QUIC, at an answer of 1 or 2, at an unattended answer without the key, or at a refused answer; the `hosts.toml` flags never decide a keychain write (M1-67).
 - Strict-alternation window enforced (`PING` during auth ⇒ `E_BAD_STATE`, no additional charge — an `AwaitKe3` charge is settled as fail); a bare `HELLO` never cancels an in-flight `AwaitKe3` handshake — only a verified `SESSION_REQUEST` from the same pk does (B.8.4.5); `HelloVerified` streams never count as in flight (B.8.5.2); `th` hashes exact wire bytes; signatures cover envelope fields, never re-serialized CBOR; every `HELLO` signature is verified against the `HELLO`'s own pk (proof of possession) and, when pinned, the pk must equal the pinned key — a bad signature is `E_BAD_SIG` for pinned and unpinned peers alike, byte-identical; `HELLO_ACK.feats` is host-wide.
-- One mutation guard consulted by UI, IPC, CLI and startup reload; re-auth is a fresh OS dialog per operation; deny-direction paths need nothing and kill sessions ≤ 1 s; popups suppressed during remote sessions; policy never read from `config.toml`; admin scope (B.8.4.1) enforced from the requester's grant, and a remote `unlock` clears `Suspended{Admin}` but never `Suspended{LocalBlock|Panic|Local}`; backup export is access-increasing; `RegFinish` needs the live `reg_txn` from a re-authenticated `RegStart`.
+- One mutation guard consulted by UI, IPC, CLI and startup reload; re-auth is a fresh OS dialog per operation; deny-direction paths need nothing and kill sessions ≤ 1 s; popups suppressed during remote sessions; policy never read from `config.toml`; admin scope (B.8.4.1) enforced from the requester's grant, and a remote `unlock` clears `Suspended{Admin}` but never `Suspended{LocalBlock|Panic|Local}`; backup export is access-increasing; `RegFinish` needs the live `reg_txn` from a re-authenticated `RegStart`; every registration upload (`RegFinish`, the window's create and set-password) passes the guard's `UploadCheck` (the OPAQUE parse the host installs) before any dialog and before the transaction is taken, a refusal logged as `GrantMutationRefused` without the upload's bytes (decision M1-113).
 - Store: AEAD with header AAD, generation anchor (bumped by every policy write — access-increasing and deny-direction alike, revocations included — never by runtime-state writes; an owed bump is carried as `pending_anchor` while the keychain is unwritable; store ≥ anchor accepted, older ⇒ fail closed, so a pre-revocation store never loads), `machine_id_hash` mismatch ⇒ grants `Disabled{by: Restore}`, fail closed on every load error — a guarantee against parties without `K_master` (T9 is out of scope), atomic writes, single writer, 0600/ACL, tombstones merged on import, `Zeroizing` buffers.
 - Indicator/panic/block window: physical-input-only detection, re-assertion, un-closable, DND-independent in-app surface; view-only refuses `input`/`clip`/`file` at the QUIC layer, and on the Tor path binds the services stream with caps ⊆ `CHAT`, a clipboard or file frame ending it with `NOT_OFFERED` before its body is read (M1-76); the mode clamp is monotone toward view-only (`SessionMode::most_restrictive`).
-- Logs: pinned label only, rate-aggregated rejects, hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
+- Logs: pinned label only, rate-aggregated rejects, hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13; no store write lands before an owed outcome line, a success whose line is owed starts no session, and a load counts only a tag-verified outcome line on the chain from the head as the pending charge's own, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
 - Fallback build: `pA`/`cA` only after a host message; constant-time compares; `w` wrapped and reduced wide from a 64-byte Argon2id output; `M`/`N` from the fixed seeds; `cA`/`cB` keyed by `KcA`/`KcB`, the token HKDF by `Ke`; suite fixed per grant, never two records for one grant.
 
 #### B.8.17 Open questions
