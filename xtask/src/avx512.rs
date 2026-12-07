@@ -199,8 +199,10 @@ pub(crate) fn cargo_config_files(
 }
 
 /// Refuse a build whose compiler, environment or configuration could reach curve25519-dalek's
-/// AVX-512 backend. Reads the rustc `root`'s toolchain selects, `root/.cargo/config.toml`,
-/// `root/rust-toolchain.toml` and `$CARGO_HOME/config.toml`.
+/// AVX-512 backend. Reads the rustc `root`'s toolchain selects, `root/rust-toolchain.toml` and
+/// every cargo configuration file [`cargo_config_files`] lists for `root` (its own and every
+/// ancestor's `.cargo/config.toml` and `.cargo/config`, and `$CARGO_HOME`'s two), skipping one
+/// that cannot be read (`dist` refuses that first).
 pub fn check(root: &Path) -> anyhow::Result<()> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     // As curve25519-dalek's build script (rustc_version) asks: `$RUSTC_WRAPPER $RUSTC -vV`.
