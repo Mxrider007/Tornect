@@ -2574,7 +2574,6 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         ]));
     }
 
-    /// The toolchain pin here is the one the docs record.
     /// BUILD-INFO.txt says which llvm-mingw hashes dist checked: the release
     /// asset's is the pin's name only (dist never sees the archive), and the
     /// static files the gnullvm link line names, compiler-rt's builtins among
@@ -2620,6 +2619,7 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         assert_eq!(lines.len(), head + 1 + linked.len(), "{lines:#?}");
     }
 
+    /// The toolchain pin here is the one the docs record.
     #[test]
     fn the_llvm_mingw_pin_matches_the_docs() {
         let root = crate::workspace_root().unwrap();
