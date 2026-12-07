@@ -16,19 +16,25 @@ below). Nobody outside the project has audited Tornect.
 | Path | What it is |
 |---|---|
 | `audit1.json`, `audit2.json` | The audit itself. `findings.<id>`: the scenario, the file and the quoted code; `verdicts.<id>`: the second reviewer's verdict, severity, reasoning, `fix_plan`, `test_plan`, effort and `fix_before_beta`; `missed`: what the second reviewers added per area; `coverage`: what each reviewer read. Line numbers are those of `a141b29d`. |
-| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), `integration.json` (the gate on the merge of the two, and the security review of the first round of fixes: three medium findings, not yet fixed), and the report of the upgrade and mixed-version check. |
-| `next/` | The work that has not been done: the briefs written for the next fix groups and the workflow scripts that run them. `docs/notes/CONTINUATION.md` says in which order. |
+| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), `integration.json` (the gate on the merge of the two, and the security review of the first round of fixes: three medium findings, fixed since, as the section *The security review of the first round of fixes* below says), the report of the upgrade and mixed-version check, `second-round.json` (what the agents of the second build machine returned for the fix groups of 2026-12-06/07: per group the author, the security reviewer, the second check that took each fix away, and where they blocked something the follow-up fixes and a second reading) and `dependency-review.json` (the security review of 2026-12-07 of the dependency work that no reviewer had read: the portal update, the refresh's code and lock file, the compiler pin; read statically, with no blocking finding in three tracks and one finding about the compiler pin: the release build and the gate accept any stable compiler, rated medium by its first reader and low by its second; its fix is in work). |
+| `next/` | The work that has not been done: the briefs written for the next fix groups and the workflow scripts that run them. `docs/notes/CONTINUATION.md` says in which order. `next/second-machine/` holds the briefs and workflow scripts the second build machine really ran, as they were given (`next/README.md` lists them). |
 
 ## Every finding, and where it stands
 
-State of 2026-12-06. "Planned" names the group that will take it (`next/`); "put off" means not before
+State of 2026-12-07. "Planned" names the group that will take it (`next/`); "put off" means not before
 the beta, with the reason; "to disclose" means the release notes must say it; "done" means closed
 by the dependency updates, or by the fix of the same defect under another id. A finding counts as
-fixed here when its author reported a test that failed before the change and passes after it; the
-security review of these fixes (2026-12-06) asked for changes that are **not yet made**
-(`next/review-round1-followups.md`).
+fixed here when its author reported a test that failed before the change and passes after it. The
+security review of the first fixes (2026-12-06) asked for changes; the fix groups followups-a,
+followups-b1 and followups-b2 made them, and with group release-tooling (supply-chain-release-2, -5
+and -7) they were merged into `main` on 2026-12-07 (`4a244bc7`, `98868900`, `20630ae9`). Each of
+these groups was read by a security reviewer and checked by a second agent that took each fix away
+to see its test fail; where they stand is in the section after the tables, and the checks are in
+`docs/VERIFICATION.md` (*The second build VM's fix groups*).
 
-In short: 38 planned, 17 fixed, 16 put off, 6 done, 4 to disclose, 3 partly fixed, 2 not fixed, 1 refuted.
+In short: 35 planned, 19 fixed, 16 put off, 6 done, 4 to disclose, 4 partly fixed, 2 not fixed, 1 refuted.
+(Counted from the "Where it stands" column of the tables below by the words it starts with;
+premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixed.)
 
 ### Core: storage, configuration, logs
 
@@ -37,27 +43,27 @@ In short: 38 planned, 17 fixed, 16 put off, 6 done, 4 to disclose, 3 partly fixe
 | `core-storage-1` † | medium | confirmed | A stranger can flush the whole sessions.log audit window by using a fresh device key for each attempt: reject aggregation is per key, and rotation drops the oldest files by size | **fixed** (2643bdf8, f1ad1dd3) |
 | `core-storage-2` † | low | confirmed | The look-alike alarm fires on every pairing in the second direction of a two-machine test: the other computer's pinned host label equals the name its client declares | **fixed** (9201c347) |
 | `core-storage-3` | low | partly | Two processes, or two handles in one process, can fork the sessions.log hash chain: the tail read and the append are not atomic across them, contrary to decision M1-29 | planned: group r2-host-cli, item 10 |
-| `core-storage-4` | low | partly | On a first start, two launches can both generate an identity: the window loads or creates it before taking the host lock, and the keystore uses one fixed temporary file name | **fixed** (b2533193) |
+| `core-storage-4` | low | partly | On a first start, two launches can both generate an identity: the window loads or creates it before taking the host lock, and the keystore uses one fixed temporary file name | **fixed** (b2533193); the temporary files of interrupted writes are swept since d8dada4b (note 5 of the review of the fixes) |
 | `core-storage-5` | low | confirmed | Unknown or misplaced config.toml keys are silently ignored, including the privacy switches paranoid, lan_only and direct_with_bridges | **fixed** (a0fea574) |
-| `core-storage-6` † | low | confirmed | A Windows window started from Explorer or the Start menu keeps no log anywhere: the file log layer exists but main never enables it | **fixed** (b403efa4) |
+| `core-storage-6` † | low | confirmed | A Windows window started from Explorer or the Start menu keeps no log anywhere: the file log layer exists but main never enables it | **fixed** (b403efa4); its file had no byte cap (finding C of the review of the fixes): capped since bf7b5fc0, with cef84ffa and 8539abf8, and owner-only and purged at Rotate ID since 0b538fd5 and 81a4c8cd (decision M1-114) |
 
 ### Signaling protocol and pairing
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
-| `signal-protocol-1` † | medium | confirmed | SAS commit-then-reveal is per stream only: a proxying MITM evaluates the host-side code on unlimited throw-away streams before sending PAIR_REQUEST | **fixed** (7da5c32e); a stop-gap: the complete fix is a wire change left for protocol v2 (decision M1-101) |
+| `signal-protocol-1` † | medium | confirmed | SAS commit-then-reveal is per stream only: a proxying MITM evaluates the host-side code on unlimited throw-away streams before sending PAIR_REQUEST | **fixed** (7da5c32e); a stop-gap: the complete fix is a wire change left for protocol v2 (decision M1-101); the drain of the pairing budget it allows (finding A of the review of the fixes) is logged and told to the host's person since 4d2c3b54 … 556a94ea (decision M1-111) |
 | `signal-protocol-2` † | medium | confirmed | Per-(device, reason) reject aggregation is defeated by fresh keys: an unpaired stranger can rotate the whole retained sessions.log | **fixed** (2643bdf8, f1ad1dd3) |
-| `signal-protocol-3` | info | partly | The emergency stop token is printed in full by the derived Debug of Hello and ClientConfig and is never zeroized | **fixed** (75ce49a9) |
-| `signal-protocol-4` | low | confirmed | A device's pinned status is read once at HELLO and trusted up to 60 s later at SESSION_REQUEST | **fixed** (c398b679) |
+| `signal-protocol-3` | info | partly | The emergency stop token is printed in full by the derived Debug of Hello and ClientConfig and is never zeroized | **fixed** (75ce49a9); the token also compares in constant time since 57e85729 (note 6 of the review of the fixes) |
+| `signal-protocol-4` | low | confirmed | A device's pinned status is read once at HELLO and trusted up to 60 s later at SESSION_REQUEST | **fixed** (c398b679); such a refused request is logged since 321497f3 (note 8 of the review of the fixes) |
 | `signal-protocol-5` | info | partly | The 'SessionAccept::build is the only constructor' invariant is not true of the shipped library: a pub harness module builds an accept directly | put off: informational: a public constructor in the library, not reachable from the program |
 
 ### Unattended access
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
-| `unattended-auth-1` | low | confirmed | A failed settle write leaves the device's charge pending in memory; every later login of that device is answered UA_BUSY until the host restarts or someone runs Unlock | **fixed** (32f113d2) |
+| `unattended-auth-1` | low | confirmed | A failed settle write leaves the device's charge pending in memory; every later login of that device is answered UA_BUSY until the host restarts or someone runs Unlock | **fixed** (32f113d2); an attempt could then lose its outcome line (finding B of the review of the fixes): owed ahead of every store write since 8e843a44 … dae4d00b (decision M1-112) |
 | `unattended-auth-2` | low | partly | One grantee can hold the host-wide per-minute challenge budget, and its pre-empting streams skip both host-wide caps | **not fixed**; a per-device share of the challenge budget changes PLAN §B.8.5.2 and needs a decision first |
-| `unattended-auth-3` | low | partly | The RegFinish upload is stored without parsing it as an OPAQUE record, so a bad upload makes a grant that answers NOT_GRANTED to every login | **fixed** (356282e6) |
+| `unattended-auth-3` | low | partly | The RegFinish upload is stored without parsing it as an OPAQUE record, so a bad upload makes a grant that answers NOT_GRANTED to every login | **fixed** (356282e6); the check is inside the mutation guard, for the window's routes too, since 761627a1 (note 7 of the review of the fixes; decision M1-113) |
 | `unattended-auth-4` | info | confirmed | VERIFICATION.md row 97 still says the host-wide budgets are OPEN and unimplemented; the per-minute cap and the hard-lock silence have no test | planned: a stale ledger row: correct docs/VERIFICATION.md |
 | `unattended-auth-5` | info | confirmed | The Windows command line has no password prompt: on a Windows host, grant and set-password work only in the window; connect --unattended from Windows needs a password remembered in the window | to disclose: informational: the release notes say that a Windows host grants only from the window |
 | `unattended-auth-6` | info | confirmed | A Linux release build cannot grant unattended access without root: polkit's policy file must be installed into /usr/share/polkit-1/actions | to disclose: informational: granting on Linux needs polkit's policy file, which only root can install |
@@ -157,12 +163,12 @@ In short: 38 planned, 17 fixed, 16 put off, 6 done, 4 to disclose, 3 partly fixe
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
 | `supply-chain-release-1` | low | partly | The embedded Tor (Arti 0.45.0) is four minor releases behind, and the decision to defer the update never checked Arti's own security advisories (TROVE) | **done**: by the dependency updates: Arti 0.49.0 (92d124ec) |
-| `supply-chain-release-2` | low | partly | dist checks profiles only in the repository's .cargo/config.toml; a user-level or parent-directory profile can turn on debug assertions, which compiles the TORNECT_DEV_REAUTH escape into the release | planned: main-tree group release-tooling |
+| `supply-chain-release-2` | low | partly | dist checks profiles only in the repository's .cargo/config.toml; a user-level or parent-directory profile can turn on debug assertions, which compiles the TORNECT_DEV_REAUTH escape into the release | **fixed** (b0585581; after its review 2b42d3a9, 91bcf305, 878d8888, 15aaaf1a, 5c4e3a13, 52c6644c) for the routes to debug assertions; other inputs from outside the repository (a configuration file's `[env]`, linker and build-script overrides, `[source]`; `CC`, `CFLAGS`) still reach the build unrecorded (E3-2, decision M1-115) |
 | `supply-chain-release-3` | low | confirmed | Plan fuzz target F2 is missing: the unattended branch (SESSION_REQUEST.unattended, AUTH_*, KE1/KE2/KE3 deserialization) is never fuzzed | put off: the missing fuzz target for the unattended branch |
 | `supply-chain-release-4` | low | confirmed | Windows beta testers have no way to collect logs from the window: file logging is never enabled, and the README's '--log debug' has nowhere to go for a double-clicked tornect.exe | **done**: the same defect as core-storage-6 (b403efa4) |
-| `supply-chain-release-5` | low | confirmed | dist builds release zips with the lyrebird signature NOT CHECKED when gpg/gpgv are missing; only a manual step and the post-publication smoke test catch it | planned: main-tree group release-tooling |
+| `supply-chain-release-5` | low | confirmed | dist builds release zips with the lyrebird signature NOT CHECKED when gpg/gpgv are missing; only a manual step and the post-publication smoke test catch it | **fixed** (16847ef2): dist refuses a lyrebird whose signature was not checked unless `--allow-dirty` makes the run a trial build |
 | `supply-chain-release-6` | info | confirmed | The bundled lyrebird is pinned to Tor Browser 15.0.23 (2026-09-15) with no freshness check before a release | **partly fixed**: the pin moved to lyrebird 0.10.0 (628bf0d6); no freshness check before a release yet |
-| `supply-chain-release-7` | low | confirmed | No scheduled CI run, and Dependabot covers only GitHub Actions: a new advisory against the published Cargo.lock goes unnoticed until the next push | planned: main-tree group release-tooling |
+| `supply-chain-release-7` | low | confirmed | No scheduled CI run, and Dependabot covers only GitHub Actions: a new advisory against the published Cargo.lock goes unnoticed until the next push | **partly fixed**: a daily advisory check is written and was read by the security review (10ce5125), but has not run on GitHub, so no run has shown it yet; it checks `main`'s `Cargo.lock`, not the published tag's (`docs/RELEASING.md` step 8) |
 
 ### Pre-mortem: what would break the two-machine test
 
@@ -191,3 +197,33 @@ In short: 38 planned, 17 fixed, 16 put off, 6 done, 4 to disclose, 3 partly fixe
 | `premortem-windows-6` † | low | confirmed | A Windows host left alone sleeps or locks, and the README does not tell the remote tester | planned: a text for the zipped README (sleep and lock on an unattended Windows host) |
 | `premortem-windows-7` | low | partly | On Windows the indicator is made transparent, but a DX12 HWND swap chain is opaque: the pill shows black corners | planned: group r2-windows, item 4 |
 | `premortem-windows-8` | low | confirmed | A fixed `direct_port` inside a Windows excluded port range fails with WSAEACCES, which is not retried | put off: a fixed direct_port inside a Windows excluded range |
+
+## The security review of the first round of fixes, and where it stands
+
+The review of 2026-12-06 (`results/integration.json`, entry `review:audit-fixes-round1`) read the
+first fixes on the merge `f338c112` and asked for changes: three medium findings, each a side
+effect of a fix, and eleven notes (`nonblocking[0]` to `[10]`, called notes 1 to 11 by the briefs
+and results). The fix groups of the second build machine took them (`next/second-machine/`); their
+results are `results/second-round.json`, and they were merged into `main` on 2026-12-07. State of
+2026-12-07, in the words of the tables above:
+
+| Finding | Severity | What it says | Where it stands |
+|---|---|---|---|
+| A | medium | Bare HELLOs empty the host-wide pairing bucket with no popup and no log line (since `7da5c32e`) | **fixed** (4d2c3b54, 04554738, 96a59f20, cbc3d5e7; after its own review, which found the notice could be skipped by a request that leaves at once, 29394356, 73ae7050, 67b7685a, 556a94ea; decision M1-111); open lows of the second reading: a card that timed out unseen on the terminal host counts as answered, and a full `max_in_flight` is not part of the notice |
+| B | medium | An unattended attempt whose `sessions.log` append fails gets no outcome line (since `32f113d2`) | **fixed** (8e843a44, 6040576c; after its own review 20939dd7, 78cfa706, dae4d00b; decision M1-112); that review's notes 2, 4, 5 and 9 left as known limits, and its note 3 partly fixed: a torn fragment copied with the genuine line after it still counts |
+| C | medium | The daily log file is bounded in files, not in bytes, and peers can feed it once per stream (since `b403efa4`) | **fixed** (bf7b5fc0, cef84ffa, 8539abf8; decision M1-114); a peer can still use up the reserve's warnings part (a low of its review); the terminal host's per-stream stderr lines are not in the file and stay with app-cli-host-5 (planned: group r2-host-cli, item 7) |
+| note 1 | low | Older clients and the new client's words when refused at HELLO | **fixed** (385d777c); a `v0.1.0-slice.2` client refused at HELLO still reports a protocol error: to disclose |
+| note 2 | low | Aggregated lines lose detail, and the 16-bucket cap can hide other devices | **not fixed**; no group has taken it yet |
+| note 3 | low | What the log file claims to hide, and its permissions | **fixed** (0b538fd5, 90142fb4, 81a4c8cd) |
+| note 4 | low | The slow-open warning's field is always redacted | **fixed** (04fd517d) |
+| note 5 | low | Temporary seed files are never cleaned up | **fixed** (d8dada4b) |
+| note 6 | low | StopToken's equality check is not constant-time | **fixed** (57e85729) |
+| note 7 | low | The RegFinish upload check sits outside the mutation guard | **fixed** (761627a1; decision M1-113) |
+| note 8 | low | Refusals of a removed device leave no sessions.log line | **fixed** (321497f3) for a device removed after its HELLO; one that reconnects is counted only on the anonymous host-wide line (left by the author) |
+| note 9 | info | Findings still open | restates unattended-auth-2, the signaling slots held before HELLO (app-cli-host-4) and the v2 fix of signal-protocol-1: their rows above |
+| note 10 | low | PLAN.md and the decisions no longer match the code | not checked again in this pass |
+| note 11 | info | Confirmations for the direct path, `edfd25f2`, `85941659` and `9201c347` | nothing to fix |
+
+The reviews of these groups and of release-tooling found further lows, none blocking; they are
+listed, with what was not run, in `docs/VERIFICATION.md` (*The second build VM's fix groups*) and
+in decisions M1-111 to M1-115.
