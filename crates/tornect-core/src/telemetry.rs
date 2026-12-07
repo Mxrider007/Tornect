@@ -1020,6 +1020,8 @@ mod tests {
             "reachable",
             "reason",
             "remembered",
+            // The keystore's sweep at its open: how many temporary files.
+            "removed",
             "restore",
             "retired",
             "row",
