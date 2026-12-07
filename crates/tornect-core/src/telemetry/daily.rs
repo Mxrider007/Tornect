@@ -252,6 +252,25 @@ fn full_line(now: OffsetDateTime, cap: u64) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Empty the daily file at `path` in place, under its lock, so that a writer
+/// that has it open (this process's or another's) goes on appending to it
+/// from its new end. The file is opened without following a link.
+pub(super) fn empty(path: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let file = OpenOptions::new().write(true).open(path)?;
+    let locked = file.lock().is_ok();
+    let emptied = file.set_len(0);
+    if locked {
+        let _ = file.unlock();
+    }
+    emptied
+}
+
 /// The name of `day`'s file: `tornect.<YYYY-MM-DD>.log`.
 pub(super) fn file_name(day: Date) -> String {
     format!(

@@ -1197,6 +1197,12 @@ fn cmd_rotate_id(paths: &Paths, yes: bool) -> anyhow::Result<()> {
         Ok(n) => eprintln!("deleted {n} remembered unattended password(s) from the keychain"),
         Err(e) => eprintln!("the remembered unattended passwords could not all be deleted: {e:#}"),
     }
+    if rotated.logs > 0 {
+        eprintln!(
+            "deleted this computer's daily log files, which could name the old ID ({} file(s))",
+            rotated.logs
+        );
+    }
     println!("New Tornect ID: {}", rotated.id.onion_address());
     Ok(())
 }
