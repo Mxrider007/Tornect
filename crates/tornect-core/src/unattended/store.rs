@@ -660,8 +660,13 @@ impl GrantStore {
     /// The `(device, grant)` of every outcome line (`unattended_auth_succeeded` /
     /// `unattended_auth_failed`) in `sessions.log` beyond `head` whose tag verifies
     /// under `k_log`: the attempts whose line was appended after the last store write
-    /// that landed (a crash between the line and the write). `None` when a file cannot
-    /// be read or `head` is in none of the retained files: nothing is known then.
+    /// that landed (a crash between the line and the write). Only the chain that goes
+    /// on from `head` counts: the walk stops at the first line whose `prev` is not the
+    /// line before it (as the verifier's), so a copy of an earlier genuine line put at
+    /// the end does not stand in for an attempt's line (the review of finding B's fix,
+    /// note 3). A line torn by a crash is a link the next line must name. `None` when
+    /// a file cannot be read or `head` is in none of the retained files: nothing is
+    /// known then.
     fn outcomes_beyond(
         &self,
         head: &[u8; 32],
@@ -674,6 +679,7 @@ impl GrantStore {
             .map(|n| log.rotated_path(n))
             .chain([log.path().to_path_buf()]);
         let mut found = false;
+        let mut prev = *head;
         let mut out = Vec::new();
         for file in files {
             let f = match fs_err::File::open(&file) {
@@ -699,12 +705,20 @@ impl GrantStore {
                     found = line_hash(&raw) == *head;
                     continue;
                 }
-                let Some(text) = std::str::from_utf8(&raw).ok() else {
+                let text = std::str::from_utf8(&raw).ok();
+                if text.is_some_and(|t| t.trim().is_empty()) {
+                    continue;
+                }
+                let hash = line_hash(&raw);
+                let Some((text, chain)) = text.and_then(|t| Some((t, parse_line_chain(t)?))) else {
+                    // Torn by a crash: the next line links to it, or the chain ends.
+                    prev = hash;
                     continue;
                 };
-                let Some(chain) = parse_line_chain(text) else {
-                    continue;
-                };
+                if chain.prev != Some(prev) {
+                    return Some(out);
+                }
+                prev = hash;
                 let Some(tag) = chain.tag else {
                     continue;
                 };

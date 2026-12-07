@@ -626,6 +626,52 @@ fn b_a_forged_outcome_line_beyond_the_head_does_not_replace_the_abandoned_line()
     assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
 }
 
+/// The review of finding B's fix, note 3 (and its second check's first finding): the
+/// load counted any validly tagged outcome line beyond the head, its `prev` unchecked,
+/// so a copy of an earlier genuine line of the device put at the end of the file (by
+/// someone who can write it but holds no `K_master`) stood in for a pending charge's
+/// line, and no "abandoned" line was written. Only the chain from the head counts now.
+#[test]
+fn b_a_replayed_genuine_outcome_line_does_not_replace_the_abandoned_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    lim.settle(&d, Settle::Ok).unwrap();
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    let old = text
+        .lines()
+        .rfind(|l| l.contains("unattended_auth_succeeded"))
+        .expect("an earlier success line")
+        .to_owned();
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 with the second charge pending
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(env.paths.sessions_log())
+            .unwrap();
+        writeln!(f, "{old}").unwrap();
+    }
+    let store = env.open();
+    let report = store.verify_log().unwrap();
+    let reasons: Vec<Option<String>> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| r.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [None, Some("abandoned".to_owned())],
+        "chain status after the replay: {:?}",
+        report.status
+    );
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
 /// Finding B, Rotate ID: a line still owed when the store is wiped is not lost with it;
 /// it goes ahead of the `host_id_rotated` line.
 #[test]
