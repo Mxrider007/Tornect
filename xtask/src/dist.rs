@@ -123,51 +123,7 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
         cfg!(all(target_os = "linux", target_arch = "x86_64")),
         "dist runs on a Linux x86_64 host (it cross-builds Windows with llvm-mingw)"
     );
-    let overrides = release_profile_overrides(std::env::vars_os().map(|(name, _)| name));
-    ensure!(
-        overrides.is_empty(),
-        "{} set: they would change the release build, and BUILD-INFO.txt records Cargo.toml's \
-         [profile.release] alone (audit finding B30). Unset them",
-        overrides.join(", ")
-    );
-    let flags = rustflags_variables(&std::env::vars().collect::<Vec<_>>());
-    ensure!(
-        flags.is_empty(),
-        "{} set: dist adds the release build's rustflags to .cargo/config.toml's, and \
-         BUILD-INFO.txt records both; RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS, even empty, would \
-         replace them all, and the others would add flags it does not record (audit finding \
-         supply-chain-release-2). Unset them",
-        flags.join(", ")
-    );
-    // The repository's own cargo configuration reaches every build too.
-    // BUILD-INFO.txt records `.cargo/config.toml` line by line, under a profile
-    // line that names Cargo.toml alone, so a profile set there is refused, and
-    // so is an extensionless `.cargo/config`, which cargo would read instead.
-    ensure!(
-        !root.join(".cargo").join("config").exists(),
-        ".cargo/config exists: cargo reads it in place of .cargo/config.toml, the file \
-         BUILD-INFO.txt records. Merge it into .cargo/config.toml and remove it"
-    );
-    // So does every other configuration file cargo merges, which BUILD-INFO.txt
-    // does not record at all.
-    let found = cargo_config_overrides(root, crate::cargo_home().as_deref())?;
-    ensure!(
-        found.is_empty(),
-        "a cargo configuration file would change the release build behind BUILD-INFO.txt, whose \
-         profile line records Cargo.toml's [profile.release] alone and whose rustflags are dist's \
-         and .cargo/config.toml's (audit findings B30, supply-chain-release-2):\n  {}\nMove a \
-         profile to Cargo.toml, and take the rest out of those files",
-        found.join("\n  ")
-    );
-    // The precondition of deny.toml's RUSTSEC-2026-0620 ignore.
-    crate::avx512::check(root)?;
-    let release_env: Vec<(String, String)> = std::env::vars().collect();
-    let hazards = crate::avx512::release_env_hazards(&release_env);
-    ensure!(
-        hazards.is_empty(),
-        "a release builds with the rust-toolchain.toml toolchain, not another compiler:\n  {}",
-        hazards.join("\n  ")
-    );
+    release_preflight(root)?;
     // The direct design §8.8 (decision M1-82): no release graph carries a
     // test-only feature; checked before anything is fetched or built.
     for platform in &platforms {
@@ -242,6 +198,74 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
             i.id, i.reason
         );
     }
+    Ok(())
+}
+
+/// [`preflight`] with this process's environment and cargo home, then the
+/// AVX-512 guard ([`crate::avx512::check`], the precondition of deny.toml's
+/// RUSTSEC-2026-0620 ignore): what dist refuses before it fetches or builds
+/// anything.
+fn release_preflight(root: &Path) -> anyhow::Result<()> {
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    preflight(root, &env, crate::cargo_home().as_deref())?;
+    crate::avx512::check(root)
+}
+
+/// dist's refusals that read only the environment `env` and the cargo
+/// configuration files a build in `root` merges (`cargo_home`: `$CARGO_HOME`,
+/// else `~/.cargo`): anything that would change the release build behind
+/// BUILD-INFO.txt, which records Cargo.toml's `[profile.release]`, dist's
+/// rustflags and `.cargo/config.toml`, and builds with the compiler it records
+/// (audit findings B30, supply-chain-release-2). Pure but for reading those
+/// files; [`release_preflight`] gives it the process's environment.
+fn preflight(
+    root: &Path,
+    env: &[(String, String)],
+    cargo_home: Option<&Path>,
+) -> anyhow::Result<()> {
+    let overrides =
+        release_profile_overrides(env.iter().map(|(name, _)| std::ffi::OsString::from(name)));
+    ensure!(
+        overrides.is_empty(),
+        "{} set: they would change the release build, and BUILD-INFO.txt records Cargo.toml's \
+         [profile.release] alone (audit finding B30). Unset them",
+        overrides.join(", ")
+    );
+    let flags = rustflags_variables(env);
+    ensure!(
+        flags.is_empty(),
+        "{} set: dist adds the release build's rustflags to .cargo/config.toml's, and \
+         BUILD-INFO.txt records both; RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS, even empty, would \
+         replace them all, and the others would add flags it does not record (audit finding \
+         supply-chain-release-2). Unset them",
+        flags.join(", ")
+    );
+    let hazards = crate::avx512::release_env_hazards(env);
+    ensure!(
+        hazards.is_empty(),
+        "a release builds with the rust-toolchain.toml toolchain, not another compiler:\n  {}",
+        hazards.join("\n  ")
+    );
+    // The repository's own cargo configuration reaches every build too.
+    // BUILD-INFO.txt records `.cargo/config.toml` line by line, under a profile
+    // line that names Cargo.toml alone, so a profile set there is refused, and
+    // so is an extensionless `.cargo/config`, which cargo would read instead.
+    ensure!(
+        !root.join(".cargo").join("config").exists(),
+        ".cargo/config exists: cargo reads it in place of .cargo/config.toml, the file \
+         BUILD-INFO.txt records. Merge it into .cargo/config.toml and remove it"
+    );
+    // So does every other configuration file cargo merges, which BUILD-INFO.txt
+    // does not record at all.
+    let found = cargo_config_overrides(root, cargo_home)?;
+    ensure!(
+        found.is_empty(),
+        "a cargo configuration file would change the release build behind BUILD-INFO.txt, whose \
+         profile line records Cargo.toml's [profile.release] alone and whose rustflags are dist's \
+         and .cargo/config.toml's (audit findings B30, supply-chain-release-2):\n  {}\nMove a \
+         profile to Cargo.toml, and take the rest out of those files",
+        found.join("\n  ")
+    );
     Ok(())
 }
 
@@ -2344,6 +2368,87 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 "{err}"
             );
         }
+    }
+
+    /// supply-chain-release-2 (security review): every refusal dist makes
+    /// before it fetches or builds goes through `preflight`, so leaving one
+    /// out fails here. A fake environment and a temporary tree with the
+    /// committed `.cargo/config.toml` pass; each override alone is refused.
+    #[test]
+    fn the_preflight_refuses_each_override() {
+        let tree = TempTree::new("preflight");
+        let base = &tree.0;
+        let root = base.join("repo");
+        let home = base.join("cargo-home");
+        for dir in [root.join(".cargo"), base.join(".cargo"), home.clone()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let committed = crate::workspace_root().unwrap().join(".cargo/config.toml");
+        fs::copy(committed, root.join(".cargo/config.toml")).unwrap();
+        let clean = vars(&[
+            ("PATH", "/bin"),
+            ("CARGO_BUILD_JOBS", "8"),
+            ("CARGO_INCREMENTAL", "0"),
+            ("TMPDIR", "/w/target/tmp"),
+        ]);
+        // The temporary directory's own ancestors may hold a cargo
+        // configuration (on the build VM it lies inside a checkout): only
+        // this tree's files count.
+        let names =
+            [base.clone(), base.canonicalize().unwrap()].map(|b| b.to_string_lossy().into_owned());
+        match preflight(&root, &clean, Some(&home)) {
+            Ok(()) => {}
+            Err(e) => {
+                let e = format!("{e:#}");
+                assert!(e.starts_with("a cargo configuration file "), "{e}");
+                assert!(
+                    !e.lines().skip(1).any(|l| {
+                        let l = l.trim();
+                        l.starts_with('$')
+                            || l.starts_with(".cargo/")
+                            || names.iter().any(|n| l.contains(n.as_str()))
+                    }),
+                    "{e}"
+                );
+            }
+        }
+        let refused = |env: &[(String, String)], needle: &str| {
+            let e = format!("{:#}", preflight(&root, env, Some(&home)).unwrap_err());
+            assert!(e.contains(needle), "{needle}: {e}");
+        };
+        for (name, value, needle) in [
+            (
+                "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
+                "true",
+                "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS set: ",
+            ),
+            ("RUSTFLAGS", "", "RUSTFLAGS set: "),
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                "-Cdebug-assertions",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS set: ",
+            ),
+            ("RUSTC", "/o/rustc", "RUSTC=/o/rustc would build"),
+        ] {
+            let mut env = clean.clone();
+            env.push((name.to_owned(), value.to_owned()));
+            refused(&env, needle);
+        }
+        let extensionless = root.join(".cargo/config");
+        fs::write(&extensionless, "").unwrap();
+        refused(&clean, ".cargo/config exists: ");
+        fs::remove_file(&extensionless).unwrap();
+        let parent = base.join(".cargo/config.toml");
+        fs::write(&parent, "[profile.release]\ndebug-assertions = true\n").unwrap();
+        refused(
+            &clean,
+            &format!("{}/.cargo/config.toml: `[profile.release]`", base.display()),
+        );
+        fs::remove_file(&parent).unwrap();
+        let user = home.join("config.toml");
+        fs::write(&user, "[build]\nrustflags = [\"-Cdebug-assertions\"]\n").unwrap();
+        refused(&clean, "$CARGO_HOME/config.toml: `rustflags = ");
+        fs::remove_file(&user).unwrap();
     }
 
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable
