@@ -265,9 +265,16 @@ pub enum LimiterError {
     /// there, so nothing may be charged or settled.
     #[error("unattended store opened offline: no charges")]
     Offline,
-    /// Persisting the charge failed: the caller must not write KE2.
+    /// Persisting the charge failed: the caller must not write KE2. From `settle`: the
+    /// settlement stands and its line is in `sessions.log`, its store write is owed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// From `settle`: the settlement stands in memory, but its outcome line could not
+    /// be appended to `sessions.log`. The line is owed, appended ahead of the next line
+    /// and the next store write, which fails while it cannot (finding B of the review
+    /// of the first fix round); until then no session may start on it.
+    #[error("the attempt's line could not be appended to sessions.log and is owed: {0}")]
+    LineOwed(StoreError),
 }
 
 impl LimiterError {
@@ -277,7 +284,7 @@ impl LimiterError {
         match self {
             Self::Locked(r) | Self::Refused(r) => Some(*r),
             Self::NotLoaded | Self::NoGrant | Self::Offline => Some(Reject::NotGranted),
-            Self::AlreadyPending | Self::NotPending | Self::Store(_) => None,
+            Self::AlreadyPending | Self::NotPending | Self::Store(_) | Self::LineOwed(_) => None,
         }
     }
 }
@@ -431,7 +438,9 @@ impl AttemptLimiter {
     /// Charge the grant (write-ahead, fsynced): `consecutive += 1`, `since_unlock += 1`,
     /// `pending = true`, lock armed for the new `n`, hard lock when `n ==
     /// hard_lock_after` (`0` disables only the consecutive hard lock) or `since_unlock ≥
-    /// 60`. `Ok` means the record is on disk — only then may KE2 be written.
+    /// 60`. `Ok` means the record is on disk — only then may KE2 be written. An earlier
+    /// attempt's line still owed goes ahead of this charge's own; while it cannot be
+    /// appended nothing is charged (finding B).
     ///
     /// The pre-PAKE gate is re-evaluated here under the store lock with the grant's own
     /// suite (the requested suite is fixed per stream and was checked by [`Self::gate`]):
@@ -567,13 +576,18 @@ impl AttemptLimiter {
     /// expiry. `Fail`: `pending = false`, counters kept, both anchors `:= max(stored,
     /// now)`.
     ///
-    /// A settlement whose log line or store write fails still stands in memory and
-    /// returns [`LimiterError::Store`]: its write is owed, made by the next store write
-    /// or by [`GrantStore::housekeeping`](super::store::GrantStore::housekeeping)
+    /// A settlement whose log line or store write fails still stands in memory: its
+    /// write is owed, made by the next store write or by
+    /// [`GrantStore::housekeeping`](super::store::GrantStore::housekeeping)
     /// (unattended-auth-1). Putting the charge back would leave it pending, and every
     /// later request of the device refused, until a restart or an Unlock; a crash
     /// before the owed write settles the charge as a failure at the next load, the
-    /// conservative side.
+    /// conservative side. A line that could not be appended is owed as well and
+    /// returned as [`LimiterError::LineOwed`]: it goes ahead of the next line and the
+    /// next store write, which fails while it cannot, so the settlement never reaches
+    /// the store before its line and a crash meanwhile still gets the "abandoned" line
+    /// at the load (finding B, §B.8.13). A store write that failed after the line is
+    /// [`LimiterError::Store`].
     pub fn settle(
         &self,
         device: &DeviceId,
@@ -667,11 +681,11 @@ impl AttemptLimiter {
                 }
             }
         };
-        let persisted = self
-            .store
-            .log_locked(&mut st, &event)
-            .and_then(|()| self.store.write_locked(&mut st, WriteClass::Runtime));
-        if let Err(e) = persisted {
+        if let Err(e) = self.store.log_locked(&mut st, &event) {
+            self.store.owe_line_locked(&mut st, event);
+            return Err(LimiterError::LineOwed(e));
+        }
+        if let Err(e) = self.store.write_locked(&mut st, WriteClass::Runtime) {
             st.runtime_write_owed = true;
             return Err(LimiterError::Store(e));
         }

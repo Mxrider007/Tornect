@@ -25,7 +25,10 @@ use crate::error::CoreError;
 use crate::id::DeviceId;
 use crate::keystore::{KeystoreKind, SecretStore, create_private_dir, write_private_file};
 use crate::paths::Paths;
-use crate::session_log::{ChainReport, ChainStatus, SessionEvent, SessionLog, SessionRecord};
+use crate::session_log::{
+    ChainReport, ChainStatus, ROTATE_KEEP, SessionEvent, SessionLog, SessionRecord, line_hash,
+    line_tag, parse_line_chain,
+};
 
 use super::clock::Clock;
 use super::codec::{self, MASTER_KEY_ENTRY, MasterKey, StoreLoadError};
@@ -148,9 +151,20 @@ pub(crate) struct State {
     pub k_unatt: Option<Zeroizing<[u8; 32]>>,
     pub anchor_owed: bool,
     /// A settle's runtime state is in memory only: its store write failed
-    /// (unattended-auth-1). The next store write carries it; housekeeping makes one
-    /// when nothing else does.
+    /// (unattended-auth-1), or its line did (`owed_lines`). The next store write
+    /// carries it; housekeeping makes one when nothing else does.
     pub runtime_write_owed: bool,
+    /// Outcome lines (`unattended_auth_succeeded` / `unattended_auth_failed`, an
+    /// "abandoned" one found at load included) whose settlement stands in memory but
+    /// whose append failed (finding B of the review of the first fix round). Every line
+    /// the store appends and every store write append these first, oldest first, and
+    /// fail while they cannot, so no store write lands before an attempt's line
+    /// (§B.8.13) and a crash before it leaves the charge pending on disk, settled with
+    /// its "abandoned" line at the next load. Bounded by admission: a charge appends its
+    /// own line after these, so no charge is taken while one is owed, and at most the
+    /// charges pending when the first line became owed join it, one per grant (the host
+    /// admits ≤ 4 in flight, §B.8.5.2).
+    owed_lines: Vec<SessionRecord>,
     pub runtime: HashMap<DeviceId, RuntimeFail>,
     pub mode: LoadMode,
     /// Highest wall reading taken under the lock so far: the in-memory half of the
@@ -331,6 +345,7 @@ impl GrantStore {
                 k_unatt: None,
                 anchor_owed: false,
                 runtime_write_owed: false,
+                owed_lines: Vec::new(),
                 runtime: HashMap::new(),
                 mode,
                 wall_hwm: 0,
@@ -613,8 +628,117 @@ impl GrantStore {
             }
             return Ok(());
         }
+        // A line owed from before a *Rotate ID* goes first (untagged now, before the
+        // next bootstrap's key epoch).
+        self.append_owed_locked(st)?;
         self.inner.log.append(rec)?;
         Ok(())
+    }
+
+    /// Append the owed outcome lines (`State::owed_lines`), oldest first, moving the
+    /// chain head to each; the first failure stops it and is returned, the lines from
+    /// there on staying owed.
+    fn append_owed_locked(&self, st: &mut State) -> Result<(), StoreError> {
+        while let Some(rec) = st.owed_lines.first() {
+            let hash = self.inner.log.append_chained(rec)?;
+            st.owed_lines.remove(0);
+            if let Some(store) = st.store.as_mut() {
+                store.log_chain_head = hash;
+            }
+        }
+        Ok(())
+    }
+
+    /// Owe `record`, an attempt's outcome line that could not be appended while its
+    /// settlement stands in memory (finding B): it goes ahead of the next line and the
+    /// next store write, which carries the settlement.
+    pub(crate) fn owe_line_locked(&self, st: &mut State, record: SessionRecord) {
+        st.owed_lines.push(record);
+        st.runtime_write_owed = true;
+    }
+
+    /// The `(device, grant)` of every outcome line (`unattended_auth_succeeded` /
+    /// `unattended_auth_failed`) in `sessions.log` beyond `head` whose tag verifies
+    /// under `k_log`: the attempts whose line was appended after the last store write
+    /// that landed (a crash between the line and the write). Only the chain that goes
+    /// on from `head` counts: the walk stops at the first line whose `prev` is not the
+    /// line before it (as the verifier's), so a copy of an earlier genuine line put at
+    /// the end does not stand in for an attempt's line (the review of finding B's fix,
+    /// note 3). A line torn by a crash is a link the next line must name. `None` when
+    /// a file cannot be read or `head` is in none of the retained files: nothing is
+    /// known then.
+    fn outcomes_beyond(
+        &self,
+        head: &[u8; 32],
+        k_log: &[u8; 32],
+    ) -> Option<Vec<(DeviceId, String)>> {
+        use std::io::BufRead as _;
+        let log = &self.inner.log;
+        let files = (1..=ROTATE_KEEP)
+            .rev()
+            .map(|n| log.rotated_path(n))
+            .chain([log.path().to_path_buf()]);
+        let mut found = false;
+        let mut prev = *head;
+        let mut out = Vec::new();
+        for file in files {
+            let f = match fs_err::File::open(&file) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            let mut reader = std::io::BufReader::new(f);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                if reader.read_until(b'\n', &mut raw).ok()? == 0 {
+                    break;
+                }
+                // The framing the verifier hashes: no newline, no CR before it.
+                if raw.last() == Some(&b'\n') {
+                    raw.pop();
+                    if raw.last() == Some(&b'\r') {
+                        raw.pop();
+                    }
+                }
+                if !found {
+                    found = line_hash(&raw) == *head;
+                    continue;
+                }
+                let text = std::str::from_utf8(&raw).ok();
+                if text.is_some_and(|t| t.trim().is_empty()) {
+                    continue;
+                }
+                let hash = line_hash(&raw);
+                let Some((text, chain)) = text.and_then(|t| Some((t, parse_line_chain(t)?))) else {
+                    // Torn by a crash: the next line links to it, or the chain ends.
+                    prev = hash;
+                    continue;
+                };
+                if chain.prev != Some(prev) {
+                    return Some(out);
+                }
+                prev = hash;
+                let Some(tag) = chain.tag else {
+                    continue;
+                };
+                let expected = line_tag(k_log, &chain.without_tag);
+                if !bool::from(subtle::ConstantTimeEq::ct_eq(&expected[..], &tag[..])) {
+                    continue;
+                }
+                let Ok(rec) = serde_json::from_str::<SessionRecord>(text) else {
+                    continue;
+                };
+                if matches!(
+                    rec.event,
+                    SessionEvent::UnattendedAuthSucceeded | SessionEvent::UnattendedAuthFailed
+                ) && let (Some(device), Some(grant)) = (rec.peer_device, rec.grant)
+                {
+                    out.push((device, grant));
+                }
+            }
+        }
+        found.then_some(out)
     }
 
     /// Append everything buffered during the locked window, now that `K_log` is
@@ -651,6 +775,8 @@ impl GrantStore {
                 st.runtime.clear();
             }
             Ok(Some((master, generation, mut store))) => {
+                // The head as decoded, before any line this load appends.
+                let found_head = store.chain_head();
                 self.inner.log.set_log_key(Some(master.k_log()));
                 if st.mode == LoadMode::Host {
                     // The log as this load found it, before the first line it appends.
@@ -710,11 +836,27 @@ impl GrantStore {
                 let settled_pending = !settled.is_empty();
                 st.store = Some(store);
                 st.status = StoreStatus::Loaded;
+                // An attempt whose outcome line is in the log beyond the decoded head
+                // was settled, its line appended, and the crash came before the store
+                // write (§B.8.13's A6 window, or an owed line appended by a write that
+                // then failed): it has its line, and a second one would log it twice.
+                // Its charge is still settled as a failure (§B.8.5.1), as a working
+                // append interrupted at the same point leaves it.
+                let logged = match (&settled[..], found_head, st.master.as_ref()) {
+                    ([], _, _) | (_, None, _) | (_, _, None) => Vec::new(),
+                    (_, Some(head), Some(m)) => {
+                        self.outcomes_beyond(&head, &m.k_log()).unwrap_or_default()
+                    }
+                };
                 // §B.8.5.1: a `pending` charge found at load is settled as fail, and
                 // §B.8.13 keeps `UnattendedAuthFailed` as the per-attempt line — so the
                 // abandoned attempt gets its outcome line (before the store write, the
                 // same order as a live `settle`) instead of a challenge without one.
                 for (device, id, failures, lock) in &settled {
+                    let grant = hex::encode(id);
+                    if logged.iter().any(|(d, g)| d == device && *g == grant) {
+                        continue;
+                    }
                     let rec = SessionRecord::at(now, SessionEvent::UnattendedAuthFailed)
                         .device(*device)
                         .grant(id)
@@ -723,7 +865,10 @@ impl GrantStore {
                         .lock_secs(*lock)
                         .reason("abandoned");
                     if let Err(e) = self.log_locked(st, &rec) {
-                        tracing::warn!(error = %e, "could not log the abandoned attempt");
+                        // Owed: the load's store write below then fails rather than
+                        // write the grant settled without its line (finding B).
+                        tracing::warn!(error = %e, "could not log the abandoned attempt; its line is owed");
+                        self.owe_line_locked(st, rec);
                     }
                 }
                 // Persist the settlement / decay (runtime write) and the machine-id check
@@ -836,12 +981,14 @@ impl GrantStore {
     // ----------------------------------------------------------------- writing
 
     /// Append `record` (tagged) and move the in-memory chain head to it; the head reaches
-    /// disk with the next store write (§B.8.13 ordering: line first, head second).
+    /// disk with the next store write (§B.8.13 ordering: line first, head second). Lines
+    /// still owed go first; while they cannot, nothing is appended.
     pub(crate) fn log_locked(
         &self,
         st: &mut State,
         record: &SessionRecord,
     ) -> Result<(), StoreError> {
+        self.append_owed_locked(st)?;
         let hash = self.inner.log.append_chained(record)?;
         if let Some(store) = st.store.as_mut() {
             store.log_chain_head = hash;
@@ -850,8 +997,11 @@ impl GrantStore {
     }
 
     /// Encrypt and atomically replace the store file; raise the anchor for policy writes
-    /// (or when a bump is owed). On failure the in-memory generation is unchanged.
+    /// (or when a bump is owed). On failure the in-memory generation is unchanged. Lines
+    /// still owed are appended first: a write that cannot append them fails, so no
+    /// settlement reaches the store before its line (finding B, §B.8.13).
     pub(crate) fn write_locked(&self, st: &mut State, class: WriteClass) -> Result<(), StoreError> {
+        self.append_owed_locked(st)?;
         #[cfg(test)]
         {
             let mut fail = self.inner.fail_next_write.lock();
@@ -1190,7 +1340,7 @@ impl GrantStore {
     /// whose expiry passed since the last housekeeping or, after a restart, since the
     /// last write before it (an expiry during downtime is logged by the next run); prune
     /// auth records 30 d after expiry (`GrantPruned`, policy write); make the write a
-    /// settle still owes (unattended-auth-1).
+    /// settle still owes (unattended-auth-1), its owed line appended first (finding B).
     pub fn housekeeping(&self) -> Result<(), StoreError> {
         let mut st = self.inner.state.lock();
         if st.status != StoreStatus::Loaded || st.mode == LoadMode::Offline {
@@ -1309,6 +1459,12 @@ impl GrantStore {
     }
 
     fn wipe_locked(&self, st: &mut State) -> Result<(), StoreError> {
+        // An owed outcome line goes first, tagged under the key it belongs to,
+        // as before any store write (the review of finding B's fix, note 1):
+        // the wipe deletes the pending charge that would have had a reload
+        // write its "abandoned" line. Best-effort: Rotate ID is never blocked,
+        // and a line that cannot be appended stays owed, ahead of the next line.
+        let _ = self.append_owed_locked(st);
         match fs_err::remove_file(&self.inner.store_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
