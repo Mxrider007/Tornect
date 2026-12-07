@@ -420,7 +420,11 @@ fn config_overrides(text: &str, own: bool) -> Vec<String> {
 /// `root`, merges ([`crate::avx512::cargo_config_files`]), each line prefixed
 /// with its file's name. cargo walks up from its working directory as the
 /// system gives it, symbolic links resolved, so the ancestors of `root`'s real
-/// path are read too. A file that exists but cannot be read is an error.
+/// path are read too; a file that both walks, or two links, reach is reported
+/// once, under the first name (keyed by its real path: on macOS `/var/…` is
+/// `/private/var/…`), except that the repository's own file reached under
+/// another file's name counts as that other file, which cargo merges as a
+/// second copy. A file that exists but cannot be read is an error.
 fn cargo_config_overrides(root: &Path, cargo_home: Option<&Path>) -> anyhow::Result<Vec<String>> {
     let mut roots = vec![root.to_path_buf()];
     if let Ok(real) = root.canonicalize()
@@ -436,15 +440,19 @@ fn cargo_config_overrides(root: &Path, cargo_home: Option<&Path>) -> anyhow::Res
     let mut found = Vec::new();
     for dir in &roots {
         for (name, path) in crate::avx512::cargo_config_files(dir, cargo_home) {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
             let text = match fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
             };
-            for line in config_overrides(&text, own.contains(&path)) {
+            // The repository's own file under another name (a link from
+            // CARGO_HOME, say) is a second, foreign copy to cargo.
+            let is_own = own.contains(&path);
+            let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen.insert((real, is_own)) {
+                continue;
+            }
+            for line in config_overrides(&text, is_own) {
                 found.push(format!("{name}: {line}"));
             }
         }
@@ -2239,6 +2247,103 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 && found[1].contains("debug-assertions"),
             "{found:?}"
         );
+    }
+
+    /// supply-chain-release-2 (QA review): a root reached through a symbolic
+    /// link is read along its real path as well, since cargo walks up from the
+    /// directory the system reports; each file counts once, however many
+    /// names reach it (on macOS the temporary directory is `/var/…`, really
+    /// `/private/var/…`); and a file that exists but cannot be read stops dist.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_root_is_read_along_its_real_path_each_file_once() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let tree = TempTree::new("cargo-config-links");
+        let base = &tree.0;
+        let real = base.join("r/p/repo");
+        let home = base.join("cargo-home");
+        for dir in [
+            real.join(".cargo"),
+            base.join("r/p/.cargo"),
+            base.join("r/.cargo"),
+            base.join(".cargo"),
+            base.join("l"),
+            home.clone(),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(
+            real.join(".cargo/config.toml"),
+            "[target.x86_64-pc-windows-gnullvm]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n",
+        )
+        .unwrap();
+        // Only along the real path.
+        fs::write(
+            base.join("r/p/.cargo/config.toml"),
+            "[profile.release]\ndebug-assertions = true\n",
+        )
+        .unwrap();
+        // Along both, under one name.
+        fs::write(
+            base.join(".cargo/config.toml"),
+            "[profile.release.build-override]\nopt-level = 0\n",
+        )
+        .unwrap();
+        // Along both, under two names: l/.cargo is r/.cargo.
+        fs::write(
+            base.join("r/.cargo/config.toml"),
+            "[build]\nrustflags = [\"-C\", \"debug-assertions\"]\n",
+        )
+        .unwrap();
+        symlink(base.join("r/.cargo"), base.join("l/.cargo")).unwrap();
+        let link = base.join("l/repo");
+        symlink(&real, &link).unwrap();
+        // The repository's own file again, as CARGO_HOME's: cargo merges it twice.
+        symlink(real.join(".cargo/config.toml"), home.join("config.toml")).unwrap();
+
+        // This tree's files, under the name given or the real one; not those
+        // of the temporary directory's own ancestors.
+        let names =
+            [base.clone(), base.canonicalize().unwrap()].map(|b| b.to_string_lossy().into_owned());
+        let found: Vec<String> = cargo_config_overrides(&link, Some(&home))
+            .unwrap()
+            .into_iter()
+            .filter(|f| {
+                f.starts_with('$')
+                    || f.starts_with(".cargo/")
+                    || names.iter().any(|n| f.contains(n.as_str()))
+            })
+            .collect();
+        let count = |needle: &str| found.iter().filter(|f| f.contains(needle)).count();
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert_eq!(count("`[profile.release]`"), 1, "{found:?}");
+        assert_eq!(count("`[profile.release.build-override]`"), 1, "{found:?}");
+        assert_eq!(count("debug-assertions\"]` sets rustflags"), 1, "{found:?}");
+        assert_eq!(
+            found
+                .iter()
+                .filter(|f| f.starts_with("$CARGO_HOME/config.toml: ")
+                    && f.contains("crt-static\"]` sets rustflags"))
+                .count(),
+            1,
+            "{found:?}"
+        );
+
+        // A file that exists but cannot be read is an error, not a skip.
+        let unreadable = home.join("config.toml");
+        fs::remove_file(&unreadable).unwrap();
+        fs::write(&unreadable, "[net]\nretry = 2\n").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_anyway = fs::read(&unreadable).is_ok(); // as root
+        let result = cargo_config_overrides(&link, Some(&home));
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
+        if !readable_anyway {
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(
+                err.contains(&format!("reading {}", unreadable.display())),
+                "{err}"
+            );
+        }
     }
 
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable
