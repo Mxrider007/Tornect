@@ -1286,8 +1286,11 @@ where
     // signal-protocol-4: the pin was read at `HELLO`, up to a minute ago. A
     // device unpaired since is answered as an unpaired one, as if it had
     // sent this frame where a `PAIR_REQUEST` was due (its client reads a
-    // pairing lost), before it counts as seen or is logged.
+    // pairing lost), before it counts as seen. Its line is aggregated per
+    // device, written before the answer (B11).
     if deps.trusted.get(&device).is_none() {
+        deps.audit
+            .record(AuditEvent::UnpairedSessionRequest { device });
         return Err(chan.fail(codes::E_BAD_STATE, "unpaired").await);
     }
     let unattended = request.unattended.is_some();

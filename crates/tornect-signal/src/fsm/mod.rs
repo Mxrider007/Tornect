@@ -309,6 +309,15 @@ pub enum AuditEvent {
         /// The key.
         device: DeviceId,
     },
+    /// A device that was pinned at its `HELLO` and removed since asked for
+    /// a session (signal-protocol-4): answered `ERROR{E_BAD_STATE}`. Logged
+    /// as a `session_denied` line with the detail [`UNPAIRED`], aggregated
+    /// per device per window like the refusals a key can repeat: a removed
+    /// device still holds its key (review note 8 of the first fix round).
+    UnpairedSessionRequest {
+        /// The key.
+        device: DeviceId,
+    },
     /// A paired device asked for a session.
     SessionRequested {
         /// The peer.
@@ -425,6 +434,12 @@ pub const PAIR_NOT_SAVED: &str = "PAIR_NOT_SAVED";
 /// device is one the v0.1.0-slice.2 reader already reads.
 pub const PAIR_ABANDONED: &str = "NO_PAIR_REQUEST";
 
+/// The `detail` of the `session_denied` line of
+/// [`AuditEvent::UnpairedSessionRequest`]: not a wire code, the answer was
+/// `ERROR{E_BAD_STATE}`. A `session_denied` line with a `detail` it does not
+/// know and a `count` is one the v0.1.0-slice.2 reader already reads.
+pub const UNPAIRED: &str = "UNPAIRED";
+
 /// Which consent popup [`AuditEvent::PopupSuppressed`] or
 /// [`AuditEvent::RequesterLeft`] refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,6 +502,9 @@ pub struct HostAudit {
     session_denials: Mutex<RejectAggregator>,
     /// [`AuditEvent::PairAbandoned`], host-wide only, under one pseudo-reason.
     abandoned: Mutex<RejectAggregator>,
+    /// [`AuditEvent::UnpairedSessionRequest`], per device, under one
+    /// pseudo-reason.
+    unpaired: Mutex<RejectAggregator>,
 }
 
 /// The reason under which [`HostAudit`] aggregates the lines that carry no
@@ -503,6 +521,7 @@ impl HostAudit {
             pair_rejects: Mutex::new(RejectAggregator::default()),
             session_denials: Mutex::new(RejectAggregator::default()),
             abandoned: Mutex::new(RejectAggregator::default()),
+            unpaired: Mutex::new(RejectAggregator::default()),
         }
     }
 
@@ -517,6 +536,7 @@ impl HostAudit {
         let pairs = lock(&self.pair_rejects).flush_all();
         let sessions = lock(&self.session_denials).flush_all();
         let abandoned = lock(&self.abandoned).flush_all();
+        let unpaired = lock(&self.unpaired).flush_all();
         self.emit(
             SessionEvent::PairRejected,
             pairs,
@@ -528,6 +548,7 @@ impl HostAudit {
             messages::reject::name,
         );
         self.emit(SessionEvent::PairRejected, abandoned, |_| PAIR_ABANDONED);
+        self.emit(SessionEvent::SessionDenied, unpaired, |_| UNPAIRED);
     }
 
     /// Whether a pairing reject with `reason` is aggregated rather than
@@ -601,6 +622,7 @@ impl HostAudit {
         let pairs = lock(&self.pair_rejects).drain(mono);
         let sessions = lock(&self.session_denials).drain(mono);
         let abandoned = lock(&self.abandoned).drain(mono);
+        let unpaired = lock(&self.unpaired).drain(mono);
         self.emit(
             SessionEvent::PairRejected,
             pairs,
@@ -612,6 +634,7 @@ impl HostAudit {
             messages::reject::name,
         );
         self.emit(SessionEvent::PairRejected, abandoned, |_| PAIR_ABANDONED);
+        self.emit(SessionEvent::SessionDenied, unpaired, |_| UNPAIRED);
     }
 }
 
@@ -666,6 +689,12 @@ impl HandshakeAudit for HostAudit {
                     trusted::unix_now(),
                 );
                 self.emit(SessionEvent::PairRejected, closed, |_| PAIR_ABANDONED);
+                return;
+            }
+            AuditEvent::UnpairedSessionRequest { device } => {
+                let closed =
+                    lock(&self.unpaired).note(device, NO_CODE, self.mono(), trusted::unix_now());
+                self.emit(SessionEvent::SessionDenied, closed, |_| UNPAIRED);
                 return;
             }
             AuditEvent::SessionRequested {

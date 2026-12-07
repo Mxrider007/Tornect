@@ -4154,6 +4154,43 @@ async fn what_a_stranger_repeats_is_logged_below_info() {
     );
 }
 
+/// Review note 8: a device removed between its `HELLO` and its
+/// `SESSION_REQUEST` is answered `ERROR{E_BAD_STATE}` (signal-protocol-4),
+/// and that refusal is now on `sessions.log` too: one aggregated
+/// `session_denied` line `UNPAIRED` for the device per window, however
+/// often it asks, not one line per attempt.
+#[tokio::test]
+async fn a_removed_devices_requests_share_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    for _ in 0..5 {
+        host.trusted.pin(device, "Laptop").unwrap();
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        let mut raw = RawClient::new(b, &host.identity, CLIENT_SEED);
+        raw.hello_ack().await;
+        host.trusted.remove(&device).unwrap();
+        let rx = raw.request_session().await;
+        assert_eq!(rx.env.kind, Kind::Error);
+        let err = task.await.unwrap().unwrap_err();
+        assert_eq!(err.violation_code(), Some(codes::E_BAD_STATE), "{err}");
+    }
+    assert_eq!(host.consent.session_popups(), 0);
+    audit.flush();
+    let lines: Vec<_> = log
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.event == LogEvent::SessionDenied)
+        .map(|r| (r.detail, r.count, r.peer_device))
+        .collect();
+    assert_eq!(
+        lines,
+        [(Some("UNPAIRED".to_owned()), Some(5), Some(device))]
+    );
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);
