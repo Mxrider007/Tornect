@@ -424,9 +424,10 @@ pub(crate) mod win {
     /// The chord watched: its key and modifiers (set once, before the hook).
     static KEY: AtomicU16 = AtomicU16::new(0);
     static WANT: AtomicU8 = AtomicU8::new(0);
-    /// Where a press is signalled, with where it came from: a thread outside
-    /// the hook and the message loop acts on it ([`super::Pairing`]).
-    static PRESSES: Mutex<Option<mpsc::Sender<Source>>> = Mutex::new(None);
+    /// Where a press is signalled, with where it came from and when: a
+    /// thread outside the hook and the message loop acts on it
+    /// ([`super::deliver`]).
+    static PRESSES: Mutex<Option<mpsc::Sender<(Source, Instant)>>> = Mutex::new(None);
     /// The system hot key's id on the hook thread (any value of
     /// 0x0000..=0xBFFF; the thread registers no other).
     const HOT_KEY_ID: i32 = 1;
@@ -606,25 +607,7 @@ pub(crate) mod win {
         *PRESSES.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
         std::thread::Builder::new()
             .name("panic-key".to_owned())
-            .spawn(move || {
-                let mut pairing = super::Pairing::default();
-                loop {
-                    let got = match pairing.due() {
-                        Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
-                        None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                    };
-                    let acts = match got {
-                        Ok(source) => pairing.feed(source, Instant::now()),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            pairing.tick(Instant::now()).into_iter().collect()
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    };
-                    for act in acts {
-                        super::act(act, &pressed, super::end_only().as_ref());
-                    }
-                }
-            })?;
+            .spawn(move || super::deliver(&rx, &pressed, super::end_only))?;
         let wanted = super::end_only().is_some();
         let (set, hooked) = mpsc::channel();
         std::thread::Builder::new()
@@ -659,7 +642,7 @@ pub(crate) mod win {
                 // thread messages.
                 while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
                     if msg.message == WM_HOTKEY && msg.wParam == HOT_KEY_ID as usize {
-                        let _ = tx.send(Source::HotKey);
+                        let _ = tx.send((Source::HotKey, Instant::now()));
                     }
                 }
             })?;
@@ -683,7 +666,7 @@ pub(crate) mod win {
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
             {
-                let _ = tx.send(Source::Hook);
+                let _ = tx.send((Source::Hook, Instant::now()));
             }
         }
         // SAFETY: passes the event on unchanged, as a hook must.
@@ -788,6 +771,37 @@ pub fn act(act: Act, pressed: &Pressed, end_only: Option<&Pressed>) {
             if let Some(end_only) = end_only {
                 end_only();
             }
+        }
+    }
+}
+
+/// The panic key's acting thread (Windows): each report from `rx`, stamped
+/// on the hook's thread where it was made, made into presses through
+/// [`Pairing`] and done ([`act`]) with `pressed` and what `end_only` gives,
+/// until every sender is gone. A report waits in `rx` while `pressed` runs
+/// (a second press writes the store), so it is paired at its stamp, never
+/// at the time it is taken: taken late, the hot key's report of a press the
+/// hook already made would end sessions once more.
+#[cfg(any(windows, test))]
+fn deliver(
+    rx: &std::sync::mpsc::Receiver<(Source, Instant)>,
+    pressed: &Pressed,
+    end_only: impl Fn() -> Option<Pressed>,
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut pairing = Pairing::default();
+    loop {
+        let got = match pairing.due() {
+            Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let acts: Vec<Act> = match got {
+            Ok((source, made)) => pairing.feed(source, made),
+            Err(RecvTimeoutError::Timeout) => pairing.tick(Instant::now()).into_iter().collect(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        for a in acts {
+            act(a, pressed, end_only().as_ref());
         }
     }
 }
@@ -963,6 +977,38 @@ mod hot_key_tests {
         ] {
             assert_eq!(run(reports), want, "{reports:?}");
         }
+    }
+
+    /// A report is paired at the time it was made, not when the acting
+    /// thread takes it: while a press runs slowly (a second press writes the
+    /// store), the hot key's report of that same press waits in the channel,
+    /// and must not become an end of its own (one press, one action).
+    #[test]
+    fn a_report_is_paired_when_it_was_made_not_when_it_is_taken() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let presses = Arc::new(AtomicUsize::new(0));
+        let pressed: Pressed = {
+            let presses = Arc::clone(&presses);
+            Arc::new(move || {
+                presses.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(PAIR_WITHIN * 3);
+            })
+        };
+        let (end, ends) = counter();
+        let made = Instant::now();
+        tx.send((Source::Hook, made)).unwrap();
+        tx.send((Source::HotKey, made + Duration::from_millis(2)))
+            .unwrap();
+        let acting =
+            std::thread::spawn(move || deliver(&rx, &pressed, move || Some(Arc::clone(&end))));
+        std::thread::sleep(PAIR_WITHIN * 6);
+        drop(tx);
+        acting.join().unwrap();
+        assert_eq!(
+            (presses.load(Ordering::SeqCst), ends.load(Ordering::SeqCst)),
+            (1, 0),
+            "(presses, ends)"
+        );
     }
 
     /// The hot key's report waits [`PAIR_WITHIN`] for the hook's, no
