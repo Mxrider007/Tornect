@@ -145,6 +145,16 @@ pub trait SessionActivity: Send + Sync {
 
     /// Let go of a reservation [`try_reserve`](Self::try_reserve) took.
     fn release(&self) {}
+
+    /// Whether every session live right now is `device`'s, at least one is,
+    /// and none is being accepted: then a new session request of that
+    /// device replaces its own (finding premortem-e2e-7). The default, a
+    /// source that does not know whose sessions are live, says `false`, and
+    /// such a request is answered `BUSY`.
+    fn live_only_of(&self, device: &DeviceId) -> bool {
+        let _ = device;
+        false
+    }
 }
 
 /// A session slot reserved by [`SessionActivity::try_reserve`]; dropping it
@@ -336,6 +346,9 @@ struct KillState {
     /// Per device, how many times [`KillSwitch::end_device`] ended its sessions
     /// (decision M1-67, D6).
     devices: std::collections::HashMap<DeviceId, DeviceEnds>,
+    /// Per device, how many times [`KillSwitch::replace_device`] ended its
+    /// sessions (finding premortem-e2e-7).
+    replaced: std::collections::HashMap<DeviceId, u64>,
 }
 
 /// One device's count of ends, per [`EndScope`], with the `BYE` reason of the latest of
@@ -412,6 +425,19 @@ impl KillSwitch {
         });
     }
 
+    /// End the sessions of `device`, attended or unattended, with
+    /// `BYE{REPLACED}`: its own new session request replaces them (finding
+    /// premortem-e2e-7). Only sessions armed for it
+    /// ([`KillGuard::watch_replacement`], at their reservation) end; a
+    /// session reserved after this call is unaffected, and no other
+    /// device's session ever is.
+    pub fn replace_device(&self, device: &DeviceId) {
+        self.tx.send_modify(|state| {
+            let count = state.replaced.entry(*device).or_default();
+            *count = count.wrapping_add(1);
+        });
+    }
+
     /// The reason the switch most recently fired with, if it ever has.
     #[must_use]
     pub fn fired(&self) -> Option<u16> {
@@ -433,6 +459,7 @@ impl KillSwitch {
             base,
             panic_base,
             device: None,
+            replacing: None,
         }
     }
 }
@@ -461,6 +488,9 @@ pub struct KillGuard {
     panic_base: u64,
     /// The device this session watches for [`KillSwitch::end_device`].
     device: Option<Watched>,
+    /// The device this session watches for [`KillSwitch::replace_device`],
+    /// and that device's count of replacements when it started watching.
+    replacing: Option<(DeviceId, u64)>,
 }
 
 /// What a [`KillGuard`] watches for its device (decision M1-67, D6).
@@ -485,6 +515,11 @@ impl KillGuard {
                     && let Some(reason) = state.reason
                 {
                     return reason;
+                }
+                if let Some((device, base)) = &self.replacing
+                    && state.replaced.get(device).copied().unwrap_or_default() != *base
+                {
+                    return messages::bye::REPLACED;
                 }
                 if let Some(watched) = &self.device {
                     let ends = state.ends_of(&watched.device);
@@ -527,6 +562,20 @@ impl KillGuard {
             base,
             at_the_level: false,
         });
+    }
+
+    /// From now on, [`KillSwitch::replace_device`] for `device` ends this
+    /// session with `BYE{REPLACED}` (finding premortem-e2e-7): armed at the
+    /// session's reservation, attended or unattended.
+    pub fn watch_replacement(&mut self, device: DeviceId) {
+        let base = self
+            .rx
+            .borrow()
+            .replaced
+            .get(&device)
+            .copied()
+            .unwrap_or_default();
+        self.replacing = Some((device, base));
     }
 
     /// The watched session's level as its accept signs it: at the administrator level, a
@@ -592,6 +641,42 @@ impl Drop for EndGuard<'_> {
             });
         }
     }
+}
+
+/// How long a session request of the device whose session is live waits for
+/// that session to end once it was told to (finding premortem-e2e-7): its end
+/// runs on its own task, and is written within the `BYE` bound. Past this the
+/// request is answered `BUSY`, as before.
+pub const REPLACE_WAIT: Duration = Duration::from_secs(3);
+
+/// How often [`replace_own_session`] looks whether the replaced session ended.
+const REPLACE_POLL: Duration = Duration::from_millis(20);
+
+/// When every live session is `device`'s own (its viewer may have vanished
+/// without a goodbye: the session then holds the host for up to
+/// [`timeouts::ESTABLISHED_IDLE`]), end them with `BYE{REPLACED}` and wait,
+/// at most [`REPLACE_WAIT`], until none is live: `true` once the host is free.
+/// The ended session goes through its own end (the media, the indicator and
+/// the services released, its `sessions.log` line written) before this
+/// returns. A session of another device, or one being accepted, is never
+/// ended here: `false`, and the caller answers `BUSY`. Called only for a
+/// request whose signature the device's key verified, after the session
+/// limiter let it through; what follows is the request's own answer, never
+/// an accept by itself.
+async fn replace_own_session(deps: &HostDeps, device: &DeviceId) -> bool {
+    if !deps.activity.live_only_of(device) {
+        return false;
+    }
+    tracing::info!(peer = ?device, "a new session request of the live session's device replaces it");
+    deps.kill.replace_device(device);
+    let deadline = Instant::now() + REPLACE_WAIT;
+    while deps.activity.session_live() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(REPLACE_POLL).await;
+    }
+    true
 }
 
 /// After an unattended session of `device` past its PAKE ended, its goodbye or its
@@ -941,6 +1026,13 @@ impl SessionActivity for LiveSessions {
     fn release(&self) {
         let mut state = crate::pairing::lock(&self.state);
         state.reserved = state.reserved.saturating_sub(1);
+    }
+
+    fn live_only_of(&self, device: &DeviceId) -> bool {
+        let state = crate::pairing::lock(&self.state);
+        state.reserved == 0
+            && !state.live.is_empty()
+            && state.live.iter().all(|s| s.device == *device)
     }
 }
 
@@ -1424,7 +1516,10 @@ where
             }
         };
         seen();
-        if deps.activity.session_live() {
+        // A live session of this device alone is one its viewer may have
+        // lost (finding premortem-e2e-7): the device's own signed request
+        // replaces it, and then the person is asked as for any request.
+        if deps.activity.session_live() && !replace_own_session(deps, &device).await {
             deps.audit.record(AuditEvent::PopupSuppressed {
                 device,
                 label: Some(label.clone()),
@@ -1565,6 +1660,9 @@ where
     if unattended {
         kill.watch_device(device);
     }
+    // Finding premortem-e2e-7: a later session request of this same device
+    // replaces this session (`replace_own_session`).
+    kill.watch_replacement(device);
 
     // Decision M1-67: once the session is reserved, the unattended hook reads
     // afresh what can lower it (the account facts, the helper task) and gives

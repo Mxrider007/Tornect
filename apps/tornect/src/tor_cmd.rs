@@ -2787,9 +2787,10 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
         HandshakeError::SessionRejected { reject } => match reject.reason {
             reject::DENIED => "The host's user refused the session.".into(),
             reject::POPUP_TIMEOUT => "Nobody answered on the host in time.".into(),
-            reject::BUSY => {
-                "The host is busy (in a session, or asked too often); try again later.".into()
-            }
+            // Finding premortem-e2e-7: this device's own earlier session no
+            // longer makes the host busy (its new request replaces it).
+            reject::BUSY => "The host is busy: a session with another device is live there, or                              it was asked too often; try again later."
+                .into(),
             _ => "".into(),
         },
         HandshakeError::PairingLost => {
@@ -2860,6 +2861,23 @@ mod tests {
         for said in [&in_flight, &limited, &banned] {
             assert!(!said.contains('`'), "{said}");
         }
+    }
+
+    /// Finding premortem-e2e-7: `BUSY` for a session no longer says that the
+    /// host may be in this device's own session (its new request replaces
+    /// that one): another device's session, or too many requests.
+    #[test]
+    fn a_busy_session_refusal_says_what_it_can_be() {
+        let busy = format!(
+            "{:#}",
+            explain_handshake(HandshakeError::SessionRejected {
+                reject: Box::new(messages::SessionReject::new(reject::BUSY)),
+            })
+        );
+        assert!(
+            busy.contains("another device") && busy.contains("asked too often"),
+            "{busy}"
+        );
     }
 
     /// Design `invite` §2.5: `connect`, `ping` and `admin` take the host's ID

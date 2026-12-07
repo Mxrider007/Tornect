@@ -800,6 +800,168 @@ async fn the_live_session_tracker_drives_busy_and_the_guard_view() {
     assert_eq!(host.consent.sas_shown().len(), 2, "the popup is back");
 }
 
+/// A [`LiveSessions`] that also notes the order of its starts and ends.
+#[derive(Default)]
+struct Ordered {
+    live: LiveSessions,
+    order: Mutex<Vec<String>>,
+}
+
+impl SessionSink for Ordered {
+    fn on_start(&self, session: &LiveSession<'_>) {
+        self.live.on_start(session);
+        self.order
+            .lock()
+            .unwrap()
+            .push(format!("start {}", session.session_id));
+    }
+
+    fn on_end(&self, session_id: &str, end: Option<&SessionEnd>) {
+        self.order
+            .lock()
+            .unwrap()
+            .push(format!("end {session_id} {end:?}"));
+        self.live.on_end(session_id, end);
+    }
+}
+
+impl SessionActivity for Ordered {
+    fn session_live(&self) -> bool {
+        self.live.session_live()
+    }
+
+    fn try_reserve(&self) -> bool {
+        self.live.try_reserve()
+    }
+
+    fn release(&self) {
+        self.live.release();
+    }
+
+    fn live_only_of(&self, device: &DeviceId) -> bool {
+        self.live.live_only_of(device)
+    }
+}
+
+/// Finding premortem-e2e-7: a viewer whose network vanished leaves its
+/// session live on the host until the idle timeout; its own device asking
+/// again (a fresh, signed `SESSION_REQUEST`) ends that session first, with
+/// `BYE{REPLACED}` and its end recorded as on any end, and only then is the
+/// person asked about the new one: nothing is accepted without the answer.
+/// Another device asking meanwhile is still answered `BUSY`, and its request
+/// ends nobody's session.
+#[tokio::test(start_paused = true)]
+async fn a_devices_new_request_replaces_its_own_vanished_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_b = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    let a = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let b = client_side(tmp_b.path(), host.identity.id(), [0x33; 32]);
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    host.trusted.pin(b.identity.id(), "Phone").unwrap();
+    b.known
+        .pin(host.identity.id(), "Desk of Bob", host_device_pk())
+        .unwrap();
+
+    let (mut old, old_task) = known_host_session(&host, &a).await;
+    old.send_tor_fallback(None).await.unwrap();
+    old.ping().await.unwrap();
+    let old_id = old.session_token().session_id();
+    assert_eq!(sink.live.count(), 1);
+
+    // Another device: BUSY, and the session goes on.
+    let (x, y) = pipe();
+    let other = spawn_host(x, &host);
+    let err = connect(y, &b.cfg, &b.identity, &b.deps, Intent::Session)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::BUSY),
+        "{err}"
+    );
+    let _ = other.await;
+    assert_eq!(sink.live.count(), 1, "another device ends nobody's session");
+    assert!(!old_task.is_finished());
+
+    // The viewer vanishes (it reads and writes nothing more), then its
+    // device asks again: the old session is replaced, the person is asked.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let asked = host.consent.session_popups();
+    let (new, new_task) = known_host_session(&host, &a).await;
+    assert_eq!(
+        host.consent.session_popups(),
+        asked + 1,
+        "the person was asked"
+    );
+    let new_id = new.session_token().session_id();
+    match old_task.await.unwrap().unwrap() {
+        HostOutcome::Session { end, .. } => {
+            assert_eq!(end, SessionEnd::Killed(bye::REPLACED));
+        }
+        other => panic!("{other:?}"),
+    }
+    let order = sink.order.lock().unwrap().clone();
+    let end_old = order
+        .iter()
+        .position(|l| l.starts_with(&format!("end {old_id}")))
+        .expect("the old session ended");
+    let start_new = order
+        .iter()
+        .position(|l| *l == format!("start {new_id}"))
+        .expect("the new session started");
+    assert!(end_old < start_new, "{order:?}");
+    assert_eq!(sink.live.snapshot()[0].session_id, new_id);
+    match old.next_event(Duration::from_secs(5)).await {
+        Ok(Some(SessionEvent::Bye { reason, .. })) => assert_eq!(reason, bye::REPLACED),
+        other => panic!("{other:?}"),
+    }
+    drop(new);
+    let _ = new_task.await;
+}
+
+/// Finding premortem-e2e-7: the new request of the live session's own
+/// device is still the person's to answer: refused, it starts nothing, and
+/// the old session (replaced before the question) does not come back.
+#[tokio::test(start_paused = true)]
+async fn a_replacing_request_is_still_asked_and_can_be_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    let a = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let (mut old, old_task) = known_host_session(&host, &a).await;
+    old.send_tor_fallback(None).await.unwrap();
+    old.ping().await.unwrap();
+
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::Deny));
+    let (x, y) = pipe();
+    let task = spawn_host(x, &host);
+    let err = connect(y, &a.cfg, &a.identity, &a.deps, Intent::Session)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::DENIED),
+        "{err}"
+    );
+    let _ = task.await;
+    assert!(matches!(
+        old_task.await.unwrap().unwrap(),
+        HostOutcome::Session {
+            end: SessionEnd::Killed(bye::REPLACED),
+            ..
+        }
+    ));
+    assert_eq!(sink.live.count(), 0, "nothing live");
+}
+
 #[tokio::test]
 async fn pair_only_then_known_host_session_and_denials() {
     let tmp = tempfile::tempdir().unwrap();
