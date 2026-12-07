@@ -867,12 +867,14 @@ pub fn hot_key() -> HotKey {
 /// The readiness row "Panic key" (§B.8.7.4) from the key's `state` and its
 /// system `hot_key`: bound with every path this system has is green; bound
 /// to the Windows keyboard hook alone warns, in words that say which path
-/// is live and what that misses; not bound fails, as before (badge only).
+/// is live and what that misses, and what ends sessions in either host
+/// (the terminal host has no Stop button); not bound fails, as before
+/// (badge only).
 #[must_use]
 pub fn probe(state: KeyState, hot_key: HotKey) -> tornect_core::unattended::readiness::Probe {
     use tornect_core::unattended::readiness::Probe;
     const MISSES: &str = "so it may do nothing while a window that runs as administrator is in \
-         front (the Stop button always works)";
+         front (the Stop button, `tornect panic` and a terminal host's Ctrl-C still end sessions)";
     match (state, hot_key) {
         (KeyState::Bound, HotKey::NotApplicable | HotKey::Registered) => Probe::Ok,
         (KeyState::Bound, HotKey::NotUsed) => {
@@ -1005,6 +1007,24 @@ mod hot_key_tests {
                 probe(state, HotKey::Registered),
                 Probe::Fail("Panic key: unavailable".to_owned())
             );
+        }
+    }
+
+    /// Both hosts show this row (the terminal host through `tornect
+    /// unattended readiness`), and the terminal host has no Stop button: a
+    /// warning names what ends sessions in either.
+    #[test]
+    fn the_hook_only_row_names_what_ends_sessions_in_both_hosts() {
+        for hot_key in [HotKey::NotUsed, HotKey::Taken, HotKey::Failed] {
+            let Probe::Warn(text) = probe(KeyState::Bound, hot_key) else {
+                panic!("{hot_key:?} does not warn");
+            };
+            for way in ["Stop button", "`tornect panic`", "Ctrl-C"] {
+                assert!(
+                    text.contains(way),
+                    "{hot_key:?} does not name {way}: {text}"
+                );
+            }
         }
     }
 }
