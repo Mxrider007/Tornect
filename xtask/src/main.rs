@@ -1037,4 +1037,101 @@ mod tests {
             );
         }
     }
+
+    /// `(name, text)` of each job of a workflow: the lines under `jobs:` from one
+    /// two-space-indented `name:` line to the next.
+    fn workflow_jobs(text: &str) -> Vec<(String, String)> {
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        let mut in_jobs = false;
+        for line in text.lines() {
+            if !line.starts_with(' ') && !line.is_empty() && !line.starts_with('#') {
+                in_jobs = line == "jobs:";
+                continue;
+            }
+            if !in_jobs {
+                continue;
+            }
+            let head = line.strip_prefix("  ").filter(|l| {
+                !l.starts_with(' ') && !l.starts_with('#') && l.trim_end().ends_with(':')
+            });
+            if let Some(head) = head {
+                jobs.push((
+                    head.trim_end().trim_end_matches(':').to_owned(),
+                    String::new(),
+                ));
+            } else if let Some((_, body)) = jobs.last_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        jobs
+    }
+
+    /// Item 4 of the compiler-pin review: every CI job prints the toolchain it
+    /// installed, a job without `cargo xtask verify` (whose first check is
+    /// `toolchain::check`) compares rustc's release with rust-toolchain.toml's
+    /// channel before it runs cargo, and the gate runs the fake portal's tests
+    /// with a `dbus-daemon` and `TORNECT_FAKE_BUS`, so that they cannot skip.
+    #[test]
+    fn every_ci_job_prints_and_checks_its_toolchain() {
+        let root = workspace_root().unwrap();
+        let text = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        let jobs = workflow_jobs(&text);
+        let names: Vec<&str> = jobs.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"gate") && jobs.len() >= 4, "{names:?}");
+        for (name, body) in &jobs {
+            for needle in ["rustup --version", "rustc -vV"] {
+                assert!(
+                    body.contains(needle),
+                    "job {name} does not print `{needle}`"
+                );
+            }
+            let first_cargo = body
+                .lines()
+                .position(|l| l.trim_start().starts_with("cargo ") || l.contains("run: cargo "))
+                .unwrap_or_else(|| panic!("job {name} runs no cargo"));
+            let compared = body.lines().position(|l| {
+                l.contains("rustc -vV")
+                    && (l.contains("sed -n 's/^release: //p'") || l.contains("'^release: (.*)$'"))
+            });
+            if body.contains("run: cargo xtask verify") {
+                continue;
+            }
+            let compared =
+                compared.unwrap_or_else(|| panic!("job {name} does not compare rustc's release"));
+            assert!(
+                compared < first_cargo,
+                "job {name} runs cargo before it checks the compiler"
+            );
+            assert!(
+                body.contains("rust-toolchain.toml -Pattern '^channel = \"(.*)\"$'")
+                    || body
+                        .contains("sed -n 's/^channel = \"\\(.*\\)\"$/\\1/p' rust-toolchain.toml"),
+                "job {name} does not read the pin from rust-toolchain.toml"
+            );
+        }
+        let gate = &jobs.iter().find(|(n, _)| n == "gate").unwrap().1;
+        let install = gate
+            .lines()
+            .find(|l| l.contains("apt-get install"))
+            .expect("the gate installs system packages");
+        assert!(
+            install.split_whitespace().any(|w| w == "dbus-daemon"),
+            "{install}"
+        );
+        let verify = gate
+            .split("- name: ")
+            .find(|step| step.starts_with("cargo xtask verify\n"))
+            .expect("the gate's verify step");
+        assert!(
+            verify.contains("TORNECT_FAKE_BUS: \"1\"")
+                && verify.contains("run: cargo xtask verify"),
+            "{verify}"
+        );
+        // The switch the gate sets is the one the fake bus reads.
+        let fake_bus =
+            std::fs::read_to_string(root.join("crates/tornect-capture/src/wayland/fake_bus.rs"))
+                .unwrap();
+        assert!(fake_bus.contains("\"TORNECT_FAKE_BUS\""));
+    }
 }
