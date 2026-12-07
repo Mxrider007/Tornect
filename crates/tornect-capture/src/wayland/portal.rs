@@ -1123,10 +1123,27 @@ pub(crate) fn read_token(file: &Path) -> Option<String> {
     }
 }
 
+/// Held by every change to a token file in this process: an ended session's
+/// restored start still in its grace, a new session's open and the window's
+/// grant can settle the same file at once, and they share its spare file
+/// ([`spare_of`]). One host runs per home (the host lock), so no other
+/// process writes it.
+static TOKEN_FILES: Mutex<()> = Mutex::new(());
+
+fn token_files() -> std::sync::MutexGuard<'static, ()> {
+    TOKEN_FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Keep `token` for the next session, or forget the old one when there is none.
 pub(crate) fn remember_token(file: &Path, token: Option<&str>) {
+    let _held = token_files();
+    replace_token(file, token);
+}
+
+/// [`remember_token`], with [`TOKEN_FILES`] held.
+fn replace_token(file: &Path, token: Option<&str>) {
     let Some(token) = token.filter(|t| valid_token(t)) else {
-        forget_token(file);
+        delete_token(file);
         return;
     };
     if let Some(dir) = file.parent()
@@ -1172,6 +1189,12 @@ fn cannot_keep(e: &tornect_core::CoreError) {
 
 /// Delete the token, and a new one a killed write left beside it.
 pub(crate) fn forget_token(file: &Path) {
+    let _held = token_files();
+    delete_token(file);
+}
+
+/// [`forget_token`], with [`TOKEN_FILES`] held.
+fn delete_token(file: &Path) {
     for file in std::iter::once(file.to_owned()).chain(spare_of(file)) {
         match std::fs::remove_file(&file) {
             Ok(()) => {}
@@ -1320,6 +1343,42 @@ mod tests {
         forget_token(&file);
         assert!(!file.exists());
         assert!(!dir.path().join("portal-restore-token.tmp").exists());
+    }
+
+    /// Two writers of one token file at once (an ended session's restored
+    /// start still in its grace and a new session's open) leave one token
+    /// or the other, whole: they share the spare file, so one's truncating
+    /// write must not land in what the other renames into place.
+    #[test]
+    fn two_writers_at_once_never_leave_a_mixed_or_lost_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        let long = "a".repeat(200);
+        let short = "b".repeat(36);
+        let mut seen_mixed = 0usize;
+        let mut seen_none = 0usize;
+        for _ in 0..200 {
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let spawn = |t: String| {
+                let (file, barrier) = (file.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..20 {
+                        remember_token(&file, Some(&t));
+                    }
+                })
+            };
+            let a = spawn(long.clone());
+            let b = spawn(short.clone());
+            a.join().unwrap();
+            b.join().unwrap();
+            match read_token(&file) {
+                Some(t) if t == long || t == short => {}
+                Some(_) => seen_mixed += 1,
+                None => seen_none += 1,
+            }
+        }
+        assert_eq!((seen_mixed, seen_none), (0, 0), "of 200 rounds");
     }
 
     /// Addendum Q3: a session that ends while the desktop's dialog is open
