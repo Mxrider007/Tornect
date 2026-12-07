@@ -2361,6 +2361,13 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
             }
         });
     }
+    // Pairing refused for everyone while attempts nobody could answer spent
+    // the budget (finding A), in recent activity too: when it begins, then at
+    // most once a minute, read on a timer and never per stream.
+    let shared = Arc::clone(&b.shared);
+    crate::host::watch_starved(Arc::clone(&deps.policy), move |line| {
+        shared.update(|m| note_starved(m, line));
+    });
     Ok(Hosted {
         serving: Arc::new((cfg, deps)),
         banner,
@@ -2771,6 +2778,19 @@ fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHand
             }
         }
     })
+}
+
+/// Recent activity's "pairing is being refused" line (finding A of the
+/// review of the first fix round): the newest takes the place of the one
+/// before, so a state that lasts pushes none of the other lines out; `None`,
+/// the state is over, takes it out (Recent activity has no times, so a line
+/// left there would still say pairing is refused when it no longer is).
+fn note_starved(m: &mut super::model::Model, line: Option<String>) {
+    m.events
+        .retain(|e| !e.starts_with(crate::host::STARVED_LINE_START));
+    if let Some(line) = line {
+        m.note(line);
+    }
 }
 
 /// Recent activity's line for a publish that is not going well (Tor keeps
@@ -4627,6 +4647,13 @@ fn not_started(err: HandshakeError, check: Option<CodeCheck>) -> anyhow::Error {
         {
             "Paired: this computer now knows the host, but the host had stopped waiting for the \
              session by then. Press Connect again to ask for a session."
+        }
+        // The command line's hint names a command (review note 1 of the
+        // first fix round).
+        None if matches!(err, HandshakeError::PairingLost) => {
+            "Not connected: that computer no longer has this device saved (it was removed there, \
+             or its list was lost). To pair again, use Forget this computer in the Address book, \
+             then press Connect; its user compares a code."
         }
         _ => return explain_handshake(err),
     };
@@ -6539,6 +6566,126 @@ mod tests {
         }
     }
 
+    /// Finding A, its part (b) as the security review of the follow-ups
+    /// found it open, at the window: a pairing request whose requester leaves
+    /// at once is over before its sheet could come up. The window shows a
+    /// pairing sheet only after the paced derivation of the key's device
+    /// words, and the answer the state machine drops when the requester
+    /// leaves cancels that derivation (F-3): no sheet, nobody who could have
+    /// answered. So such a request is counted where the window says that
+    /// pairing is being refused ([`PairingPolicy::starved`]), or a stranger
+    /// could use the budget up that way unseen.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_requester_gone_before_its_sheet_is_counted_as_unanswered() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_signal::pairing::{PairingLimits, PairingPolicy};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure().unwrap();
+        let identity = Arc::new(HostIdentity::from_seed(&[0x11; 32]));
+        let host_pk = HostSigner::public_key(&DeviceIdentity::from_seed(&[0x12; 32]));
+        let media = Arc::new(MediaHost::new(
+            Arc::new(SystemBackend::new(Source::TestCard)),
+            Arc::new(tornect_session::NoObserver),
+            MediaLimits::default(),
+        ));
+        let mut wiring = crate::host::wire_window(
+            &paths,
+            &Config::default(),
+            Arc::clone(&identity),
+            crate::direct::DirectWiring::for_test(0x12),
+            Arc::new(AutoDeny),
+            media,
+            ControlChannel::default(),
+            None,
+        )
+        .unwrap();
+        let popups = Popups::new(Shared::new(Model::default(), Arc::new(|_| {})));
+        let (_started_tx, started) = watch::channel(0u64);
+        let live = Arc::clone(&wiring.live);
+        let words = Arc::new(super::super::recognize::Recognizer::new(
+            paths.clone(),
+            super::super::recognize::Me {
+                name: "Linux PC".to_owned(),
+                onion: identity.id(),
+                device: tornect_core::DeviceId::from_bytes(host_pk),
+            },
+        ));
+        let consent = Arc::new(
+            GuiConsent::new(
+                Arc::clone(&popups),
+                Withdraw {
+                    kill: wiring.deps.kill.clone(),
+                    started,
+                    live: Arc::new(move || live.session_live()),
+                },
+            )
+            .with_words(Arc::clone(&words)),
+        );
+        wiring.deps.consent = consent.clone();
+        wiring.deps.local_allow = consent;
+        // One token, never refilled within the test: the request below
+        // takes it.
+        let policy = Arc::new(PairingPolicy::new(PairingLimits {
+            host_burst: 1,
+            host_refill: Duration::from_secs(3600),
+            ..PairingLimits::default()
+        }));
+        wiring.deps.policy = Arc::clone(&policy);
+        let (cfg, deps) = (wiring.cfg.clone(), wiring.deps.clone());
+
+        // The pacer is busy with another run until the requester left, so
+        // the request's derivation is still queued then however loaded this
+        // machine is.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let busy = {
+            let words = Arc::clone(&words);
+            std::thread::spawn(move || {
+                words.pacer().run(|| {
+                    let _ = released.recv();
+                });
+            })
+        };
+        let begun = Instant::now();
+        while words.pacer().runs() < 1 {
+            assert!(begun.elapsed() < Duration::from_secs(30), "no run");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let (client_end, host_end) = tokio::io::duplex(64 * 1024);
+        let stats = Arc::clone(&deps.stats);
+        let serving = tokio::spawn(async move {
+            crate::host::serve_signaling(host_end, &cfg, &deps, |_| {}).await
+        });
+        let known = paths.state_dir.join("known-0x55.toml");
+        let host = identity.id();
+        let client = tokio::spawn(async move {
+            let known = Arc::new(KnownHostStore::with(known, KnownHosts::default()));
+            let mut cdeps = ClientDeps::headless(known);
+            cdeps.ui = Arc::new(ScriptedClientUi::new(true));
+            let ccfg = ClientConfig::new(host, "Hall");
+            let device = DeviceIdentity::from_seed(&[0x55; 32]);
+            let _ = connect(client_end, &ccfg, &device, &cdeps, Intent::PairOnly).await;
+        });
+        // Its request is at the host's card; the requester leaves.
+        while stats.pair_pending.load(Ordering::SeqCst) == 0 {
+            assert!(begun.elapsed() < Duration::from_secs(30), "never asked");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        client.abort();
+        let _ = client.await;
+        let _ = serving.await;
+        release.send(()).unwrap();
+        busy.join().unwrap();
+        // Well past the pacer's second: the queued run, given its turn, saw
+        // the answer gone and derived nothing.
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert_eq!(words.pacer().runs(), 1, "derived for a requester gone");
+        assert!(popups.shared().read(|m| m.popups.is_empty()), "a sheet");
+        assert_eq!(policy.starved(), Some(1));
+    }
+
     /// §B.8.6.2, which decision M1-92 rests on (the port's security review,
     /// round 2, SR2-1): while a session is live the window host puts no
     /// request on the window, so nothing another device sends can wait over
@@ -6547,7 +6694,10 @@ mod tests {
     /// paired device's session request are each answered `BUSY`, no sheet
     /// shows, and `sessions.log` gets a `popup_suppressed_remote_session`
     /// line for each; once the session is over, the same two requests bring
-    /// their sheets up.
+    /// their sheets up. The pairing answered `BUSY` ended before anyone could
+    /// answer it, so once the budget is used up Recent activity says pairing
+    /// is being refused, counting it: the watcher `host_role` starts (finding
+    /// A; the security review of the follow-ups found that wiring untested).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_request_reaches_the_window_while_a_session_is_live() {
         use std::sync::atomic::AtomicBool;
@@ -6731,6 +6881,29 @@ mod tests {
                 ),
             ]
         );
+
+        // The rest of the strangers' budget goes, taken again as it refills,
+        // until the window's watcher, reading on its timer, says so.
+        let policy = Arc::clone(&serving.1.policy);
+        let refused = crate::host::starved_line(1);
+        let begun = Instant::now();
+        let mut key = 0u32;
+        while !shared.read(|m| m.events.contains(&refused)) {
+            assert!(
+                begun.elapsed() < crate::host::STARVED_POLL * 4,
+                "{:?}",
+                shared.read(|m| m.events.clone())
+            );
+            loop {
+                key += 1;
+                let mut pk = [0xe0; 32];
+                pk[..4].copy_from_slice(&key.to_be_bytes());
+                if policy.admit(pk).is_err() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         if let Some(ipc) = &hosted.ipc {
             ipc.abort();
         }
@@ -6852,6 +7025,67 @@ mod tests {
             let said = format!("{:#}", not_started(other, late));
             assert!(!said.contains("Paired"), "{said}");
         }
+    }
+
+    /// Review note 1 of the first fix round: a computer that no longer has
+    /// this device saved refuses it at its `HELLO` (its client ends with
+    /// `PairingLost`): the window says so in its own words, how to forget
+    /// that computer and pair again, and names no command. The three pairing
+    /// refusals before anyone is asked each say what they are (they shared
+    /// one sentence), with no command either.
+    #[test]
+    fn a_lost_pairing_and_the_pairing_refusals_in_the_windows_words() {
+        let said = format!("{:#}", not_started(HandshakeError::PairingLost, None));
+        assert!(said.contains("no longer has this device saved"), "{said}");
+        assert!(
+            said.contains("Forget this computer in the Address book"),
+            "{said}"
+        );
+        assert!(!said.contains('`') && !said.contains("tornect "), "{said}");
+        let refusals = [
+            pair_reject::IN_FLIGHT,
+            pair_reject::RATE_LIMITED,
+            pair_reject::BANNED,
+        ]
+        .map(|reason| {
+            let refused = HandshakeError::PairRejected {
+                reason,
+                detail: None,
+            };
+            // The words alone, without the error they explain.
+            not_started(refused, None).to_string()
+        });
+        for said in &refusals {
+            assert!(!said.contains('`') && !said.contains("tornect "), "{said}");
+        }
+        assert!(
+            refusals[0] != refusals[1] && refusals[1] != refusals[2] && refusals[0] != refusals[2],
+            "{refusals:#?}"
+        );
+    }
+
+    /// Finding A of the review of the first fix round: Recent activity keeps
+    /// one "pairing is being refused" line, the newest, so a drain that lasts
+    /// pushes none of the other lines out, however many minutes it lasts.
+    /// Once the state is over the line goes (the security review of the
+    /// follow-ups): Recent activity has no times, so a line left there would
+    /// still say pairing is refused when it no longer is.
+    #[test]
+    fn recent_activity_keeps_one_pairing_refused_line() {
+        let mut m = Model::default();
+        m.note("you stopped sharing");
+        for unanswered in 20..28 {
+            note_starved(&mut m, Some(crate::host::starved_line(unanswered)));
+        }
+        assert_eq!(
+            m.events,
+            [
+                "you stopped sharing".to_owned(),
+                crate::host::starved_line(27)
+            ]
+        );
+        note_starved(&mut m, None);
+        assert_eq!(m.events, ["you stopped sharing".to_owned()]);
     }
 
     /// Review N-4: closing a window that both views another host and shares

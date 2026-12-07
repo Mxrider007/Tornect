@@ -550,9 +550,19 @@ fn check_detail(kind: Kind, detail: Option<&String>) -> Result<(), BodyError> {
 /// credential at the host it was made for: whoever presents it there turns
 /// unattended access off and ends every session. So it prints as
 /// `<redacted>` and is wiped when dropped (signal-protocol-3); on the wire it
-/// is its 32 bytes, as a plain `bytes[32]` was.
-#[derive(Clone, PartialEq, Eq)]
+/// is its 32 bytes, as a plain `bytes[32]` was. Two tokens compare in
+/// constant time (review note 6 of the first fix round), so no `==` on a
+/// presented token can tell how much of it is right.
+#[derive(Clone)]
 pub struct StopToken([u8; 32]);
+
+impl PartialEq for StopToken {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.0[..].ct_eq(&other.0[..]))
+    }
+}
+
+impl Eq for StopToken {}
 
 impl StopToken {
     /// The token's bytes, for the host's constant-time comparison.
@@ -1768,6 +1778,42 @@ mod tests {
         }
         let none = format!("{:?}", hello());
         assert!(none.contains("stop_token: None"), "{none}");
+    }
+
+    /// Review note 6: two stop tokens compare in constant time. A derived
+    /// `PartialEq` compares byte by byte and stops at the first difference,
+    /// so a later `==` on a presented token could leak how much of it is
+    /// right; `StopToken` compares with `subtle` instead. Equality itself is
+    /// unchanged.
+    #[test]
+    fn stop_tokens_compare_in_constant_time() {
+        // The code above the tests, which quote what they look for.
+        let source = include_str!("messages.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        let declared = source
+            .find("pub struct StopToken(")
+            .expect("StopToken is declared here");
+        let attributes = &source[..declared];
+        let derive = &attributes[attributes.rfind("#[derive(").expect("it derives")..];
+        assert!(
+            !derive.contains("PartialEq"),
+            "StopToken derives its comparison: {derive}"
+        );
+        let by_hand = source
+            .find("impl PartialEq for StopToken")
+            .expect("StopToken compares by hand");
+        let body: String = source[by_hand..].chars().take(300).collect();
+        assert!(body.contains("ct_eq"), "{body}");
+
+        let a = StopToken::from([7u8; 32]);
+        assert_eq!(a, StopToken::from([7u8; 32]));
+        for at in [0, 31] {
+            let mut other = [7u8; 32];
+            other[at] ^= 1;
+            assert_ne!(a, StopToken::from(other), "a difference at byte {at}");
+        }
     }
 
     #[test]

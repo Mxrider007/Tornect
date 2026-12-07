@@ -1347,14 +1347,7 @@ impl MediaHost {
                 opened = &mut open => break Some(opened),
                 () = &mut notice, if !said => {
                     said = true;
-                    tracing::warn!(
-                        session = %session_id,
-                        path = path_name(path),
-                        secs = self.limits.slow_open_notice.as_secs(),
-                        "the screen is still opening: on a Linux desktop its screen-sharing \
-                         dialog may be waiting; allow it there with remote interaction \
-                         switched on (or use Grant screen sharing in the window first)"
-                    );
+                    warn_open_is_slow(&session_id, path, self.limits.slow_open_notice);
                     self.backend.open_is_slow(&session_id);
                 }
             }
@@ -1872,6 +1865,21 @@ struct Stream {
     route: Route,
     preset: QualityPreset,
     path: TransportKind,
+}
+
+/// The warning of an open still running after `after` (on Wayland, the
+/// desktop's dialog may be waiting for a person). The media route is in
+/// `route`: a field named `path` is one the log's redaction always blanks
+/// (review note 4 of the first fix round).
+fn warn_open_is_slow(session_id: &str, path: TransportKind, after: Duration) {
+    tracing::warn!(
+        session = %session_id,
+        route = path_name(path),
+        secs = after.as_secs(),
+        "the screen is still opening: on a Linux desktop its screen-sharing \
+         dialog may be waiting; allow it there with remote interaction \
+         switched on (or use Grant screen sharing in the window first)"
+    );
 }
 
 /// The fixed name of a media stream's path, for the host's lines.
@@ -3337,6 +3345,75 @@ mod tests {
         assert!(
             quiet.due(false),
             "room in the queue: let go of at the deadline"
+        );
+    }
+
+    /// The field names and values of every event logged while it is the
+    /// thread's subscriber, its message under `message`.
+    #[derive(Default)]
+    struct Fields(Mutex<Vec<Vec<(String, String)>>>);
+
+    struct FieldVisitor<'a>(&'a mut Vec<(String, String)>);
+
+    impl tracing::field::Visit for FieldVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.push((field.name().to_owned(), value.to_owned()));
+        }
+    }
+
+    impl tracing::Subscriber for Fields {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Vec::new();
+            event.record(&mut FieldVisitor(&mut fields));
+            self.0.lock().unwrap().push(fields);
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Review note 4: the slow-open warning names its route in a field the
+    /// log's redaction leaves alone. It was `path`, one of the identifying
+    /// fields, so the file and the console always read `path=<redacted>`
+    /// and the diagnostic was lost.
+    #[test]
+    fn the_slow_open_warning_says_its_route() {
+        let seen = Arc::new(Fields::default());
+        tracing::subscriber::with_default(Arc::clone(&seen), || {
+            warn_open_is_slow("4f1c9a", TransportKind::Lan, Duration::from_secs(5));
+        });
+        let events = seen.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        let names: Vec<&str> = events[0].iter().map(|(n, _)| n.as_str()).collect();
+        for name in &names {
+            assert!(
+                !tornect_core::telemetry::SENSITIVE_FIELDS.contains(name),
+                "`{name}` is always redacted: {names:?}"
+            );
+        }
+        assert!(
+            events[0]
+                .iter()
+                .any(|(n, v)| n == "route" && v == "direct-lan"),
+            "{:?}",
+            events[0]
         );
     }
 
