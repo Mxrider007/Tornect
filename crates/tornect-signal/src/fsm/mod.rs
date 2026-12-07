@@ -147,9 +147,10 @@ pub enum HandshakeError {
         reject: Box<messages::SessionReject>,
     },
     /// Client side: the host answered `E_BAD_STATE` to the `SESSION_REQUEST`
-    /// of a host this device believes it is paired with — the host no longer
-    /// trusts this device (unpaired there, or its state was lost). Forget the
-    /// host and pair again.
+    /// of a host this device believes it is paired with, or `PAIR_REJECT` to
+    /// its `HELLO` (only a key the host does not pin gets one there) — the
+    /// host no longer trusts this device (unpaired there, or its state was
+    /// lost). Forget the host and pair again.
     #[error("the host no longer trusts this device: forget it and pair again")]
     PairingLost,
     /// A §B.8.4.5 timer elapsed; the payload says which wait.

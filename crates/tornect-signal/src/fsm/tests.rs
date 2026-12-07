@@ -4191,6 +4191,59 @@ async fn a_removed_devices_requests_share_one_line() {
     );
 }
 
+/// Review note 1 (ii): a client that believes it is paired, talking to a
+/// host that no longer has it saved, is refused at `HELLO` with a
+/// `PAIR_REJECT` (signal-protocol-1: only a key the host does not pin gets
+/// one there). That says the pairing is lost, whatever the reason: the
+/// client ends with `PairingLost`, not with the refusal of a pairing it never
+/// asked for.
+#[tokio::test]
+async fn a_known_host_that_refuses_at_hello_has_lost_the_pairing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let identity = HostIdentity::from_seed(&HOST_SEED);
+    let client = client_side(tmp.path(), identity.id(), CLIENT_SEED);
+    client
+        .known
+        .pin(identity.id(), "Desk", host_device_pk())
+        .unwrap();
+    for reason in [pair_reject::RATE_LIMITED, pair_reject::IN_FLIGHT] {
+        let (a, b) = pipe();
+        let identity = HostIdentity::from_seed(&HOST_SEED);
+        let raw_host = tokio::spawn(async move {
+            let mut chan = Channel::new(a, &HostSigner::public_key(&identity));
+            let hello = chan
+                .recv(Duration::from_secs(5), "HELLO")
+                .await
+                .unwrap()
+                .unwrap();
+            chan.absorb(&hello);
+            chan.send(
+                &messages::PairReject {
+                    reason,
+                    detail: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+            chan.recv(Duration::from_secs(5), "after").await
+        });
+        let err = connect(
+            b,
+            &client.cfg,
+            &client.identity,
+            &client.deps,
+            Intent::Session,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HandshakeError::PairingLost), "{err}");
+        let after = raw_host.await.unwrap();
+        assert!(matches!(after, Ok(None)), "{after:?}");
+    }
+    assert!(client.known.is_known(&client.cfg.host), "nothing forgotten");
+}
+
 /// Records every audit event for assertions.
 #[derive(Default)]
 struct RecordingAudit(Mutex<Vec<AuditEvent>>);

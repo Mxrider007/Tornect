@@ -914,6 +914,12 @@ where
         let reject: PairReject = chan.body(&rx).await?;
         chan.absorb(&rx);
         chan.close().await;
+        // Only a key the host does not pin is refused here: to a device that
+        // believes it is paired, whatever the reason, that says the host no
+        // longer has it saved (review note 1 of the first fix round).
+        if known.is_some() {
+            return Err(HandshakeError::PairingLost);
+        }
         return Err(HandshakeError::PairRejected {
             reason: reject.reason,
             detail: reject.detail,

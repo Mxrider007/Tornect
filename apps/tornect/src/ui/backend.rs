@@ -4635,6 +4635,13 @@ fn not_started(err: HandshakeError, check: Option<CodeCheck>) -> anyhow::Error {
             "Paired: this computer now knows the host, but the host had stopped waiting for the \
              session by then. Press Connect again to ask for a session."
         }
+        // The command line's hint names a command (review note 1 of the
+        // first fix round).
+        None if matches!(err, HandshakeError::PairingLost) => {
+            "Not connected: that computer no longer has this device saved (it was removed there, \
+             or its list was lost). To pair again, use Forget this computer in the Address book, \
+             then press Connect; its user compares a code."
+        }
         _ => return explain_handshake(err),
     };
     tracing::debug!(error = %err, "the handshake ended before a session");
@@ -6859,6 +6866,43 @@ mod tests {
             let said = format!("{:#}", not_started(other, late));
             assert!(!said.contains("Paired"), "{said}");
         }
+    }
+
+    /// Review note 1 of the first fix round: a computer that no longer has
+    /// this device saved refuses it at its `HELLO` (its client ends with
+    /// `PairingLost`): the window says so in its own words, how to forget
+    /// that computer and pair again, and names no command. The three pairing
+    /// refusals before anyone is asked each say what they are (they shared
+    /// one sentence), with no command either.
+    #[test]
+    fn a_lost_pairing_and_the_pairing_refusals_in_the_windows_words() {
+        let said = format!("{:#}", not_started(HandshakeError::PairingLost, None));
+        assert!(said.contains("no longer has this device saved"), "{said}");
+        assert!(
+            said.contains("Forget this computer in the Address book"),
+            "{said}"
+        );
+        assert!(!said.contains('`') && !said.contains("tornect "), "{said}");
+        let refusals = [
+            pair_reject::IN_FLIGHT,
+            pair_reject::RATE_LIMITED,
+            pair_reject::BANNED,
+        ]
+        .map(|reason| {
+            let refused = HandshakeError::PairRejected {
+                reason,
+                detail: None,
+            };
+            // The words alone, without the error they explain.
+            not_started(refused, None).to_string()
+        });
+        for said in &refusals {
+            assert!(!said.contains('`') && !said.contains("tornect "), "{said}");
+        }
+        assert!(
+            refusals[0] != refusals[1] && refusals[1] != refusals[2] && refusals[0] != refusals[2],
+            "{refusals:#?}"
+        );
     }
 
     /// Review N-4: closing a window that both views another host and shares
