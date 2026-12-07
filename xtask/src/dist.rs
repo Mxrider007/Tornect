@@ -210,16 +210,19 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// [`preflight`] with this process's environment and cargo home, then the
-/// toolchain pin ([`crate::toolchain::check`]: rustc and cargo are the release
-/// `rust-toolchain.toml` names) and the AVX-512 guard ([`crate::avx512::check`],
-/// the precondition of deny.toml's RUSTSEC-2026-0620 ignore): what dist refuses
-/// before it fetches or builds anything, and again at the start of each
-/// platform's [`build`].
+/// The toolchain pin first ([`crate::toolchain::check`]: rustc and cargo are
+/// the release `rust-toolchain.toml` names), then [`preflight`] with this
+/// process's environment and cargo home, and the AVX-512 guard
+/// ([`crate::avx512::check`], the precondition of deny.toml's
+/// RUSTSEC-2026-0620 ignore): what dist refuses before it fetches or builds
+/// anything, and again at the start of each platform's [`build`]. The pin
+/// comes first so that no other refusal can hide a wrong compiler, and so
+/// that a test can see it refuse in any checkout (one inside another is
+/// refused by `preflight` for the outer cargo configuration).
 fn release_preflight(root: &Path) -> anyhow::Result<()> {
+    crate::toolchain::check(root)?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     preflight(root, &env, crate::cargo_home().as_deref())?;
-    crate::toolchain::check(root)?;
     crate::avx512::check(root)
 }
 
@@ -255,7 +258,7 @@ fn preflight(
     );
     let mut hazards = crate::avx512::release_env_hazards(env);
     // A `+toolchain` argument, a `rustup override` or the variable itself reach dist as
-    // RUSTUP_TOOLCHAIN; [`release_preflight`] then compares the compiler's own release.
+    // RUSTUP_TOOLCHAIN; [`release_preflight`] has compared the compiler's own release first.
     let channel = crate::toolchain::pinned_channel(root)?;
     let rustup = env
         .iter()
@@ -1775,7 +1778,7 @@ fn capture(cmd: &mut Command) -> anyhow::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The inverted feature tree of the release graph as `cargo tree` printed
@@ -2232,10 +2235,10 @@ tornect v0.1.0 (/w/apps/tornect) (*)
     /// A new directory under the temporary directory, removed when dropped,
     /// so a failing test leaves nothing behind. `create_dir` refuses a name
     /// that is already there instead of reusing it.
-    struct TempTree(PathBuf);
+    pub(crate) struct TempTree(pub(crate) PathBuf);
 
     impl TempTree {
-        fn new(label: &str) -> Self {
+        pub(crate) fn new(label: &str) -> Self {
             let nanos = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
@@ -2521,6 +2524,30 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         fs::write(&user, "[build]\nrustflags = [\"-Cdebug-assertions\"]\n").unwrap();
         refused(&clean, "$CARGO_HOME/config.toml: `rustflags = ");
         fs::remove_file(&user).unwrap();
+    }
+
+    /// release-tooling-2 (QA): the refusals dist makes before it fetches
+    /// anything and before each build hold rustc to the pin, first:
+    /// `release_preflight` itself, in a child process whose `rustc` reports
+    /// 1.96.0, stops at the toolchain check. Without that call, or with it
+    /// after `preflight`, the child ends without it, or (in a checkout inside
+    /// another) at `preflight`'s refusal of the outer cargo configuration.
+    #[cfg(unix)]
+    #[test]
+    fn release_preflight_stops_first_at_the_toolchain_pin() {
+        let (result, _) =
+            crate::tests::with_rustc_1_96_0("dist::tests::release_preflight_child", &[]);
+        crate::tests::assert_refused_by_the_pin(&result);
+    }
+
+    /// The child half of `release_preflight_stops_first_at_the_toolchain_pin`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by release_preflight_stops_first_at_the_toolchain_pin in a child process"]
+    fn release_preflight_child() {
+        if crate::tests::is_pin_child("dist::tests::release_preflight_child") {
+            crate::tests::child_result(release_preflight(&crate::workspace_root().unwrap()));
+        }
     }
 
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable

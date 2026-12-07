@@ -1134,4 +1134,133 @@ mod tests {
                 .unwrap();
         assert!(fake_bus.contains("\"TORNECT_FAKE_BUS\""));
     }
+
+    /// The variable that names the child test [`with_rustc_1_96_0`] started; a child test
+    /// started any other way (`cargo test -- --ignored`) returns at once.
+    #[cfg(unix)]
+    const PIN_CHILD: &str = "TORNECT_XTASK_PIN_CHILD";
+
+    /// `rustc -vV` of Rust 1.96.0, one of the releases with the miscompilation 1.96.1 fixes, as
+    /// rustup's 1.96.0 prints it. Anything else fails, so no cargo build can run with it.
+    #[cfg(unix)]
+    const RUSTC_1_96_0: &str = r#"#!/bin/sh
+if [ "$1" = "-vV" ]; then
+  cat <<'EOF'
+rustc 1.96.0 (ac68faa20 2026-05-25)
+binary: rustc
+commit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96
+commit-date: 2026-05-25
+host: x86_64-unknown-linux-gnu
+release: 1.96.0
+LLVM version: 22.1.2
+EOF
+  exit 0
+fi
+echo "this rustc answers -vV only" >&2
+exit 1
+"#;
+
+    /// Runs the ignored test `child` of this test binary in a child process whose `rustc`, first
+    /// on `PATH` (RUSTC and RUSTC_WRAPPER unset), is [`RUSTC_1_96_0`], with `env` added: the
+    /// compiler a `RUSTUP_TOOLCHAIN=1.96.0` or a `rustc` earlier on `PATH` would give the gate
+    /// and dist, without that toolchain installed. Returns the child's [`child_result`] (`ok`, or
+    /// `err: ` and the error on one line) and its whole stdout.
+    #[cfg(unix)]
+    pub(crate) fn with_rustc_1_96_0(child: &str, env: &[(&str, &str)]) -> (String, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = dist::tests::TempTree::new("rustc-1.96.0");
+        let rustc = tree.0.join("rustc");
+        std::fs::write(&rustc, RUSTC_1_96_0).unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(tree.0.clone()).chain(std::env::split_paths(&path));
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                child,
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("RUSTC")
+            .env_remove("RUSTC_WRAPPER")
+            .env(PIN_CHILD, child)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{child}: {}\n{stdout}\n{stderr}",
+            out.status
+        );
+        let result = stdout
+            .split("XTASK-CHILD-RESULT ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| panic!("{child} printed no result:\n{stdout}\n{stderr}"))
+            .to_owned();
+        (result, stdout)
+    }
+
+    /// Whether this process is the child [`with_rustc_1_96_0`] started to run `name`.
+    #[cfg(unix)]
+    pub(crate) fn is_pin_child(name: &str) -> bool {
+        std::env::var(PIN_CHILD).is_ok_and(|v| v == name)
+    }
+
+    /// Prints a child's result for [`with_rustc_1_96_0`], the error on one line.
+    #[cfg(unix)]
+    pub(crate) fn child_result(result: anyhow::Result<()>) {
+        let line = match result {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => format!("err: {e:#}").replace('\n', " | "),
+        };
+        println!("XTASK-CHILD-RESULT {line}");
+    }
+
+    /// The child's result is `toolchain::check`'s refusal of the 1.96.0 rustc.
+    #[cfg(unix)]
+    pub(crate) fn assert_refused_by_the_pin(result: &str) {
+        assert!(
+            result.starts_with(
+                "err: this run's Rust toolchain is not the one rust-toolchain.toml pins"
+            ),
+            "{result}"
+        );
+        assert!(
+            result
+                .contains("rustc reports release `1.96.0` (`rustc 1.96.0 (ac68faa20 2026-05-25)`)"),
+            "{result}"
+        );
+    }
+
+    /// release-tooling-2 (QA): the gate refuses a compiler other than the pinned one before any
+    /// of its steps. `verify` itself runs in a child process whose `rustc` reports 1.96.0 (what
+    /// `RUSTUP_TOOLCHAIN=1.96.0 cargo xtask verify` would probe). RUSTC_BOOTSTRAP makes the
+    /// AVX-512 guard refuse as well, so a `verify` without the pin check, or with it after the
+    /// guard, stops at the guard with the guard's error instead of running a gate step.
+    #[cfg(unix)]
+    #[test]
+    fn verify_stops_first_at_the_toolchain_pin() {
+        let (result, stdout) =
+            with_rustc_1_96_0("tests::verify_child", &[("RUSTC_BOOTSTRAP", "1")]);
+        assert_refused_by_the_pin(&result);
+        assert!(!stdout.contains("==> "), "a gate step ran:\n{stdout}");
+    }
+
+    /// The child half of `verify_stops_first_at_the_toolchain_pin`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by verify_stops_first_at_the_toolchain_pin in a child process"]
+    fn verify_child() {
+        if is_pin_child("tests::verify_child") {
+            child_result(verify(
+                &workspace_root().unwrap(),
+                &["--no-tests".to_owned()],
+            ));
+        }
+    }
 }
