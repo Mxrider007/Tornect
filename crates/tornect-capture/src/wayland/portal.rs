@@ -66,6 +66,15 @@ const INPUT_WAIT: Duration = Duration::from_secs(1);
 const INPUT_QUEUE: usize = 1024;
 /// The longest restore token read back (the portal's are UUIDs).
 const MAX_TOKEN: usize = 256;
+/// How long a restored start is still waited for once its session has ended
+/// (capture-input-ffi-1). The portal deletes the stored grant when
+/// `SelectDevices` looks the token up and stores it again only when `Start`
+/// succeeds (xdg-desktop-portal 1.21.1: `handle_select_devices` and
+/// `start_done` in `remote-desktop.c`), so a restore cut short would cost the
+/// grant. A restore without a dialog took 0.31 s on GNOME 50 (decision
+/// M1-48); a dialog the desktop shows instead (a revoked token) outlives the
+/// session by this much at most.
+const RESTORE_GRACE: Duration = Duration::from_secs(3);
 
 /// The D-Bus the portal is reached on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -262,6 +271,7 @@ impl Portal {
         // thread that is stuck anyway: the steps before the dialog, then one
         // `OpenPipeWireRemote` or two.
         let wait = setup.dialog_wait
+            + RESTORE_GRACE
             + STEP_WAIT
                 * (STEPS
                     + 1
@@ -824,19 +834,29 @@ async fn negotiate(
         restore = token.is_some(),
         "asking the desktop to share the screen and take input (a dialog unless it was allowed before)"
     );
-    let answer = dialog(
-        remote.start(session, None, StartOptions::default()),
-        setup.dialog_wait,
-        setup.cancel.as_ref(),
-    )
-    .await;
+    // A restored start: the person at the desktop gave the grant earlier.
+    let restored = token.is_some();
+    let mut start = std::pin::pin!(remote.start(session, None, StartOptions::default()));
+    let mut answer = dialog(start.as_mut(), setup.dialog_wait, setup.cancel.as_ref()).await;
+    if restored && matches!(answer, Dialog::Cancelled) {
+        // The portal took the stored grant away when SelectDevices looked the
+        // token up and stores it again only when Start succeeds
+        // (`RESTORE_GRACE`): a restore is let finish, so the session's end
+        // does not cost the grant.
+        if let Ok(late) = tokio::time::timeout(RESTORE_GRACE, start).await {
+            answer = Dialog::Answered(late);
+        }
+    }
     let start_returned = tokio::time::Instant::now();
     let started = match answer {
         Dialog::Answered(Ok(answer)) => answer.response(),
         Dialog::Answered(Err(e)) => Err(e),
         Dialog::TimedOut | Dialog::Cancelled => {
-            // A token is spent once used, whatever the outcome.
-            if let Some(file) = token_file {
+            // A first run keeps nothing. A restored start that did not answer
+            // leaves the file as it is: the portal may still finish it, and
+            // stores the grant again under the same token if it does; a token
+            // it no longer knows only brings the dialog back.
+            if !restored && let Some(file) = token_file {
                 forget_token(file);
             }
             return Err(unavailable(if matches!(answer, Dialog::Cancelled) {
@@ -852,7 +872,12 @@ async fn negotiate(
     let started = match started {
         Ok(started) => started,
         Err(e) => {
-            if let Some(file) = token_file {
+            // A refusal (a response other than 0) is the portal's word that
+            // no grant is stored behind the token any more; any other error
+            // (the bus, the reply's parsing) says nothing of it.
+            if let Some(file) = token_file
+                && (!restored || matches!(e, ashpd::Error::Response(_)))
+            {
                 forget_token(file);
             }
             return Err(match e {
@@ -865,7 +890,12 @@ async fn negotiate(
             });
         }
     };
-    if !settle_token(token_file, started.restore_token(), setup.cancel.as_ref()) {
+    if !settle_token(
+        token_file,
+        started.restore_token(),
+        setup.cancel.as_ref(),
+        restored,
+    ) {
         return Err(unavailable(
             "the session ended while the screen-sharing dialog was open",
         ));
@@ -1009,17 +1039,20 @@ async fn cancelled(cancel: Option<&watch::Receiver<bool>>) {
     }
 }
 
-/// Keep the token a started session returned, for the next one; `false`, and
-/// nothing kept, when the session this was for is already over. The token the
-/// start was given is spent either way.
+/// Keep the token a started session returned, for the next one; `false` when
+/// the session this was for is already over. A first run's grant answered
+/// after its session ended is not kept (Security §10 Q3); a `restored` start's
+/// token is kept either way (capture-input-ffi-1): the grant was given at the
+/// desktop earlier, and the token the start was given is spent.
 fn settle_token(
     file: Option<&Path>,
     token: Option<&str>,
     cancel: Option<&watch::Receiver<bool>>,
+    restored: bool,
 ) -> bool {
     let wanted = !cancel.is_some_and(|cancel| *cancel.borrow());
     if let Some(file) = file {
-        if wanted {
+        if wanted || restored {
             remember_token(file, token);
         } else {
             forget_token(file);
@@ -1034,7 +1067,15 @@ fn settle_token(
 // the permission. It grants the screen and input to whoever presents it, so it
 // is kept like a key: a 0600 file in the private state directory, never
 // logged, and neither is its path (`tornect doctor` names it to the owner).
-// Each token is good for one start, and every start returns the next.
+// Each token is good for one start: the portal takes the grant it stands for
+// away when `SelectDevices` looks it up, and stores it again only when `Start`
+// succeeds, under the token that start returns (the same one, on
+// xdg-desktop-portal 1.21.1). A token the portal no longer knows is ignored,
+// and the dialog is shown instead: a stale file costs a dialog, never a start.
+// A first run's grant is kept only for a session still wanted (Security §10
+// Q3); a restored start's token is kept whether or not its session still is
+// (capture-input-ffi-1). Either way someone answered the desktop's dialog,
+// now or at an earlier start.
 
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
@@ -1232,17 +1273,48 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("portal-restore-token");
         std::fs::write(&file, "spent-token").unwrap();
-        assert!(!settle_token(Some(&file), Some("new-token"), Some(&cancel)));
+        assert!(!settle_token(
+            Some(&file),
+            Some("new-token"),
+            Some(&cancel),
+            false
+        ));
         assert!(!file.exists(), "a grant nobody asked for was kept");
 
         // A session that is still wanted keeps the new token.
         let (_live, wanted) = watch::channel(false);
-        assert!(settle_token(Some(&file), Some("new-token"), Some(&wanted)));
+        assert!(settle_token(
+            Some(&file),
+            Some("new-token"),
+            Some(&wanted),
+            false
+        ));
         assert_eq!(read_token(&file).as_deref(), Some("new-token"));
         let answered = dialog(async { 7 }, Duration::from_secs(30), Some(&wanted)).await;
         assert_eq!(answered, Dialog::Answered(7));
         let timed_out = dialog(std::future::pending::<()>(), Duration::from_secs(2), None).await;
         assert_eq!(timed_out, Dialog::TimedOut);
+    }
+
+    /// capture-input-ffi-1: a restored start whose session is over keeps the
+    /// token it returned (the grant was given at the desktop earlier, and the
+    /// token it was given is spent), and still says the session is over; one
+    /// that returned no token forgets the spent one.
+    #[test]
+    fn a_restored_start_keeps_its_token_when_its_session_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        std::fs::write(&file, "old-token").unwrap();
+        let (_end, over) = watch::channel(true);
+        assert!(!settle_token(
+            Some(&file),
+            Some("new-token"),
+            Some(&over),
+            true
+        ));
+        assert_eq!(read_token(&file).as_deref(), Some("new-token"));
+        assert!(!settle_token(Some(&file), None, Some(&over), true));
+        assert!(!file.exists());
     }
 
     /// Records every event's fields as text.
@@ -1409,6 +1481,7 @@ mod tests {
                 Script {
                     has_clipboard: true,
                     clipboard_enabled: false,
+                    ..Script::default()
                 },
                 true,
             ),
@@ -1416,6 +1489,7 @@ mod tests {
                 Script {
                     has_clipboard: false,
                     clipboard_enabled: true,
+                    ..Script::default()
                 },
                 false,
             ),
@@ -1507,6 +1581,203 @@ mod tests {
                     Some("Session.Close")
                 );
             }
+        }
+    }
+
+    /// When the session ends in a restored start (capture-input-ffi-1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ends {
+        /// Never.
+        Never,
+        /// Before the open begins: it is over before `Start` is made.
+        Before,
+        /// As soon as the desktop has `Start`.
+        AtStart,
+    }
+
+    /// Open a session on `bus`, the restore token file `token` holding what
+    /// it holds, the dialog given `dialog_wait`, the session ending as
+    /// `ends` says. The open's error, if it failed, and how long it took.
+    fn open_ending(
+        bus: &FakeBus,
+        token: &Path,
+        dialog_wait: Duration,
+        ends: Ends,
+    ) -> (Option<String>, Duration) {
+        let (end, cancel) = watch::channel(ends == Ends::Before);
+        let mut setup = bus_setup(bus, Some(token), false);
+        setup.dialog_wait = dialog_wait;
+        setup.cancel = Some(cancel);
+        let began = Instant::now();
+        let open = std::thread::spawn(move || match Portal::open(setup) {
+            Ok(_) => None,
+            Err(CaptureError::Unavailable(why)) => Some(why),
+            Err(e) => Some(e.to_string()),
+        });
+        if ends == Ends::AtStart {
+            bus.wait_for("Start", |bus| {
+                bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+            });
+            end.send_replace(true);
+        }
+        let failed = open.join().unwrap();
+        (failed, began.elapsed())
+    }
+
+    fn bus_with(start_delay: Duration, start_response: u32) -> Option<FakeBus> {
+        FakeBus::start(Script {
+            start_delay,
+            start_response,
+            ..Script::default()
+        })
+    }
+
+    /// capture-input-ffi-1: a session that ends while a restored start is
+    /// under way (or before it is made) does not cost the standing grant.
+    /// The portal deleted the stored grant when `SelectDevices` looked the
+    /// token up and stores it again only when `Start` succeeds, so the start
+    /// is still waited for (a restore takes well under a second) and the
+    /// token it returns is kept, the session being over or not.
+    #[test]
+    fn fake_bus_a_restored_start_whose_session_ends_keeps_the_grant() {
+        for ends in [Ends::AtStart, Ends::Before] {
+            let Some(bus) = bus_with(Duration::from_millis(300), 0) else {
+                return;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let token = dir.path().join("portal-restore-token");
+            remember_token(&token, Some("old-token"));
+            let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), ends);
+            let why = failed.expect("an open for a session that is over failed");
+            assert!(why.contains("the session ended"), "{ends:?}: {why}");
+            assert_eq!(
+                read_token(&token).as_deref(),
+                Some(FRESH_TOKEN),
+                "{ends:?}: the grant was lost; calls {:?}",
+                bus.calls()
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(&token).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{ends:?}");
+            }
+            // The session the portal started for nobody is closed at once.
+            let calls = bus.calls();
+            assert_eq!(
+                calls[calls.len() - 2..],
+                ["RemoteDesktop.Start answered", "Session.Close"],
+                "{ends:?}"
+            );
+        }
+    }
+
+    /// A restored start whose session ended and that the desktop does not
+    /// answer within [`RESTORE_GRACE`] (a dialog, the token having been
+    /// revoked) is closed, and the token file is left as it was.
+    #[test]
+    fn fake_bus_a_restored_start_that_outlasts_its_grace_leaves_the_token_file() {
+        let Some(bus) = bus_with(Duration::from_secs(30), 0) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("portal-restore-token");
+        remember_token(&token, Some("old-token"));
+        let (failed, took) = open_ending(&bus, &token, Duration::from_secs(20), Ends::AtStart);
+        let why = failed.expect("the open failed");
+        assert!(why.contains("the session ended"), "{why}");
+        assert!(took < RESTORE_GRACE + STEP_WAIT, "{took:?}");
+        assert_eq!(read_token(&token).as_deref(), Some("old-token"));
+        assert_eq!(
+            bus.calls().last().map(String::as_str),
+            Some("Session.Close")
+        );
+    }
+
+    /// A restored start nobody answers in time (the desktop showed its
+    /// dialog) leaves the token file as it was.
+    #[test]
+    fn fake_bus_a_restored_start_that_times_out_leaves_the_token_file() {
+        let Some(bus) = bus_with(Duration::from_secs(30), 0) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("portal-restore-token");
+        remember_token(&token, Some("old-token"));
+        let (failed, _) = open_ending(&bus, &token, Duration::from_secs(1), Ends::Never);
+        let why = failed.expect("the open failed");
+        assert!(why.contains("nobody answered"), "{why}");
+        assert_eq!(read_token(&token).as_deref(), Some("old-token"));
+    }
+
+    /// A start the portal refuses (declined at the dialog, or failed) is the
+    /// portal's word that no grant is stored behind the token any more: the
+    /// lookup at `SelectDevices` removed it, and only a successful `Start`
+    /// stores it again. The spent token is forgotten, so the readiness row
+    /// does not claim a grant; a first-run start keeps none either.
+    #[test]
+    fn fake_bus_a_start_the_portal_refuses_forgets_the_spent_token() {
+        for (code, words) in [(1, "declined"), (2, "did not start")] {
+            for restored in [true, false] {
+                let Some(bus) = bus_with(Duration::ZERO, code) else {
+                    return;
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let token = dir.path().join("portal-restore-token");
+                if restored {
+                    remember_token(&token, Some("old-token"));
+                }
+                let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), Ends::Never);
+                let why = failed.expect("the open failed");
+                assert!(why.contains(words), "{code} {restored}: {why}");
+                assert!(!token.exists(), "{code} {restored}");
+            }
+        }
+    }
+
+    /// A restored start that failed here without the portal refusing it (an
+    /// answer that cannot be read) leaves the token file: the portal may have
+    /// started the session and stored the grant again under that token.
+    #[test]
+    fn fake_bus_a_restored_start_that_fails_here_leaves_the_token_file() {
+        let Some(bus) = FakeBus::start(Script {
+            start_garbled: true,
+            ..Script::default()
+        }) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("portal-restore-token");
+        remember_token(&token, Some("old-token"));
+        let (failed, _) = open_ending(&bus, &token, Duration::from_secs(5), Ends::Never);
+        let why = failed.expect("the open failed");
+        assert!(why.contains("did not start"), "{why}");
+        assert_eq!(read_token(&token).as_deref(), Some("old-token"));
+    }
+
+    /// The first-run rule (Security §10 Q3) is unchanged: with no token, a
+    /// session that ends during the dialog stops the wait at once, closes the
+    /// portal session (which takes the dialog down) and keeps no grant.
+    #[test]
+    fn fake_bus_a_first_run_start_whose_session_ends_keeps_no_grant() {
+        for ends in [Ends::AtStart, Ends::Before] {
+            let Some(bus) = bus_with(Duration::from_secs(2), 0) else {
+                return;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let token = dir.path().join("portal-restore-token");
+            let (failed, took) = open_ending(&bus, &token, Duration::from_secs(5), ends);
+            let why = failed.expect("the open failed");
+            assert!(why.contains("the session ended"), "{ends:?}: {why}");
+            assert!(took < Duration::from_secs(2), "{ends:?}: {took:?}");
+            assert!(!token.exists(), "{ends:?}");
+            let calls = bus.calls();
+            assert_eq!(
+                calls.contains(&"RemoteDesktop.Start".to_owned()),
+                ends == Ends::AtStart,
+                "{ends:?}: {calls:?}"
+            );
+            assert_eq!(calls.last().map(String::as_str), Some("Session.Close"));
         }
     }
 

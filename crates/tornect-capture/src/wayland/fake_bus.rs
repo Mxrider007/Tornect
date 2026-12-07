@@ -36,6 +36,15 @@ pub(super) struct Script {
     pub(super) has_clipboard: bool,
     /// Answer `clipboard_enabled: true` to a `Start` after `RequestClipboard`.
     pub(super) clipboard_enabled: bool,
+    /// How long `Start` takes to answer (a restore, or a person at the
+    /// dialog).
+    pub(super) start_delay: Duration,
+    /// `Start`'s response code: 0 started, 1 declined at the dialog, 2
+    /// failed. Only 0 carries results.
+    pub(super) start_response: u32,
+    /// Answer `Start` with results the caller cannot read (`devices` as a
+    /// string): started at the desktop, an error here.
+    pub(super) start_garbled: bool,
 }
 
 impl Default for Script {
@@ -43,6 +52,9 @@ impl Default for Script {
         Self {
             has_clipboard: true,
             clipboard_enabled: true,
+            start_delay: Duration::ZERO,
+            start_response: 0,
+            start_garbled: false,
         }
     }
 }
@@ -285,6 +297,16 @@ fn text(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     }
 }
 
+/// The path of the `Request` object a request-style call answers on.
+fn request_path(
+    header: &Header<'_>,
+    options: &HashMap<String, OwnedVariant>,
+) -> zbus::fdo::Result<OwnedObjectPath> {
+    let token = text(options, "handle_token").unwrap_or_default();
+    OwnedObjectPath::try_from(format!("{DESKTOP}/request/{}/{token}", sender_id(header)))
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+}
+
 /// Answer a request-style call: the `Response` of its `Request` object
 /// (`results`), sent before the method's reply, which is that object's path.
 async fn respond(
@@ -293,21 +315,36 @@ async fn respond(
     options: &HashMap<String, OwnedVariant>,
     results: HashMap<&str, Variant<'_>>,
 ) -> zbus::fdo::Result<OwnedObjectPath> {
-    let token = text(options, "handle_token").unwrap_or_default();
-    let path =
-        OwnedObjectPath::try_from(format!("{DESKTOP}/request/{}/{token}", sender_id(header)))
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+    let path = request_path(header, options)?;
+    emit_response(
+        connection,
+        header.sender().map(|s| s.to_string()),
+        &path,
+        0,
+        results,
+    )
+    .await
+    .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+    Ok(path)
+}
+
+/// Emit `Response(code, results)` on the request object `path`.
+async fn emit_response(
+    connection: &zbus::Connection,
+    to: Option<String>,
+    path: &OwnedObjectPath,
+    code: u32,
+    results: HashMap<&str, Variant<'_>>,
+) -> zbus::Result<()> {
     connection
         .emit_signal(
-            header.sender().map(|s| s.to_string()),
-            &path,
+            to,
+            path,
             "org.freedesktop.portal.Request",
             "Response",
-            &(0u32, results),
+            &(code, results),
         )
         .await
-        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-    Ok(path)
 }
 
 fn null_fd() -> zbus::OwnedFd {
@@ -379,19 +416,53 @@ impl Remote {
         options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "RemoteDesktop.Start");
-        let stream = HashMap::from([("size", Variant::from((1280i32, 800i32)))]);
-        let mut results = HashMap::from([
-            ("devices", Variant::from(3u32)),
-            ("streams", Variant::from(vec![(42u32, stream)])),
-            ("restore_token", Variant::from(FRESH_TOKEN)),
-        ]);
-        if lock(&self.shared).requested_clipboard {
-            results.insert(
-                "clipboard_enabled",
-                Variant::from(self.script.clipboard_enabled),
-            );
+        let code = self.script.start_response;
+        let mut results = HashMap::new();
+        if code == 0 {
+            let stream = HashMap::from([("size", Variant::from((1280i32, 800i32)))]);
+            results = HashMap::from([
+                ("devices", Variant::from(3u32)),
+                ("streams", Variant::from(vec![(42u32, stream)])),
+                ("restore_token", Variant::from(FRESH_TOKEN)),
+            ]);
+            if lock(&self.shared).requested_clipboard {
+                results.insert(
+                    "clipboard_enabled",
+                    Variant::from(self.script.clipboard_enabled),
+                );
+            }
+            if self.script.start_garbled {
+                results.insert("devices", Variant::from("three"));
+            }
         }
-        respond(connection, &header, &options, results).await
+        let path = request_path(&header, &options)?;
+        let to = header.sender().map(|s| s.to_string());
+        if self.script.start_delay.is_zero() {
+            emit_response(connection, to, &path, code, results)
+                .await
+                .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        } else {
+            // As a desktop that restores, or shows its dialog: the reply
+            // (the request's path) at once, the response later, unless the
+            // session was closed meanwhile.
+            let (connection, shared, delay) = (
+                connection.clone(),
+                Arc::clone(&self.shared),
+                self.script.start_delay,
+            );
+            let reply_path = path.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                if lock(&shared).calls.iter().any(|c| c == "Session.Close") {
+                    return;
+                }
+                lock(&shared)
+                    .calls
+                    .push("RemoteDesktop.Start answered".to_owned());
+                let _ = emit_response(&connection, to, &reply_path, code, results).await;
+            });
+        }
+        Ok(path)
     }
 
     fn notify_keyboard_keycode(
