@@ -1120,9 +1120,25 @@ pub(crate) fn remember_token(file: &Path, token: Option<&str>) {
         cannot_keep(&e);
         return;
     }
-    if let Err(e) = tornect_core::keystore::write_private_file(file, token.as_bytes()) {
+    // Written beside the file and renamed over it: a write cut short leaves
+    // the old token, never a truncated file that loses the grant.
+    let Some(spare) = spare_of(file) else {
+        tracing::warn!("cannot keep the portal restore token; the desktop will ask again");
+        return;
+    };
+    let kept = tornect_core::keystore::write_private_file(&spare, token.as_bytes())
+        .and_then(|()| std::fs::rename(&spare, file).map_err(tornect_core::CoreError::Io));
+    if let Err(e) = kept {
         cannot_keep(&e);
+        let _ = std::fs::remove_file(&spare);
     }
+}
+
+/// The file a new token is written to before it replaces `file`.
+fn spare_of(file: &Path) -> Option<PathBuf> {
+    let mut name = file.file_name()?.to_owned();
+    name.push(".tmp");
+    Some(file.with_file_name(name))
 }
 
 /// Say that the token could not be kept, with the error's kind and never its
@@ -1138,12 +1154,15 @@ fn cannot_keep(e: &tornect_core::CoreError) {
     }
 }
 
+/// Delete the token, and a new one a killed write left beside it.
 pub(crate) fn forget_token(file: &Path) {
-    match std::fs::remove_file(file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot remove a spent portal restore token")
+    for file in std::iter::once(file.to_owned()).chain(spare_of(file)) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot remove a spent portal restore token")
+            }
         }
     }
 }
@@ -1247,6 +1266,44 @@ mod tests {
         forget_token(&file);
         forget_token(&file);
         assert!(!file.exists());
+    }
+
+    /// The token file is replaced whole, never rewritten in place, so a
+    /// process killed while it writes leaves the old token or the new one
+    /// (on xdg-desktop-portal both stand for the grant), never a truncated
+    /// file that loses it. A second name for the old file still reads the old
+    /// token only when the new one went to a new file; no temporary file is
+    /// left behind, and a stale one is removed with the token.
+    #[cfg(unix)]
+    #[test]
+    fn the_restore_token_is_replaced_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        remember_token(&file, Some("old-token"));
+        let alias = dir.path().join("alias");
+        std::fs::hard_link(&file, &alias).unwrap();
+        remember_token(&file, Some("new-token"));
+        assert_eq!(read_token(&file).as_deref(), Some("new-token"));
+        assert_eq!(
+            std::fs::read_to_string(&alias).unwrap(),
+            "old-token",
+            "the token was rewritten in place"
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["alias", "portal-restore-token"]);
+        // A temporary file a killed write left is not a second copy of the
+        // grant once the token is forgotten.
+        std::fs::write(dir.path().join("portal-restore-token.tmp"), "new-token").unwrap();
+        forget_token(&file);
+        assert!(!file.exists());
+        assert!(!dir.path().join("portal-restore-token.tmp").exists());
     }
 
     /// Addendum Q3: a session that ends while the desktop's dialog is open
