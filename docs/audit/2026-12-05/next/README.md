@@ -29,8 +29,9 @@ What to adapt before running anything:
 - **The security review.** The first round was reviewed on 2026-12-06 and its findings are not
   fixed (`review-round1-followups.md`). The remaining groups need their own review afterwards, with
   the portal update, the dependency refresh and its hand-set lock edges, which no reviewer has read.
-  (Both no longer true on 2026-12-07: the review's findings were taken by the groups followups-a,
-  -b1 and -b2, merged into `main` that day, `../README.md`; and the portal update, the refresh and
+  (Both no longer true on 2026-12-07: the review's three medium findings and most of its notes were
+  taken by the groups followups-a, -b1 and -b2, merged into `main` that day, with note 2 still
+  untaken and note 10 not checked again, `../README.md`; and the portal update, the refresh and
   the compiler pin were read on 2026-12-07, statically, with no blocking finding in three tracks and
   one finding about the compiler pin, `../results/dependency-review.json`.)
 
