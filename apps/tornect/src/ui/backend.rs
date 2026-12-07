@@ -6694,7 +6694,10 @@ mod tests {
     /// paired device's session request are each answered `BUSY`, no sheet
     /// shows, and `sessions.log` gets a `popup_suppressed_remote_session`
     /// line for each; once the session is over, the same two requests bring
-    /// their sheets up.
+    /// their sheets up. The pairing answered `BUSY` ended before anyone could
+    /// answer it, so once the budget is used up Recent activity says pairing
+    /// is being refused, counting it: the watcher `host_role` starts (finding
+    /// A; the security review of the follow-ups found that wiring untested).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_request_reaches_the_window_while_a_session_is_live() {
         use std::sync::atomic::AtomicBool;
@@ -6878,6 +6881,29 @@ mod tests {
                 ),
             ]
         );
+
+        // The rest of the strangers' budget goes, taken again as it refills,
+        // until the window's watcher, reading on its timer, says so.
+        let policy = Arc::clone(&serving.1.policy);
+        let refused = crate::host::starved_line(1);
+        let begun = Instant::now();
+        let mut key = 0u32;
+        while !shared.read(|m| m.events.contains(&refused)) {
+            assert!(
+                begun.elapsed() < crate::host::STARVED_POLL * 4,
+                "{:?}",
+                shared.read(|m| m.events.clone())
+            );
+            loop {
+                key += 1;
+                let mut pk = [0xe0; 32];
+                pk[..4].copy_from_slice(&key.to_be_bytes());
+                if policy.admit(pk).is_err() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         if let Some(ipc) = &hosted.ipc {
             ipc.abort();
         }
