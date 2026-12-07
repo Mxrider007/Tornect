@@ -200,10 +200,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    published one only while `main` is quiet: once `main` has moved on from the published tag, an
    advisory against a crate that only the published zips contain is not reported by it. Until the
    workflow also checks the latest `v*` tag, check that tag's lock by hand: in a worktree of the
-   tag, `cargo-deny --locked fetch` then `cargo-deny --offline check advisories`. A red run means a
-   new advisory against the lock it checked: read it, and say in a release-page note whether the
-   release is affected. GitHub sends a scheduled run's failure to the user who last changed the
-   workflow's `cron` line, and disables the scheduled workflows of a public repository after 60 days
+   tag, `cargo-deny --locked fetch` then `cargo-deny --offline check advisories`. A red run in the
+   check step (`cargo-deny check advisories`) means a new advisory against the lock it checked: read
+   it, and say in a release-page note whether the release is affected. A red run in an earlier step
+   (the checkout, the toolchain, `cargo fetch --locked`, the download of cargo-deny and its hash
+   check, the database fetch) is the workflow's own failure, not an advisory: read its log. GitHub
+   sends a scheduled run's failure to the user who last changed the workflow's `cron` line, and disables the scheduled workflows of a public repository after 60 days
    without activity in it; re-enable it from the Actions tab
    (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
    `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`).

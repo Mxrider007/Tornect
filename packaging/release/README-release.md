@@ -277,7 +277,10 @@ message and error texts are written as they are and can name a file path, a
 warning of a library Tornect uses (Tor's, for one) can name your Tornect folder
 and the first characters of this computer's Tornect ID, and with `--log debug`
 or `TORNECT_LOG` every library adds its own debug lines, in its own words.
-Rotate ID deletes the log files (today's is emptied). To make it detailed, run `./tornect --log debug` (or
+Rotate ID deletes the log files (today's is emptied), unless the `logs` folder is
+itself a link to another folder: then it leaves them, and does not say so; a file
+it cannot delete (one that another program holds open, for one) stays as well,
+also unsaid. To make it detailed, run `./tornect --log debug` (or
 `./tornect host --log debug`); for a window you open by a double-click on
 Windows, add a user environment variable `TORNECT_LOG` with the value `debug`
 (Start menu: "Edit environment variables for your account"), open Tornect, and
@@ -568,7 +571,9 @@ own, and anywhere else other accounts on the PC could read and change its keys.
 Settings › Security › **Rotate ID…** gives this computer a new Tornect ID and
 deletes the old one's keys. Every pairing stops working (each device pairs
 again, with the new ID), unattended access is removed for every device, and
-the unattended passwords this computer remembers for others are deleted. The
+the unattended passwords this computer remembers for others are deleted, and so
+are this computer's daily log files, which can name the old ID (today's is
+emptied; see *The log file* for when they stay). The
 dialog names the devices that lose access and asks you to type ROTATE; Tornect
 then ends every session, closes, and shows the new ID when you start it again.
 `tornect rotate-id --yes` does the same from a terminal while Tornect is
