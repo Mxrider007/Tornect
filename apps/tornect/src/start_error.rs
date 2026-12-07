@@ -14,7 +14,8 @@
 //! remote peer chose can be in it: the window's start (paths, keystore,
 //! identities, `config.toml`, the graphics device). Another command's error
 //! (`host`, `connect`, `open-link` with a link someone sent) may quote what
-//! a peer or a link said, so its box gives the fixed sentence and the log
+//! a peer or a link said, so its box gives the fixed sentence, how to read
+//! the error (from a command prompt: it is written nowhere else) and the log
 //! folder only. `config.toml`'s errors never quote the file's text, which
 //! can hold a private bridge line (`tornect_core::error::TomlError`).
 
@@ -97,7 +98,9 @@ fn error_output() -> bool {
 /// The box's text for a run that ended with `result`: `None` for a normal
 /// end, or where `error_output` reaches someone (the error is printed there).
 /// With `detail`, the error chain, cleaned and cut ([`clean`]); without, the
-/// fixed sentence only. Then the log folder, as `tornect doctor` prints it.
+/// fixed sentence and how to read the error (a command prompt): such an
+/// error is written nowhere else, the log file included. Then the log
+/// folder, as `tornect doctor` prints it.
 #[must_use]
 pub fn box_text(
     result: &anyhow::Result<()>,
@@ -113,21 +116,15 @@ pub fn box_text(
     if detail {
         text.push_str("\n\nWhat went wrong:\n");
         text.push_str(&clean(&format!("{error:#}"), MAX_DETAIL_CHARS));
-    }
-    match log_dir {
-        Some(dir) => {
-            text.push_str(if detail {
-                "\n\nThe log files are in this folder:\n"
-            } else {
-                "\n\nWhat went wrong is written in the log file, in this folder:\n"
-            });
-            text.push_str(&clean(&dir.display().to_string(), MAX_DETAIL_CHARS));
-        }
-        None if !detail => text.push_str(
+    } else {
+        text.push_str(
             "\n\nStart tornect.exe from a command prompt, with the same arguments, to read what \
              went wrong there.",
-        ),
-        None => {}
+        );
+    }
+    if let Some(dir) = log_dir {
+        text.push_str("\n\nThe log files are in this folder:\n");
+        text.push_str(&clean(&dir.display().to_string(), MAX_DETAIL_CHARS));
     }
     Some(text)
 }
@@ -250,7 +247,10 @@ mod tests {
     }
 
     /// Another command's error may quote what a peer or a link said: its box
-    /// gives the fixed sentence and the log folder, never the error.
+    /// gives the fixed sentence, the way to read the error (a command
+    /// prompt) and the log folder, never the error. Nothing writes that
+    /// error to the log file either ([`Start::report`] logs the box's text),
+    /// so the box never sends anyone there for it.
     #[test]
     fn an_error_that_may_quote_a_peer_is_not_shown() {
         let result: anyhow::Result<()> =
@@ -261,7 +261,8 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "{FIRST}\n\nWhat went wrong is written in the log file, in this folder:\n{}",
+                "{FIRST}\n\nStart tornect.exe from a command prompt, with the same arguments, to \
+                 read what went wrong there.\n\nThe log files are in this folder:\n{}",
                 dir.display()
             )
         );
