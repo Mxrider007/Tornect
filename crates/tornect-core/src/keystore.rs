@@ -142,7 +142,7 @@ impl FileSecretStore {
     /// How many were removed.
     ///
     /// Only regular files directly in the folder whose names are exactly a
-    /// temporary's ([`is_temporary_name`]) are touched; a link is neither
+    /// temporary's (`is_temporary_name`) are touched; a link is neither
     /// followed nor removed. A writer in another process (two first starts at
     /// once, audit core-storage-4) holds an exclusive lock on its temporary
     /// file from just after creating it until after its rename or link, so a
