@@ -1967,6 +1967,9 @@ impl StarvedNotice {
     }
 }
 
+/// How every [`starved_line`] begins.
+pub(crate) const STARVED_LINE_START: &str = "pairing is being refused";
+
 /// The words for the "pairing is being refused" state with `abandoned`
 /// admissions in the last ten minutes: what is true, what a person can do,
 /// and no device, key or name.
@@ -1977,7 +1980,7 @@ pub(crate) fn starved_line(abandoned: u32) -> String {
         format!("{abandoned} attempts")
     };
     format!(
-        "pairing is being refused for now (the pairing limit is used up): {attempts} in the last \
+        "{STARVED_LINE_START} for now (the pairing limit is used up): {attempts} in the last \
          10 minutes stopped before asking you. Paired devices can still connect. To pair a new \
          device, try again later, or restart Tornect just before pairing (the limit is kept in \
          memory only)."

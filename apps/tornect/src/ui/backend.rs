@@ -2366,7 +2366,7 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
     // most once a minute, read on a timer and never per stream.
     let shared = Arc::clone(&b.shared);
     crate::host::watch_starved(Arc::clone(&deps.policy), move |line| {
-        shared.update(|m| m.note(line));
+        shared.update(|m| note_starved(m, line));
     });
     Ok(Hosted {
         serving: Arc::new((cfg, deps)),
@@ -2778,6 +2778,15 @@ fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHand
             }
         }
     })
+}
+
+/// Recent activity's "pairing is being refused" line (finding A of the
+/// review of the first fix round): the newest takes the place of the one
+/// before, so a state that lasts pushes none of the other lines out.
+fn note_starved(m: &mut super::model::Model, line: String) {
+    m.events
+        .retain(|e| !e.starts_with(crate::host::STARVED_LINE_START));
+    m.note(line);
 }
 
 /// Recent activity's line for a publish that is not going well (Tor keeps
@@ -6902,6 +6911,25 @@ mod tests {
         assert!(
             refusals[0] != refusals[1] && refusals[1] != refusals[2] && refusals[0] != refusals[2],
             "{refusals:#?}"
+        );
+    }
+
+    /// Finding A of the review of the first fix round: Recent activity keeps
+    /// one "pairing is being refused" line, the newest, so a drain that lasts
+    /// pushes none of the other lines out, however many minutes it lasts.
+    #[test]
+    fn recent_activity_keeps_one_pairing_refused_line() {
+        let mut m = Model::default();
+        m.note("you stopped sharing");
+        for abandoned in 20..28 {
+            note_starved(&mut m, crate::host::starved_line(abandoned));
+        }
+        assert_eq!(
+            m.events,
+            [
+                "you stopped sharing".to_owned(),
+                crate::host::starved_line(27)
+            ]
         );
     }
 
