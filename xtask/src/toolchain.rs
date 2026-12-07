@@ -347,14 +347,14 @@ mod tests {
         );
         // The same compiler in a tree whose file pins another release is refused: the file
         // decides, not a version written into xtask.
-        let dir = std::env::temp_dir().join(format!("xtask-toolchain-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // A new directory (never one that is already there), removed when the test ends.
+        let tree = crate::dist::tests::TempTree::new("toolchain");
+        let dir = tree.0.as_path();
         let moved = text.replace(&format!("\"{pinned}\""), "\"1.95.0\"");
         std::fs::write(dir.join("rust-toolchain.toml"), &moved).unwrap();
         // A cargo of the file's release, so that only rustc's line can name the pinned release.
-        let refused = check_with(&dir, &ok, &cargo("1.95.0"), None);
-        let older = check_with(&dir, &rustc("1.95.0", PIN_COMMIT), &cargo("1.95.0"), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        let refused = check_with(dir, &ok, &cargo("1.95.0"), None);
+        let older = check_with(dir, &rustc("1.95.0", PIN_COMMIT), &cargo("1.95.0"), None);
         let refused = format!("{:#}", refused.unwrap_err());
         assert!(
             refused.contains(&format!("rustc reports release `{pinned}`"))
