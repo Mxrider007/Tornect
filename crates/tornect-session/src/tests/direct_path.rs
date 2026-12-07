@@ -1277,6 +1277,12 @@ impl<S> Raw<S> {
     }
 }
 
+/// The punch window of a [`raw`] session's viewer: the default
+/// `network.punch_timeout_ms` (8 s since finding premortem-e2e-10).
+fn default_punch() -> Duration {
+    DirectSettings::default().get().punch_timeout
+}
+
 async fn raw_duplex(host_feats: &[&str], policy: u8) -> Raw<DuplexStream> {
     let (client_end, host_end) = duplex(64 * 1024);
     raw(client_end, host_end, host_feats, policy).await
@@ -1331,6 +1337,52 @@ async fn an_old_host_is_sent_the_m1_bytes_at_once() {
         "{nothing:?}"
     );
     assert_eq!(fx.env.calls(), EnvCalls::default());
+}
+
+/// Finding premortem-e2e-10: the default punch window (`network.
+/// punch_timeout_ms`, 8 s) holds a host whose candidates cross a slow Tor
+/// circuit: its server-reflexive candidate, 7 s after the accept, is still
+/// taken, and the attempt gives up only at 8 s. Nothing answers at that
+/// address, so it falls back as `no-path`, and its timing says that the
+/// host's candidates came, with a server-reflexive one, too late to be tried:
+/// the Tor trip and their arrival, in milliseconds.
+#[tokio::test(start_paused = true)]
+async fn late_host_candidates_are_waited_for_and_named_late() {
+    let mut fx = raw_duplex(&[feats::DIR1], transport::ANY).await;
+    let t0 = Instant::now();
+    let host = &mut fx.host;
+    let script = async {
+        let (kind, _) = viewer_frame(host).await;
+        assert_eq!(kind, Kind::Candidates);
+        tokio::time::sleep_until(t0 + Duration::from_secs(7)).await;
+        let srflx = Candidate {
+            kind: CandidateKind::Srflx,
+            addr: SocketAddr::from(([81, 2, 3, 4], 40_000)),
+        };
+        let frame = to_wire(&[srflx], Scope::Internet).remove(0);
+        host.send(&frame, None).await.unwrap();
+        loop {
+            let (kind, body) = viewer_frame(host).await;
+            if kind == Kind::TorFallback {
+                return decode_body::<messages::TorFallback>(&body).unwrap().reason;
+            }
+        }
+    };
+    let (choice, sent) = tokio::join!(
+        fx.viewer
+            .choose_path(&mut fx.session, Mine::of(ANY), true, pending()),
+        script
+    );
+    let (why, elapsed) = tor(&choice);
+    assert_eq!(elapsed, Duration::from_secs(8), "{why:?}");
+    assert_eq!(default_punch(), Duration::from_secs(8));
+    assert_eq!(why, fell_back(FallbackWhy::NoPath { heard: false }));
+    assert_eq!(sent, Some(fallback::NO_PATH));
+    let timing = fx.viewer.last_timing().expect("the attempt's timing");
+    assert!(timing.srflx_in && timing.late_candidates, "{timing:?}");
+    assert_eq!(timing.host_candidates_ms, Some(7000));
+    let trip = timing.tor_trip_ms.expect("a trip");
+    assert!((6000..=7000).contains(&trip), "{timing:?}");
 }
 
 /// The direct design §4 "Frame limits" and "Scope", on the viewer: of the
@@ -1477,7 +1529,7 @@ async fn a_host_ping_is_answered_while_punching() {
     );
     assert_eq!(
         tor(&choice),
-        (TorWhy::Fallback(FallbackWhy::HostSilent), PUNCH)
+        (TorWhy::Fallback(FallbackWhy::HostSilent), default_punch())
     );
     assert_eq!(reason, Some(fallback::PEER_SILENT));
     assert!(!fx.session.owes());
@@ -1553,7 +1605,7 @@ async fn a_write_stalled_past_the_cap_falls_back_at_once() {
     };
     let mut fx = raw(stream, host_end, &[feats::DIR1], transport::ANY).await;
     let t0 = Instant::now();
-    let thaw_at = t0 + PUNCH + Duration::from_secs(2);
+    let thaw_at = t0 + default_punch() + Duration::from_secs(2);
     let host = &mut fx.host;
     let script = async {
         assert_eq!(viewer_frame(host).await.0, Kind::Candidates);

@@ -31,8 +31,8 @@ mod wire;
 pub use decide::{Decision, FallbackWhy, Mine, PathEnd, TorWhy, decide};
 pub use host::{DirectHost, DirectHostStats, OnMedia};
 pub use viewer::{
-    DirectBindFailed, DirectBound, DirectMedia, DirectServices, PathChoice, ViewerDirect,
-    ViewerDirectStats,
+    DirectBindFailed, DirectBound, DirectMedia, DirectServices, PathChoice, PunchTiming,
+    ViewerDirect, ViewerDirectStats,
 };
 pub use wire::{from_wire, to_wire};
 
@@ -315,9 +315,16 @@ pub(crate) fn path_counts(stats: &LinkStats) -> PathCounts {
 
 /// The one INFO line a side writes when it gives its direct path up
 /// (finding net-direct-5): `side` (`viewer` or `host`), the reason's fixed
-/// name and the link's counts. No address, port or identifier, so it is
-/// in the default log a tester sends back.
-pub(crate) fn log_given_up(side: &'static str, reason: &'static str, c: &PathCounts) {
+/// name and the link's counts, and on the viewer when the host's
+/// candidates came (`timing`, finding premortem-e2e-10; a field without a
+/// value is left out). No address, port or identifier, so it is in the
+/// default log a tester sends back.
+pub(crate) fn log_given_up(
+    side: &'static str,
+    reason: &'static str,
+    c: &PathCounts,
+    timing: Option<&PunchTiming>,
+) {
     tracing::info!(
         side,
         reason,
@@ -338,6 +345,10 @@ pub(crate) fn log_given_up(side: &'static str, reason: &'static str, c: &PathCou
         established = c.established,
         vpn_mode = c.vpn_mode,
         stun_no_name = c.stun_no_name,
+        tor_trip_ms = timing.and_then(|t| t.tor_trip_ms),
+        host_candidates_ms = timing.and_then(|t| t.host_candidates_ms),
+        srflx_in = timing.map(|t| t.srflx_in),
+        late_candidates = timing.map(|t| t.late_candidates),
         "direct path given up"
     );
 }
@@ -461,7 +472,8 @@ mod tests {
         }
         assert_eq!(
             DirectOptions::default().punch_timeout,
-            Duration::from_secs(4)
+            Duration::from_secs(8),
+            "finding premortem-e2e-10"
         );
         let settings = DirectSettings::default();
         let shared = settings.clone();
@@ -601,10 +613,21 @@ mod tests {
         assert!(counts.dialled && !counts.nominated && !counts.established);
         let seen = Arc::new(Fields(std::sync::Mutex::default()));
         tracing::subscriber::with_default(Arc::clone(&seen), || {
-            log_given_up("viewer", "no-path", &counts);
+            log_given_up("viewer", "no-path", &counts, None);
+            log_given_up(
+                "viewer",
+                "no-path",
+                &counts,
+                Some(&PunchTiming {
+                    tor_trip_ms: Some(900),
+                    host_candidates_ms: None,
+                    srflx_in: true,
+                    late_candidates: true,
+                }),
+            );
         });
         let lines = seen.0.lock().unwrap();
-        assert_eq!(lines.len(), 1);
+        assert_eq!(lines.len(), 2);
         let (level, fields) = &lines[0];
         assert_eq!(*level, tracing::Level::INFO);
         let mut names: Vec<&str> = fields
@@ -651,5 +674,13 @@ mod tests {
                 "{expected}: {fields:?}"
             );
         }
+        // Finding premortem-e2e-10: the viewer's line says when the host's
+        // candidates came; a duration it does not have is left out.
+        let (_, timed) = &lines[1];
+        assert_eq!(timed.len(), fields.len() + 3, "{timed:?}");
+        for expected in ["tor_trip_ms=900", "srflx_in=true", "late_candidates=true"] {
+            assert!(timed.iter().any(|f| f == expected), "{expected}: {timed:?}");
+        }
+        assert!(!timed.iter().any(|f| f.starts_with("host_candidates_ms")));
     }
 }

@@ -5546,7 +5546,7 @@ mod tests {
         assert_eq!(
             connection::DIRECT_HOW_INTERNET,
             "After the other computer accepts, the two computers exchange their addresses over \
-             Tor and try to reach each other directly for up to 4 seconds. If they cannot, the \
+             Tor and try to reach each other directly for up to 8 seconds. If they cannot, the \
              session is relayed through Tor."
         );
         assert_eq!(

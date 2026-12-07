@@ -345,8 +345,10 @@ pub struct Network {
     /// connections" is its opposite.
     pub paranoid: bool,
     /// How long the viewer tries the direct path, from the host's accept,
-    /// before relaying the session's media through Tor (`docs/PLAN.md` §B.2:
-    /// 4 s; decision M1-79): [`PUNCH_TIMEOUT_MIN_MS`] to
+    /// before relaying the session's media through Tor (decision M1-79: 8 s
+    /// by default since v0.1.0-slice.3, finding premortem-e2e-10; the plan's
+    /// §B.2 said 4 s, which two Tor one-way trips and the host's gathering
+    /// can use up on a slow circuit): [`PUNCH_TIMEOUT_MIN_MS`] to
     /// [`PUNCH_TIMEOUT_MAX_MS`], under the 20 s the host keeps listening.
     pub punch_timeout_ms: u32,
     /// Fixed UDP port for direct connections (`None` = ephemeral), at least
@@ -533,7 +535,7 @@ impl Default for Network {
             pcp: true,
             lan_only: false,
             paranoid: false,
-            punch_timeout_ms: 4000,
+            punch_timeout_ms: 8000,
             direct_port: None,
             direct_with_bridges: false,
         }
@@ -1561,7 +1563,11 @@ panic_key = "Ctrl+Alt+End"
             let got = cfg.validate();
             assert_eq!(got.is_ok(), ok, "{port:?}: {got:?}");
         }
-        assert_eq!(Config::default().network.punch_timeout_ms, 4000);
+        assert_eq!(
+            Config::default().network.punch_timeout_ms,
+            8000,
+            "finding premortem-e2e-10"
+        );
         assert!(Config::default().network.direct_port.is_none());
         let text = "[network]\npunch_timeout_ms = 500\n";
         let cfg: Config = toml::from_str(text).unwrap();

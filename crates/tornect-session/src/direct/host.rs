@@ -1000,7 +1000,7 @@ impl Task {
     /// `reason`'s fixed name.
     fn log_given_up(&self, reason: &'static str) {
         if let Some(open) = &self.link {
-            log_given_up("host", reason, &path_counts(&open.link.stats()));
+            log_given_up("host", reason, &path_counts(&open.link.stats()), None);
         }
     }
 

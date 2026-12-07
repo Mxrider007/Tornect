@@ -82,7 +82,7 @@ pub(in super::super) const DIRECT_HOW_LAN: &str = "After the other computer acce
 pub(in super::super) const DIRECT_HOW_INTERNET: &str = "After the other computer accepts, the two \
                                                         computers exchange their addresses over \
                                                         Tor and try to reach each other directly \
-                                                        for up to 4 seconds. If they cannot, the \
+                                                        for up to 8 seconds. If they cannot, the \
                                                         session is relayed through Tor.";
 
 /// What stays private, while the switch is on (local network only).

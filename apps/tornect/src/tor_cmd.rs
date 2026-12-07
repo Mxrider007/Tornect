@@ -5511,13 +5511,13 @@ mod tests {
 
     /// The step A19 caller obligation (a): the stop is wired for the whole
     /// path phase. A host that announced `dir1` and never answers is cut
-    /// short by the stop at 1 s, well inside the 4 s punch window; a host
+    /// short by the stop at 1 s, well inside the 8 s punch window; a host
     /// that stops reading stalls the viewer's `CANDIDATES` write past the
-    /// window, and the stop still ends it when it comes (6 s). Each time
+    /// window, and the stop still ends it when it comes (10 s). Each time
     /// the onion stream was being opened beside the try.
     #[tokio::test(start_paused = true)]
     async fn a_stop_ends_the_path_phase_whatever_the_host_does() {
-        for (stalled, at) in [(false, 1), (true, 6)] {
+        for (stalled, at) in [(false, 1), (true, 10)] {
             let (mut session, frozen, _host) =
                 raw_direct(&[feats::DIR1], messages::transport::ANY).await;
             frozen.store(stalled, Ordering::SeqCst);
@@ -5576,7 +5576,7 @@ mod tests {
     /// The step A19 caller obligations (b) and the bind wait: the direct
     /// bind is raced against the stop, and it waits the media bind wait,
     /// never the punch window. The host's source waits on a dialog nobody
-    /// answers; 5 s after the host was asked (past the 4 s punch window,
+    /// answers; 9 s after the host was asked (past the 8 s punch window,
     /// where a bind given the punch window would have timed out) the stop
     /// comes and the bind ends at once as the user's. The caller's `BYE`
     /// then ends the session and the host's open is cancelled: nothing was
@@ -5603,7 +5603,7 @@ mod tests {
         let (stop, stopped) = watch::channel(false);
         let stopper = tokio::spawn(async move {
             let _ = asked.wait_for(|asked| *asked).await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(9)).await;
             let _ = stop.send(true);
             Instant::now()
         });

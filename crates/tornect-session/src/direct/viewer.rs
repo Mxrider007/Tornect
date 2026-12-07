@@ -42,8 +42,8 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -77,9 +77,37 @@ pub struct ViewerDirect {
     settings: DirectSettings,
     env: Arc<dyn NetEnv>,
     counters: Arc<Counters>,
+    /// The timing of the latest attempt that gave up.
+    last: Arc<Mutex<Option<PunchTiming>>>,
     /// Internet scope may be tried: [`INTERNET_DIRECT`], or a test's
     /// choice ([`ViewerDirect::with_internet`]).
     internet: bool,
+}
+
+/// The least time a punch needs after the host's candidates came: probe
+/// rounds (each address retried after 500 ms) and the QUIC handshake.
+/// Candidates that came later than this before the punch window's end could
+/// not be tried in it ([`PunchTiming::late_candidates`]).
+pub const LATE_MARGIN: Duration = Duration::from_millis(1500);
+
+/// When the host's candidates came in a direct attempt that gave up
+/// (finding premortem-e2e-10): durations and flags only. The viewer's
+/// give-up line carries it, so that a fallback caused by a slow Tor circuit
+/// reads as such and not as a NAT outcome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PunchTiming {
+    /// From this side's first `CANDIDATES` written to the host's first
+    /// `CANDIDATES` taken: one Tor round trip and the host's start.
+    pub tor_trip_ms: Option<u64>,
+    /// From the accept to the host's first `CANDIDATES` taken.
+    pub host_candidates_ms: Option<u64>,
+    /// A server-reflexive candidate came among the host's.
+    pub srflx_in: bool,
+    /// The attempt ran out its punch window without a path while the
+    /// host's server-reflexive candidate (or, without one, its first
+    /// candidates) came within [`LATE_MARGIN`] of the window's end: too
+    /// late to be tried in it.
+    pub late_candidates: bool,
 }
 
 /// The direct viewer's counters: counts only, never an address.
@@ -362,6 +390,12 @@ struct Attempt {
     done_in: bool,
     /// This side's `CANDIDATES` frames written.
     candidates_out: usize,
+    /// When this side's first `CANDIDATES` was written.
+    first_out: Option<Instant>,
+    /// When the host's first `CANDIDATES` was taken.
+    host_first: Option<Instant>,
+    /// When the host's first server-reflexive candidate was taken.
+    srflx_at: Option<Instant>,
 }
 
 /// How a wait in the attempt's loop ended.
@@ -402,6 +436,7 @@ impl ViewerDirect {
             settings,
             env,
             counters: Arc::default(),
+            last: Arc::default(),
             internet: INTERNET_DIRECT,
         }
     }
@@ -415,6 +450,13 @@ impl ViewerDirect {
     pub(crate) fn with_internet(mut self, on: bool) -> Self {
         self.internet = on;
         self
+    }
+
+    /// When the host's candidates came in this viewer's latest direct
+    /// attempt that gave up ([`PunchTiming`]); `None` before one did.
+    #[must_use]
+    pub fn last_timing(&self) -> Option<PunchTiming> {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The counters.
@@ -506,6 +548,9 @@ impl ViewerDirect {
                     candidates_in: 0,
                     done_in: false,
                     candidates_out: 0,
+                    first_out: None,
+                    host_first: None,
+                    srflx_at: None,
                 };
                 self.attempt(session, &mut stop, attempt).await
             }
@@ -546,7 +591,7 @@ impl ViewerDirect {
                     DirectFail::SameKey => TorWhy::SameDevice,
                     _ => TorWhy::Fallback(FallbackWhy::HereSocket),
                 };
-                return give_up(session, stop, None, &at, why).await;
+                return give_up(session, stop, None, &at, why, &self.last).await;
             }
         };
         let mut link = Live::new(link, &self.counters);
@@ -595,7 +640,9 @@ impl ViewerDirect {
                     return PathChoice::Direct(media);
                 }
                 Step::Done(choice) => return end(link, choice),
-                Step::GiveUp(why) => return give_up(session, stop, Some(link), &at, why).await,
+                Step::GiveUp(why) => {
+                    return give_up(session, stop, Some(link), &at, why, &self.last).await;
+                }
                 Step::Fault(e) => {
                     drop(link);
                     return match race(stop, session.fail_bounded(e)).await {
@@ -637,6 +684,11 @@ impl ViewerDirect {
                 if scope > at.scope {
                     Counters::count(&self.counters.frames_out_of_scope);
                 } else {
+                    let now = Instant::now();
+                    at.host_first.get_or_insert(now);
+                    if batch.iter().any(|c| c.kind == CandidateKind::Srflx) {
+                        at.srflx_at.get_or_insert(now);
+                    }
                     link.add_remote(batch, scope);
                 }
                 Step::Go
@@ -777,7 +829,10 @@ where
         match race(stop, session.send_candidates(&frame)).await {
             None => return Err(PathChoice::Interrupted),
             Some(Err(e)) => return Err(PathChoice::Broken(e)),
-            Some(Ok(())) => at.candidates_out += 1,
+            Some(Ok(())) => {
+                at.candidates_out += 1;
+                at.first_out.get_or_insert_with(Instant::now);
+            }
         }
     }
     Ok(())
@@ -810,27 +865,60 @@ fn timeout_reason(heard_frame: bool, stats: &LinkStats) -> FallbackWhy {
     }
 }
 
+/// What `at` says, at `now`, of when the host's candidates came, for an
+/// attempt that gives up for `why` (finding premortem-e2e-10).
+fn punch_timing(at: &Attempt, why: TorWhy, now: Instant) -> PunchTiming {
+    let ms = |from: Instant, to: Instant| {
+        u64::try_from(to.saturating_duration_since(from).as_millis()).unwrap_or(u64::MAX)
+    };
+    let ran_out = now >= at.deadline
+        && matches!(
+            why,
+            TorWhy::Fallback(FallbackWhy::HostSilent | FallbackWhy::NoPath { .. })
+        );
+    let latest = at.srflx_at.or(at.host_first);
+    PunchTiming {
+        tor_trip_ms: at
+            .first_out
+            .zip(at.host_first)
+            .map(|(out, back)| ms(out, back)),
+        host_candidates_ms: at.host_first.map(|first| ms(at.accepted, first)),
+        srflx_in: at.srflx_at.is_some(),
+        late_candidates: ran_out && latest.is_some_and(|t| t + LATE_MARGIN > at.deadline),
+    }
+}
+
 /// The attempt failed: close the link (when there is one), then
 /// `TOR_FALLBACK{reason}`, or `End(NO_LAN_PATH)` under `lan_only`. The
 /// order is the design's (§4 "Who does what"): no QUIC connection can
-/// complete after the host has read the fallback.
+/// complete after the host has read the fallback. The attempt's timing is
+/// kept in `last` ([`ViewerDirect::last_timing`]) and written in the
+/// give-up line.
 async fn give_up<S, F>(
     session: &mut ClientSession<S>,
     stop: &mut Pin<&mut F>,
     link: Option<Live>,
     at: &Attempt,
     why: TorWhy,
+    last: &Mutex<Option<PunchTiming>>,
 ) -> PathChoice
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
     F: Future<Output = ()>,
 {
+    let timing = punch_timing(at, why, Instant::now());
+    *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(timing);
     let mut vpn = None;
     if let Some(link) = link {
         let stats = link.link.stats();
         vpn = stats.vpn;
         tracing::debug!(?stats, reason = why.cli_name(), "direct path failed");
-        log_given_up("viewer", why.cli_name(), &path_counts(&stats));
+        log_given_up(
+            "viewer",
+            why.cli_name(),
+            &path_counts(&stats),
+            Some(&timing),
+        );
         // Dropped on a stop, the close has shut the link already.
         if race(stop, link.close()).await.is_none() {
             return PathChoice::Interrupted;
@@ -936,6 +1024,73 @@ mod tests {
             begin(&mut s);
             assert_eq!(timeout_reason(true, &s), FallbackWhy::Quic, "{k}");
         }
+    }
+
+    /// Finding premortem-e2e-10: an attempt that ran out its window reads
+    /// its host candidates as late when the server-reflexive one (or, with
+    /// none, the first) came within `LATE_MARGIN` of the end; early ones, a
+    /// QUIC failure or an attempt that ended before its window are not.
+    #[test]
+    fn late_candidates_are_the_ones_that_left_no_time_to_punch() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let attempt = |first: Option<u64>, srflx: Option<u64>| Attempt {
+            accepted: t0,
+            deadline: t0 + s(8),
+            scope: Scope::Internet,
+            lan_only: false,
+            token: SessionToken::new([7; 32]),
+            heard_frame: first.is_some(),
+            candidates_in: 0,
+            done_in: false,
+            candidates_out: 1,
+            first_out: Some(t0 + Duration::from_millis(400)),
+            host_first: first.map(|f| t0 + s(f)),
+            srflx_at: srflx.map(|f| t0 + s(f)),
+        };
+        let no_path = TorWhy::Fallback(FallbackWhy::NoPath { heard: false });
+        let at_cap = t0 + s(8);
+        let early = punch_timing(&attempt(Some(1), Some(2)), no_path, at_cap);
+        assert_eq!(
+            early,
+            PunchTiming {
+                tor_trip_ms: Some(600),
+                host_candidates_ms: Some(1000),
+                srflx_in: true,
+                late_candidates: false,
+            }
+        );
+        let late_srflx = punch_timing(&attempt(Some(1), Some(7)), no_path, at_cap);
+        assert!(late_srflx.late_candidates, "{late_srflx:?}");
+        let late_first = punch_timing(&attempt(Some(7), None), no_path, at_cap);
+        assert!(
+            late_first.late_candidates && !late_first.srflx_in,
+            "{late_first:?}"
+        );
+        let early_first = punch_timing(&attempt(Some(2), None), no_path, at_cap);
+        assert!(!early_first.late_candidates, "no srflx: a NAT outcome");
+        let silent = punch_timing(
+            &attempt(None, None),
+            TorWhy::Fallback(FallbackWhy::HostSilent),
+            at_cap,
+        );
+        assert_eq!(
+            silent,
+            PunchTiming {
+                tor_trip_ms: None,
+                host_candidates_ms: None,
+                srflx_in: false,
+                late_candidates: false,
+            }
+        );
+        let quic = punch_timing(
+            &attempt(Some(7), Some(7)),
+            TorWhy::Fallback(FallbackWhy::Quic),
+            at_cap,
+        );
+        assert!(!quic.late_candidates);
+        let before = punch_timing(&attempt(Some(7), Some(7)), no_path, t0 + s(7));
+        assert!(!before.late_candidates, "the window had not run out");
     }
 
     /// `path_end` is the window's and the CLI's reading of a choice: the
