@@ -481,6 +481,11 @@ async fn run_host(
         }
     );
     let status = spawn_status_reporter(listener.status());
+    // Pairing refused for everyone while admissions that asked nobody spent
+    // the budget (finding A): a line when it begins, at most one a minute.
+    let starved = crate::host::watch_starved(Arc::clone(&deps.policy), |line| {
+        crate::host::note(format_args!("{line}"));
+    });
 
     // Answered pings and finished sessions, for `--once`.
     let (served_tx, mut served_rx) = watch::channel(0u64);
@@ -569,6 +574,7 @@ async fn run_host(
     }
     audit.flush();
     status.abort();
+    starved.abort();
     // The `BYE`s just written still have to leave through Tor: the listener
     // closes its circuits only after a bounded drain (`SHUTDOWN_DRAIN`).
     listener.shutdown().await;

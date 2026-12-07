@@ -15,7 +15,7 @@
 //! nonces and both signatures, so a proxied rendezvous yields different codes
 //! on the two screens.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -470,11 +470,23 @@ impl Bucket {
     }
 }
 
+/// How far back [`PairingPolicy::starved`] counts the admissions that ended
+/// before their `PAIR_REQUEST` (finding A of the review of the first fix
+/// round).
+pub const ABANDONED_WINDOW: Duration = Duration::from_secs(600);
+
+/// Most abandoned admissions a [`PairingPolicy`] remembers. Each one spent a
+/// host-wide token, so the default limits allow 40 in an
+/// [`ABANDONED_WINDOW`]; past this the oldest is forgotten.
+const MAX_ABANDONED_KEPT: usize = 4096;
+
 #[derive(Debug)]
 struct PolicyState {
     in_flight: HashSet<[u8; 32]>,
     per_peer: HashMap<[u8; 32], Bucket>,
     host: Bucket,
+    /// When admissions ended before their `PAIR_REQUEST`, oldest first.
+    abandoned: VecDeque<Instant>,
 }
 
 /// The host-wide pairing policy: exactly one in-flight `PAIR_REQUEST` per
@@ -499,6 +511,7 @@ impl PairingPolicy {
                 in_flight: HashSet::new(),
                 per_peer: HashMap::new(),
                 host: Bucket::full(limits.host_burst, Instant::now()),
+                abandoned: VecDeque::new(),
             }),
         }
     }
@@ -560,8 +573,50 @@ impl PairingPolicy {
         lock(&self.state).in_flight.len()
     }
 
+    /// An admission of [`admit`](Self::admit) ended before its
+    /// `PAIR_REQUEST` (the host FSM says so): nobody was asked, and the
+    /// host-wide token it took is spent.
+    pub fn note_abandoned(&self) {
+        let now = Instant::now();
+        let mut st = lock(&self.state);
+        forget_abandoned(&mut st.abandoned, now);
+        if st.abandoned.len() >= MAX_ABANDONED_KEPT {
+            st.abandoned.pop_front();
+        }
+        st.abandoned.push_back(now);
+    }
+
+    /// Whether pairing is being refused to every key that asks now while
+    /// admissions that asked nobody took part of the budget: the host-wide
+    /// bucket is empty, and some admissions of the last [`ABANDONED_WINDOW`]
+    /// ended before their `PAIR_REQUEST`; then how many. `None` while a
+    /// token is left, or when none was abandoned. Read by the host's person
+    /// on a timer, never per stream (finding A).
+    #[must_use]
+    pub fn starved(&self) -> Option<u32> {
+        let now = Instant::now();
+        let limits = self.limits;
+        let mut st = lock(&self.state);
+        forget_abandoned(&mut st.abandoned, now);
+        if st.abandoned.is_empty() {
+            return None;
+        }
+        st.host.refill(limits.host_burst, limits.host_refill, now);
+        (st.host.tokens == 0).then(|| u32::try_from(st.abandoned.len()).unwrap_or(u32::MAX))
+    }
+
     fn release(&self, pk: &[u8; 32]) {
         lock(&self.state).in_flight.remove(pk);
+    }
+}
+
+/// Forget the abandoned admissions older than [`ABANDONED_WINDOW`] at `now`.
+fn forget_abandoned(abandoned: &mut VecDeque<Instant>, now: Instant) {
+    while abandoned
+        .front()
+        .is_some_and(|at| now.saturating_duration_since(*at) >= ABANDONED_WINDOW)
+    {
+        abandoned.pop_front();
     }
 }
 
@@ -1030,6 +1085,38 @@ mod tests {
             MAX_PAIRING_IN_FLIGHT
         );
         assert_eq!(PairingLimits::sessions().max_in_flight, usize::MAX);
+    }
+
+    /// Finding A of the review of the first fix round: the state the host's
+    /// person is told ("pairing is being refused") holds only while the
+    /// host-wide bucket is empty and an admission of the last ten minutes
+    /// ended before its `PAIR_REQUEST`, and counts those admissions. A
+    /// bucket emptied by pairings that asked is no such state; a token back,
+    /// or the last abandoned admission ten minutes old, ends it.
+    #[tokio::test(start_paused = true)]
+    async fn starved_says_only_what_is_true() {
+        let p = Arc::new(PairingPolicy::new(PairingLimits {
+            host_burst: 2,
+            host_refill: Duration::from_secs(400),
+            ..PairingLimits::default()
+        }));
+        drop(p.admit([1u8; 32]).unwrap());
+        drop(p.admit([2u8; 32]).unwrap());
+        assert_eq!(p.starved(), None, "emptied by pairings that asked");
+        p.note_abandoned();
+        assert_eq!(p.starved(), Some(1));
+        tokio::time::advance(Duration::from_secs(399)).await;
+        assert_eq!(p.starved(), Some(1));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(p.starved(), None, "a token is back");
+        drop(p.admit([3u8; 32]).unwrap());
+        assert_eq!(p.starved(), Some(1), "empty again");
+        tokio::time::advance(Duration::from_secs(200)).await;
+        assert_eq!(
+            p.starved(),
+            None,
+            "the abandoned admission is ten minutes old"
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -2361,6 +2361,13 @@ async fn host_role(b: &Backend) -> Result<Hosted, String> {
             }
         });
     }
+    // Pairing refused for everyone while admissions that asked nobody spent
+    // the budget (finding A), in recent activity too: when it begins, then at
+    // most once a minute, read on a timer and never per stream.
+    let shared = Arc::clone(&b.shared);
+    crate::host::watch_starved(Arc::clone(&deps.policy), move |line| {
+        shared.update(|m| m.note(line));
+    });
     Ok(Hosted {
         serving: Arc::new((cfg, deps)),
         banner,

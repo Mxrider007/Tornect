@@ -3902,6 +3902,8 @@ async fn hellos_that_never_ask_leave_a_host_wide_line() {
         assert_eq!(first_answer(&host, seed).await, (Kind::HelloAck, None));
     }
     assert_eq!(host.consent.sas_shown().len(), 0, "nobody was asked");
+    // What the host's person is told: pairing is refused, 21 never asked.
+    assert_eq!(host.deps.policy.starved(), Some(u32::from(DROPPED)));
     audit.flush();
     let lines = abandoned_lines(&log);
     let total: u32 = lines.iter().filter_map(|l| l.0).sum();
@@ -3943,6 +3945,7 @@ async fn hellos_that_never_ask_leave_a_host_wide_line() {
         .map(|r| (r.count, r.peer_device))
         .collect();
     assert_eq!(limited, [(Some(1), None)]);
+    assert_eq!(host.deps.policy.starved(), Some(u32::from(DROPPED)));
 }
 
 /// Finding A: every way an admission taken at `HELLO` ends before its
@@ -3995,6 +3998,9 @@ async fn every_admission_that_ends_before_its_request_is_counted() {
     assert_eq!(host.consent.sas_shown().len(), 0);
     audit.flush();
     assert_eq!(abandoned_lines(&log), [(Some(4), Some(4), None)]);
+    // Sixteen tokens are left: pairing is not being refused, and the host's
+    // person is told nothing.
+    assert_eq!(host.deps.policy.starved(), None);
 }
 
 /// Finding A, the other side: a pairing whose `PAIR_REQUEST` came in writes

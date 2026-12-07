@@ -1928,7 +1928,9 @@ where
 /// cancelled), it was abandoned: nobody was asked and the host-wide budget
 /// paid for it, so it is recorded ([`AuditEvent::PairAbandoned`], one
 /// host-wide line per window; finding A of the review of the first fix
-/// round). A request that opened the commitment writes lines of its own from
+/// round) and counted where the host's person is told that pairing is being
+/// refused ([`PairingPolicy::starved`]). A request that opened the
+/// commitment writes lines of its own from
 /// there: its `pair_requested` and its answer, or the `BUSY` of a live session.
 struct HelloAdmission<'a> {
     slot: Option<crate::pairing::InFlight>,
@@ -1948,6 +1950,7 @@ impl Drop for HelloAdmission<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
             drop(slot);
+            self.deps.policy.note_abandoned();
             self.deps.audit.record(AuditEvent::PairAbandoned {
                 device: self.device,
             });
