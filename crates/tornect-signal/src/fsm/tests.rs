@@ -4245,6 +4245,63 @@ async fn bare_hellos_do_not_stop_a_saved_device_from_pairing_again() {
     assert_eq!(host.consent.sas_shown().len(), 2, "the owner was asked");
 }
 
+/// The security review of the follow-ups (a low): a saved device's re-pair
+/// refused because the saved devices' own budget is empty was logged on the
+/// host-wide `RATE_LIMITED` line, the one the strangers' empty bucket writes,
+/// with no device: the owner could not tell that a saved device was refused,
+/// nor which. Only keys this host pins reach that budget, so the refusal is
+/// logged with the device, aggregated per device and window like the other
+/// refusals a key can repeat.
+#[tokio::test]
+async fn a_saved_devices_refused_re_pair_names_the_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, log, audit) = host_with_log(tmp.path(), 20);
+    host.deps.policy = Arc::new(PairingPolicy::new(PairingLimits {
+        saved_burst: 1,
+        saved_refill: Duration::from_secs(3600),
+        ..PairingLimits::default()
+    }));
+    let device = DeviceIdentity::from_seed(&CLIENT_SEED).id();
+    host.trusted.pin(device, "Laptop").unwrap();
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        // A client that lost this host from its own list pairs again.
+        let own = tempfile::tempdir().unwrap();
+        let client = client_side(own.path(), host.identity.id(), CLIENT_SEED);
+        let (a, b) = pipe();
+        let task = spawn_host(a, &host);
+        ended.push(
+            match connect(
+                b,
+                &client.cfg,
+                &client.identity,
+                &client.deps,
+                Intent::PairOnly,
+            )
+            .await
+            {
+                Ok(ClientOutcome::Paired { .. }) => None,
+                Ok(_) => panic!("a session"),
+                Err(HandshakeError::PairRejected { reason, .. }) => Some(reason),
+                Err(e) => panic!("{e}"),
+            },
+        );
+        let _ = task.await;
+    }
+    assert_eq!(ended, [None, Some(pair_reject::RATE_LIMITED)]);
+    audit.flush();
+    let limited: Vec<_> = log
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.detail.as_deref() == Some("RATE_LIMITED"))
+        .map(|r| (r.count, r.distinct, r.peer_device))
+        .collect();
+    assert_eq!(limited, [(Some(1), None, Some(device))]);
+}
+
 /// Finding C (its line in the state machine): since the ban check moved to
 /// `HELLO`, a temp-banned key is refused at every `HELLO` it sends, and the
 /// daily log file keeps every INFO line. Its refusal is on `sessions.log`'s

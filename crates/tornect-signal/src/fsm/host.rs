@@ -2183,8 +2183,12 @@ fn admit_pairing(
         PairRefusal::PeerRateLimited => {
             refuse_pairing(deps, device, declared_name, RATE_LIMITED, false)
         }
+        // Any key can be refused from the strangers' budget, so that line is
+        // host-wide; only a key this host pins reaches the saved devices'
+        // own, so its refusal names the device (aggregated per device and
+        // window, `RejectAggregator::MAX_DEVICE_BUCKETS` at most).
         PairRefusal::HostRateLimited => {
-            refuse_pairing(deps, device, declared_name, RATE_LIMITED, true)
+            refuse_pairing(deps, device, declared_name, RATE_LIMITED, !saved)
         }
     })
 }

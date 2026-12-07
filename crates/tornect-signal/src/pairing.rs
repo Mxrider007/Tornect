@@ -433,7 +433,9 @@ pub enum PairRefusal {
     /// saved devices' own), no more keys can be tracked, or
     /// [`PairingLimits::max_in_flight`] requests are in flight: any key, a
     /// freshly made one included, is refused this way, so its audit line is
-    /// host-wide (`RejectAggregator::note_host_wide`, core-storage-1).
+    /// host-wide (`RejectAggregator::note_host_wide`, core-storage-1). The
+    /// saved devices' own budget is reached only by keys the host pins: that
+    /// refusal's line names the device.
     HostRateLimited,
 }
 
