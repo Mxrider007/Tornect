@@ -559,8 +559,8 @@ const MINGW_RUNTIME: [(&str, &str); 2] = [
     ),
     (
         "x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt",
-        "the mingw-w64 runtime's start-up and support code (crt2.o, libmingw32.a, \
-         libmingwex.a): the notices mingw-w64 asks a statically linked program to carry \
+        "the mingw-w64 runtime's start-up and support code (crt2.o, crtbegin.o, crtend.o, \
+         libmingw32.a, libmingwex.a, libmsvcrt.a): the notices mingw-w64 asks a statically linked program to carry \
          (ZPL-2.1 overall; getopt, gdtoa, parts of the maths library and some string and \
          time functions under their own permissive terms)",
     ),

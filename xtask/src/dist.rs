@@ -46,13 +46,22 @@ const LLVM_MINGW_ASSET_SHA256: &str =
 /// The first line of that release's `x86_64-w64-mingw32-clang --version`.
 const LLVM_MINGW_CLANG: &str = "clang version 23.1.1 \
      (https://github.com/llvm/llvm-project.git 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)";
-/// Its static parts that end up inside `tornect.exe`; BUILD-INFO.txt records their hashes.
-const LLVM_MINGW_LINKED: [&str; 5] = [
+/// Its static files that the link of `tornect.exe` names, so that their code can end up inside
+/// it: the start files and libraries rustc's gnullvm link line passes through llvm-mingw's clang
+/// (seen with `-###` on 2026-12-07; the DLL import libraries are left out), with compiler-rt's
+/// builtins, whose directory is clang's major version (pinned exactly by [`LLVM_MINGW_CLANG`]),
+/// and the `-l:libc++.a` of `.cargo/config.toml`. dist hashes each one and BUILD-INFO.txt
+/// records the hashes.
+const LLVM_MINGW_LINKED: [&str; 9] = [
     "x86_64-w64-mingw32/lib/crt2.o",
+    "x86_64-w64-mingw32/lib/crtbegin.o",
+    "x86_64-w64-mingw32/lib/crtend.o",
     "x86_64-w64-mingw32/lib/libc++.a",
     "x86_64-w64-mingw32/lib/libmingw32.a",
     "x86_64-w64-mingw32/lib/libmingwex.a",
+    "x86_64-w64-mingw32/lib/libmsvcrt.a",
     "x86_64-w64-mingw32/lib/libunwind.a",
+    "lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
 ];
 
 /// What the Linux executable may load: glibc, and the GCC runtime OpenH264's
@@ -1665,19 +1674,8 @@ fn build_info(b: &BuildInfo<'_>) -> anyhow::Result<String> {
     let _ = writeln!(s, "  cargo         {}", b.tools.cargo.trim());
     if p.is_windows() {
         let mingw = b.tools.mingw.as_ref().context("llvm-mingw was probed")?;
-        let _ = writeln!(
-            s,
-            "  C/C++, link   llvm-mingw {LLVM_MINGW_RELEASE} (UCRT, ubuntu-22.04-x86_64 build): \
-             {LLVM_MINGW_CLANG}"
-        );
-        let _ = writeln!(
-            s,
-            "                release asset sha256 {LLVM_MINGW_ASSET_SHA256} (the pin in \
-             docs/DEPENDENCIES.md)"
-        );
-        let _ = writeln!(s, "                linked into the executable:");
-        for (rel, hash) in &mingw.linked {
-            let _ = writeln!(s, "                  {hash}  {rel}");
+        for line in mingw_lines(&mingw.linked) {
+            let _ = writeln!(s, "{line}");
         }
     } else {
         let _ = writeln!(
@@ -1709,6 +1707,27 @@ fn build_info(b: &BuildInfo<'_>) -> anyhow::Result<String> {
         let _ = writeln!(s, "  {hash}  {file}");
     }
     Ok(s)
+}
+
+/// BUILD-INFO.txt's llvm-mingw lines of a Windows zip; `linked` is
+/// [`LlvmMingw::linked`].
+fn mingw_lines(linked: &[(&str, String)]) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "  C/C++, link   llvm-mingw {LLVM_MINGW_RELEASE} (UCRT, ubuntu-22.04-x86_64 build): \
+             {LLVM_MINGW_CLANG}"
+        ),
+        format!(
+            "                release asset sha256 {LLVM_MINGW_ASSET_SHA256}: the pin's name in \
+             docs/DEPENDENCIES.md, not checked by dist, which checks clang's version line above \
+             and hashes the files below"
+        ),
+        "                static files the link names, hashed by dist:".to_owned(),
+    ];
+    for (rel, hash) in linked {
+        lines.push(format!("                  {hash}  {rel}"));
+    }
+    lines
 }
 
 /// `YYYY-MM-DD HH:MM:SS` for seconds since the epoch (UTC).
@@ -2529,6 +2548,51 @@ tornect v0.1.0 (/w/apps/tornect) (*)
     }
 
     /// The toolchain pin here is the one the docs record.
+    /// BUILD-INFO.txt says which llvm-mingw hashes dist checked: the release
+    /// asset's is the pin's name only (dist never sees the archive), and the
+    /// static files the gnullvm link line names, compiler-rt's builtins among
+    /// them, are hashed here (release-tooling-2, item 2).
+    #[test]
+    fn the_llvm_mingw_lines_say_what_was_hashed() {
+        // The static inputs of `rustc --target x86_64-pc-windows-gnullvm` through
+        // llvm-mingw's clang (its `-###` link line, 2026-12-07), and the
+        // `-l:libc++.a` of .cargo/config.toml; the DLL import libraries are
+        // left out.
+        for rel in [
+            "x86_64-w64-mingw32/lib/crt2.o",
+            "x86_64-w64-mingw32/lib/crtbegin.o",
+            "x86_64-w64-mingw32/lib/crtend.o",
+            "x86_64-w64-mingw32/lib/libc++.a",
+            "x86_64-w64-mingw32/lib/libmingw32.a",
+            "x86_64-w64-mingw32/lib/libmingwex.a",
+            "x86_64-w64-mingw32/lib/libmsvcrt.a",
+            "x86_64-w64-mingw32/lib/libunwind.a",
+            "lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+        ] {
+            assert!(LLVM_MINGW_LINKED.contains(&rel), "{rel} is not hashed");
+        }
+        let linked: Vec<(&str, String)> = LLVM_MINGW_LINKED
+            .iter()
+            .enumerate()
+            .map(|(i, rel)| (*rel, format!("{i:064x}")))
+            .collect();
+        let lines = mingw_lines(&linked);
+        let asset = lines
+            .iter()
+            .find(|l| l.contains(LLVM_MINGW_ASSET_SHA256))
+            .unwrap();
+        assert!(asset.contains("not checked by dist"), "{asset}");
+        for (rel, hash) in &linked {
+            let line = format!("                  {hash}  {rel}");
+            assert!(lines.contains(&line), "{line} missing: {lines:#?}");
+        }
+        let head = lines
+            .iter()
+            .position(|l| l.contains("hashed by dist"))
+            .unwrap();
+        assert_eq!(lines.len(), head + 1 + linked.len(), "{lines:#?}");
+    }
+
     #[test]
     fn the_llvm_mingw_pin_matches_the_docs() {
         let root = crate::workspace_root().unwrap();
