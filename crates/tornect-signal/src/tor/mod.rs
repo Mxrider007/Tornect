@@ -34,9 +34,10 @@ pub use crypto_provider::install_crypto_provider;
 pub(crate) use identity::expand_seed as identity_expand_seed;
 pub use identity::{ForgottenIdentity, forget_identity, onion_address_for};
 pub use listener::{
-    ACCEPT_QUEUE_LEN, ACCEPT_TIMEOUT, Admission, CIRCUIT_IDLE_TIMEOUT, MAX_CONCURRENT_HANDSHAKES,
-    MAX_LIVE_CIRCUITS, OnionListener, OnionPhase, OnionStatus, OnionStream, RENDEZVOUS_TIMEOUT,
-    RendezvousLimits, SHUTDOWN_DRAIN, STREAM_WRITE_TIMEOUT,
+    ACCEPT_QUEUE_LEN, ACCEPT_TIMEOUT, Admission, CIRCUIT_IDLE_TIMEOUT, MAX_BEGINS_PER_CIRCUIT,
+    MAX_CONCURRENT_HANDSHAKES, MAX_LIVE_CIRCUITS, MAX_SIGNALING_BEGINS_PER_CIRCUIT, OnionListener,
+    OnionPhase, OnionStatus, OnionStream, RENDEZVOUS_TIMEOUT, RendezvousLimits, SHUTDOWN_DRAIN,
+    STREAM_WRITE_TIMEOUT,
 };
 pub use node::{BootstrapProgress, Isolation, LadderEvent, TorNode, shutdown_runtime};
 
