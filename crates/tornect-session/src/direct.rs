@@ -309,6 +309,7 @@ pub(crate) fn path_counts(stats: &LinkStats) -> PathCounts {
         handshakes_refused: stats.handshakes_refused,
         established: stats.established,
         vpn_mode: stats.vpn.is_some(),
+        stun_no_name: u64::from(stats.gather.stun.no_name),
     }
 }
 
@@ -336,6 +337,7 @@ pub(crate) fn log_given_up(side: &'static str, reason: &'static str, c: &PathCou
         handshakes_refused = c.handshakes_refused,
         established = c.established,
         vpn_mode = c.vpn_mode,
+        stun_no_name = c.stun_no_name,
         "direct path given up"
     );
 }
@@ -590,6 +592,7 @@ mod tests {
         stats.punch.requests_sent = 6;
         stats.validated = 1;
         stats.dialled = true;
+        stats.gather.stun.no_name = 2;
         let counts = path_counts(&stats);
         assert_eq!(
             (counts.os_errors, counts.v4_mapped_sends, counts.validated),
@@ -629,6 +632,7 @@ mod tests {
             "handshakes_refused",
             "established",
             "vpn_mode",
+            "stun_no_name",
         ];
         expected.sort_unstable();
         assert_eq!(names, expected);
@@ -640,6 +644,7 @@ mod tests {
             "gated=5",
             "validated=1",
             "dialled=true",
+            "stun_no_name=2",
         ] {
             assert!(
                 fields.iter().any(|f| f == expected),

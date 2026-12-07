@@ -769,6 +769,7 @@ mod tests {
             "handshakes_refused",
             "established",
             "vpn_mode",
+            "stun_no_name",
         ];
         // `(file, message)`: messages with `{…}`, each read: a monitor's
         // number and count, a refused bind's length, a fixed notice.

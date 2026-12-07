@@ -51,8 +51,10 @@
 //!   host candidate means there is no NAT, and no srflx candidate.
 //! - **DNS** (§5.3): names are resolved in the background, from the app's
 //!   first Tor bootstrap and then every [`DNS_REFRESH`] ± [`DNS_JITTER`]
-//!   ([`StunDns::run`]); a session reads them through [`NetEnv::resolve`],
-//!   which on the real machine answers from the cache. Once a refresh round has completed
+//!   ([`StunDns::run`]; within a minute, [`DNS_RETRY`], while no round has
+//!   had a name answer); a session reads them through [`NetEnv::resolve`],
+//!   which on the real machine answers from the cache. Once a refresh round
+//!   in which a name answered has completed
 //!   ([`StunDns::refreshed`]) a name the cache lacks is an error at once,
 //!   so the resolver never learns when a session starts; only a cold cache
 //!   (no round completed yet, as for the one-shot `connect`) is looked up
@@ -123,6 +125,14 @@ pub const DNS_REFRESH: Duration = Duration::from_secs(600);
 /// The jitter of [`DNS_REFRESH`], drawn uniformly each round.
 pub const DNS_JITTER: Duration = Duration::from_secs(60);
 
+/// The background refresh's next round after a round in which no name
+/// answered, while the cache is still cold (finding premortem-e2e-8): 45 s,
+/// give or take [`DNS_RETRY_JITTER`], instead of [`DNS_REFRESH`].
+pub const DNS_RETRY: Duration = Duration::from_secs(45);
+
+/// The jitter of [`DNS_RETRY`], drawn uniformly each round.
+pub const DNS_RETRY_JITTER: Duration = Duration::from_secs(15);
+
 /// The longest the background refresh, or a cold cache's lookup, waits for
 /// one name: no session waits on it, but a resolver that never answers
 /// must not stop the refresh or hold a task forever.
@@ -170,8 +180,8 @@ pub struct StunDns {
 #[derive(Default)]
 struct Cache {
     names: HashMap<Key, Vec<SocketAddr>>,
-    /// A refresh round has completed since the cache was made or last
-    /// cleared.
+    /// A refresh round in which a name answered (or that listed none) has
+    /// completed since the cache was made or last cleared.
     refreshed: bool,
 }
 
@@ -208,8 +218,9 @@ impl StunDns {
         self.len() == 0
     }
 
-    /// Whether a refresh round has completed since the cache was made or
-    /// last [cleared](Self::clear) (design §5.3). From then on a session
+    /// Whether a refresh round in which a name answered (or that listed no
+    /// name) has completed since the cache was made or last
+    /// [cleared](Self::clear) (design §5.3). From then on a session
     /// never triggers a lookup: a name the cache lacks (it failed in the
     /// round, or was listed after it) waits for the next round. Before,
     /// the cache is cold, and a session may look a name up (the one-shot
@@ -233,8 +244,10 @@ impl StunDns {
     /// them (a resolver that is down for a moment does not empty the cache).
     /// Names no longer listed are forgotten. IP literals and entries without
     /// a valid port are not looked up. Once the round is over the cache is
-    /// [refreshed](Self::refreshed), whatever answered. Returns how many
-    /// names answered.
+    /// [refreshed](Self::refreshed) when a name answered or none was
+    /// listed; a round in which every name failed leaves that as it was, so
+    /// a cache no round has filled stays cold and a session still looks its
+    /// names up (finding premortem-e2e-8). Returns how many names answered.
     pub async fn refresh(&self, entries: &[String], lookup: &Resolver) -> usize {
         let mut listed = Vec::new();
         let mut answered = 0;
@@ -256,12 +269,15 @@ impl StunDns {
         }
         let mut cache = lock(&self.cache);
         cache.names.retain(|k, _| listed.contains(k));
-        cache.refreshed = true;
+        if answered > 0 || listed.is_empty() {
+            cache.refreshed = true;
+        }
         answered
     }
 
     /// The background refresh (design §5.3): a round over `entries()` at
-    /// once, then one every [`refresh_delay`]. `entries` is read at each
+    /// once, then one every [`round_delay`] (within a minute while no round
+    /// has filled the cache, ten minutes after). `entries` is read at each
     /// round, so it can follow the settings: an empty list (STUN off, the
     /// internet direct path off, a bridge in use) asks nothing and
     /// [clears](Self::clear) the cache, which is then cold until the next
@@ -269,12 +285,14 @@ impl StunDns {
     pub async fn run(self, entries: impl Fn() -> Vec<String> + Send + Sync, lookup: Resolver) {
         loop {
             let list = entries();
-            if list.is_empty() {
+            let cold = if list.is_empty() {
                 self.clear();
+                false
             } else {
                 self.refresh(&list, &lookup).await;
-            }
-            tokio::time::sleep(refresh_delay(random_u64())).await;
+                !self.refreshed()
+            };
+            tokio::time::sleep(round_delay(cold, random_u64())).await;
         }
     }
 }
@@ -297,6 +315,21 @@ impl fmt::Debug for StunDns {
 pub fn refresh_delay(draw: u64) -> Duration {
     let span = u64::try_from(DNS_JITTER.as_millis() * 2).unwrap_or(u64::MAX);
     DNS_REFRESH - DNS_JITTER + Duration::from_millis(draw % (span + 1))
+}
+
+/// The wait before the next refresh round for a random `draw` (finding
+/// premortem-e2e-8): [`refresh_delay`] once the cache is
+/// [refreshed](StunDns::refreshed); while a round has left it `cold` (no
+/// name answered), [`DNS_RETRY`] − [`DNS_RETRY_JITTER`] to [`DNS_RETRY`] +
+/// [`DNS_RETRY_JITTER`], to the millisecond. A resolver that keeps failing
+/// is asked no faster than that.
+#[must_use]
+pub fn round_delay(cold: bool, draw: u64) -> Duration {
+    if !cold {
+        return refresh_delay(draw);
+    }
+    let span = u64::try_from(DNS_RETRY_JITTER.as_millis() * 2).unwrap_or(u64::MAX);
+    DNS_RETRY - DNS_RETRY_JITTER + Duration::from_millis(draw % (span + 1))
 }
 
 /// A draw from the OS's random source; 0 when it fails (the round is then
@@ -452,6 +485,10 @@ pub struct StunStats {
     /// name the refreshed cache lacks, a failed or slow lookup, or only
     /// refused addresses).
     pub unresolved: u8,
+    /// Of those, names that gave no address at all: the lookup failed or
+    /// was slow, or the refreshed cache lacks the name (finding
+    /// premortem-e2e-8: a fallback for want of DNS reads as such).
+    pub no_name: u8,
     /// Error responses.
     pub errors: u8,
     /// Success responses whose mapped address was refused (not global
@@ -711,6 +748,9 @@ pub async fn ask_stun(
             Woke::Reply(teed) => client.on_reply(&teed),
             Woke::Resolved(addrs) => {
                 lookup = None;
+                if addrs.is_empty() {
+                    client.stats.no_name = client.stats.no_name.saturating_add(1);
+                }
                 client.take(env, &addrs, Instant::now(), &mut next_server);
             }
             Woke::Timer => {}

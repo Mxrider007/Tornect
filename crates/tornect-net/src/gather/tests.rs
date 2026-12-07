@@ -1296,7 +1296,95 @@ async fn a_refresh_round_replaces_keeps_and_forgets() {
     assert_eq!(dns.get("hung.example", 3478), None);
     assert_eq!(dns.get("gone.example", 3478), None);
     assert_eq!(dns.len(), 2);
-    assert!(dns.refreshed(), "a round completed, whatever answered");
+    assert!(dns.refreshed(), "a round in which a name answered");
+}
+
+/// Finding premortem-e2e-8: a round in which no name answered (the
+/// resolver is not up yet, or only Tor's addresses are let through) leaves
+/// the cache cold, so a session still looks its names up (bounded by
+/// [`DNS_TIMEOUT`]) instead of treating every name as missing for ten
+/// minutes; a later round in which a name answers makes it refreshed. A
+/// list of literals only has nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn a_round_in_which_no_name_answered_leaves_the_cache_cold() {
+    let dns = StunDns::new();
+    let calls = Calls::default();
+    let failing = strings(&["down.example:3478", "hung.example:3478"]);
+    assert_eq!(dns.refresh(&failing, &table(&calls)).await, 0);
+    assert!(!dns.refreshed(), "nothing answered: still cold");
+    assert!(dns.is_empty());
+
+    let answering = strings(&["down.example:3478", "ok.example:3478"]);
+    assert_eq!(dns.refresh(&answering, &table(&calls)).await, 1);
+    assert!(dns.refreshed(), "a name answered");
+
+    assert_eq!(dns.refresh(&failing, &table(&calls)).await, 0);
+    assert!(
+        dns.refreshed(),
+        "a failed later round leaves the state as it was"
+    );
+
+    let literals = StunDns::new();
+    assert_eq!(
+        literals
+            .refresh(&strings(&["64.0.0.50:3478"]), &table(&calls))
+            .await,
+        0
+    );
+    assert!(literals.refreshed(), "no name to wait for");
+}
+
+/// Finding premortem-e2e-8: while a round leaves the cache cold, the next
+/// one is 30 to 60 s away (to the millisecond), not ten minutes; a warm
+/// cache keeps the ten minutes.
+#[test]
+fn a_cold_cache_is_retried_within_a_minute() {
+    let min = Duration::from_secs(30);
+    let max = Duration::from_secs(60);
+    assert_eq!(round_delay(true, 0), min);
+    assert_eq!(round_delay(true, 30_000), max);
+    assert_eq!(round_delay(true, 30_001), min);
+    for draw in [1, 7, 29_999, u64::MAX, u64::MAX / 3] {
+        let delay = round_delay(true, draw);
+        assert!((min..=max).contains(&delay), "{draw}: {delay:?}");
+        assert_eq!(round_delay(false, draw), refresh_delay(draw));
+    }
+}
+
+/// Finding premortem-e2e-8, through the background task: a first round in
+/// which the resolver answered nothing is followed by another within a
+/// minute, which fills the cache; the round after that is ten minutes
+/// away again.
+#[tokio::test(start_paused = true)]
+async fn the_refresh_retries_a_round_that_answered_nothing() {
+    let dns = StunDns::new();
+    let calls = Calls::default();
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inner = table(&calls);
+    let resolver_up = Arc::clone(&up);
+    let resolver: Resolver = Arc::new(
+        move |host: &str, port: u16| -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
+            if resolver_up.load(std::sync::atomic::Ordering::SeqCst) {
+                inner(host, port)
+            } else {
+                Box::pin(async { Err(io::ErrorKind::TimedOut.into()) })
+            }
+        },
+    );
+    let task = tokio::spawn(dns.clone().run(|| strings(&["ok.example:3478"]), resolver));
+    tokio::time::sleep(ms(1)).await;
+    assert!(!dns.refreshed(), "the first round answered nothing");
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        *lock(&calls),
+        ["ok.example"],
+        "a second round within a minute"
+    );
+    assert!(dns.refreshed());
+    tokio::time::sleep(Duration::from_secs(8 * 60)).await;
+    assert_eq!(lock(&calls).len(), 1, "then ten minutes again");
+    task.abort();
 }
 
 /// Design §4: the next round is 10 minutes ± 1 minute away, to the
@@ -1426,6 +1514,7 @@ async fn after_a_refresh_round_a_session_looks_no_name_up() {
         vec![(Duration::ZERO, s1.addr)]
     );
     assert_eq!((report.stats.resolves, report.stats.unresolved), (4, 3));
+    assert_eq!(report.stats.no_name, 3, "finding premortem-e2e-8");
     assert_eq!(env.calls().resolves, 4);
     assert_eq!(lock(&calls).len(), looked_up, "no lookup at session time");
 }
