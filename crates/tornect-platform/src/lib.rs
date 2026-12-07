@@ -107,6 +107,25 @@ pub fn attach_parent_console() {
     win::attach_parent_console();
 }
 
+/// Whether this process's standard error reaches anyone: a console, or a
+/// file or pipe it was redirected to (read after [`attach_parent_console`]).
+/// A window-subsystem `tornect.exe` started by a double-click, the Start
+/// menu or the start at sign-in has none (audit premortem-windows-1).
+#[cfg(windows)]
+#[must_use]
+pub fn error_output() -> bool {
+    win::error_output()
+}
+
+/// Show `text` in one error box titled `title` and wait until it is closed;
+/// `false`, showing nothing, where this process's window station is not
+/// visible (a task that runs whether anyone is signed in or not), where a box
+/// would hold the process for ever (audit premortem-windows-1).
+#[cfg(windows)]
+pub fn show_error_box(title: &str, text: &str) -> bool {
+    win::show_error_box(title, text)
+}
+
 /// This user's profile folder (`FOLDERID_Profile`, `C:\Users\<name>`), from
 /// the OS rather than from the environment, which whoever starts Tornect
 /// controls (review findings E2-2 and F1-4).

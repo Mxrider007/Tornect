@@ -36,6 +36,7 @@ mod prompt;
 mod rotate;
 mod secure_screen;
 mod services;
+mod start_error;
 mod term_block;
 #[cfg(test)]
 mod test_support;
@@ -684,6 +685,17 @@ fn run_internal_step(step: InternalStep) -> i32 {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Audit premortem-windows-1: an error is also said where no console shows
+    // it (a log line and, on Windows, one message box), before the log's
+    // writer stops with `start`.
+    let mut start = start_error::Start::default();
+    let result = run(&mut start);
+    start.report(&result);
+    result
+}
+
+fn run(start: &mut start_error::Start) -> anyhow::Result<()> {
+    start_error::log_panics();
     // Review finding E2-4: before anything can load a DLL by name, run-time
     // loads are restricted to the system directory (never the current
     // directory, `PATH` or this executable's folder).
@@ -714,6 +726,7 @@ fn main() -> anyhow::Result<()> {
         tornect_platform::attach_parent_console();
     }
     let cli = Cli::parse();
+    start.detail = start_error_shown_in_full(cli.command.as_ref());
     host::opt_in_evidence(cli.evidence);
     admin_helper::opt_in_log_identifiers(cli.log_identifiers);
     // The directories come before the log, whose file lives in their log
@@ -727,7 +740,8 @@ fn main() -> anyhow::Result<()> {
         }
         None => Paths::discover()?,
     };
-    let _log_guard = telemetry::init(log_options(&cli, &paths))?;
+    start.log = Some(telemetry::init(log_options(&cli, &paths))?);
+    start.log_dir = telemetry::file_log_on().then(|| paths.log_dir.clone());
 
     let Some(command) = cli.command else {
         if cli.background {
@@ -1249,6 +1263,14 @@ fn retired_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether an error `command` ends with may be shown in full where no
+/// console shows it (audit premortem-windows-1): the window's start, whose
+/// errors are this computer's own. Another command's may quote what a peer
+/// or a link said.
+fn start_error_shown_in_full(command: Option<&Command>) -> bool {
+    matches!(command, None | Some(Command::Gui { .. }))
+}
+
 /// Whether `command` keeps the daily log file (audit core-storage-6): what
 /// runs for long, often with no console to read (a Windows window opened by
 /// a double-click has none): the window (no subcommand, `--background`,
@@ -1471,6 +1493,32 @@ mod tests {
         assert_eq!(shown, std::fs::read_to_string(paths.config_file()).unwrap());
         assert!(shown.contains("192.0.2.7:443"), "{shown}");
         assert_eq!(left.unwrap(), "not Tornect's");
+    }
+
+    /// Audit premortem-windows-1: only the window's start, whose errors are
+    /// this computer's own, shows its error in the start-up box; a command
+    /// that talks to a peer or opens a link someone sent shows the fixed
+    /// sentence only.
+    #[test]
+    fn only_the_windows_start_shows_its_error_in_full() {
+        let link = format!("tornect://{ID}");
+        for (args, full) in [
+            (vec!["tornect"], true),
+            (vec!["tornect", "--background"], true),
+            (vec!["tornect", "gui", "--no-host"], true),
+            (vec!["tornect", "host"], false),
+            (vec!["tornect", "connect", ID], false),
+            (vec!["tornect", "open-link", "--", &link], false),
+            (vec!["tornect", "ping", ID], false),
+            (vec!["tornect", "doctor"], false),
+        ] {
+            let cli = super::Cli::try_parse_from(&args).unwrap();
+            assert_eq!(
+                super::start_error_shown_in_full(cli.command.as_ref()),
+                full,
+                "{args:?}"
+            );
+        }
     }
 
     /// Audit core-storage-6: the window (no subcommand, `--background`,

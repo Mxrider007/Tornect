@@ -64,6 +64,88 @@ pub(crate) fn attach_parent_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Whether what this process writes to its standard error reaches anyone:
+/// a console is attached (`GetConsoleWindow`), or the standard error is a
+/// file or a pipe someone redirected it to (`GetFileType` DISK or PIPE).
+/// Read after [`attach_parent_console`]: attaching replaces a missing
+/// standard handle with the console's. No handle (a window-subsystem
+/// program started by a double-click, the Start menu or the start at
+/// sign-in), a failed one, or a character device without a console (the
+/// `NUL` device) is `false` (audit premortem-windows-1).
+pub(crate) fn error_output() -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::System::Console::{GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE};
+    // SAFETY: plain call; it takes nothing and returns a window handle or null.
+    if !unsafe { GetConsoleWindow() }.is_null() {
+        return true;
+    }
+    // SAFETY: plain call; the handle it returns is the process's own
+    // standard handle, which is not closed here.
+    let err = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if err.is_null() || err == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    // SAFETY: `err` is this process's standard error handle, open for the
+    // call; `GetFileType` only reads its type.
+    let kind = unsafe { GetFileType(err) };
+    kind == FILE_TYPE_DISK || kind == FILE_TYPE_PIPE
+}
+
+/// Show `text` in one error box titled `title` with no owner window
+/// (`MB_TASKMODAL`, the flag Microsoft documents for a caller without a
+/// window handle) and wait until it is closed; `false` without showing
+/// anything when this process's window station is not visible (a task run
+/// "whether the user is logged on or not", Session 0), where a box would
+/// never be seen and would hold the process for ever. Never
+/// `MB_SERVICE_NOTIFICATION`, which shows on a locked desktop.
+pub(crate) fn show_error_box(title: &str, text: &str) -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW, WSF_VISIBLE,
+    };
+    // SAFETY: plain call; the window station handle it returns belongs to
+    // the process and must not be closed.
+    let station = unsafe { GetProcessWindowStation() };
+    if station.is_null() {
+        return false;
+    }
+    let mut flags = USEROBJECTFLAGS {
+        fInherit: 0,
+        fReserved: 0,
+        dwFlags: 0,
+    };
+    let mut needed = 0u32;
+    // SAFETY: `flags` is a writable USEROBJECTFLAGS whose size is passed; the
+    // call writes at most that many bytes, and `needed` is writable.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_FLAGS,
+            (&raw mut flags).cast(),
+            size_of::<USEROBJECTFLAGS>() as u32,
+            &mut needed,
+        )
+    };
+    if read == 0 || flags.dwFlags & (WSF_VISIBLE as u32) == 0 {
+        return false;
+    }
+    let (text, title) = (wide(text), wide(title));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner
+    // window.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND,
+        )
+    };
+    true
+}
+
 /// `s` as a NUL-terminated UTF-16 string.
 pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
