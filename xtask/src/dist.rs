@@ -204,7 +204,7 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
 /// [`preflight`] with this process's environment and cargo home, then the
 /// AVX-512 guard ([`crate::avx512::check`], the precondition of deny.toml's
 /// RUSTSEC-2026-0620 ignore): what dist refuses before it fetches or builds
-/// anything.
+/// anything, and again at the start of each platform's [`build`].
 fn release_preflight(root: &Path) -> anyhow::Result<()> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     preflight(root, &env, crate::cargo_home().as_deref())?;
@@ -1066,6 +1066,10 @@ fn write_licences(
 
 /// `cargo build --locked --release` for the platform, into `target/dist/cargo/`.
 fn build(root: &Path, out: &Path, platform: Platform, tools: &Tools) -> anyhow::Result<PathBuf> {
+    // Again right before this build: a cargo configuration file can change
+    // while the other platform builds, which takes an hour on the build VM
+    // (security review of supply-chain-release-2).
+    release_preflight(root)?;
     let target_dir = out.join("cargo");
     let mut cmd = crate::cargo();
     cmd.args([
