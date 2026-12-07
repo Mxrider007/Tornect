@@ -199,6 +199,7 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
         deny: &deny.version,
         db: &db,
         ignored: &ignored,
+        allow_dirty,
     };
     let tools = Tools::probe(root, &platforms)?;
     let out = root.join(OUT);
@@ -385,6 +386,9 @@ struct Checks<'a> {
     db: &'a crate::AdvisoryDb,
     /// The advisories `deny.toml` ignores, which the check let through.
     ignored: &'a [crate::Ignored],
+    /// `--allow-dirty`: a trial build, which may also package a lyrebird
+    /// whose signature was not checked ([`release_lyrebird`]).
+    allow_dirty: bool,
 }
 
 /// The oldest advisory database dist builds with, in whole days (review note
@@ -665,7 +669,9 @@ fn package(
     checks: &Checks<'_>,
 ) -> anyhow::Result<PathBuf> {
     println!("==> dist {} ({})", platform.name, platform.triple);
-    let fetched = pt::fetch(root, platform.bundle, false)?;
+    let fetched = release_lyrebird(platform.bundle, checks.allow_dirty, |bundle| {
+        pt::fetch(root, bundle, false)
+    })?;
     let built = build(root, out, platform, tools)?;
     let facts = if platform.is_windows() {
         windows_facts(&built)?
@@ -784,6 +790,32 @@ fn package(
     let zip = out.join(format!("{stem}.zip"));
     make_zip(&stage, &stem, &files, &zip)?;
     Ok(zip)
+}
+
+/// lyrebird for one platform through `fetch` (`pt-fetch`'s checks: the
+/// SHA-256 pins, and the signature when `gpg` and `gpgv` are on PATH). A
+/// bad signature is `fetch`'s error; a signature `pt-fetch` could not check
+/// is refused here unless `allow_dirty` (a trial build), so no release zip
+/// says "signature NOT CHECKED" (audit finding supply-chain-release-5).
+/// `pt-fetch` itself still installs such a lyrebird.
+fn release_lyrebird(
+    bundle: pt::Bundle,
+    allow_dirty: bool,
+    fetch: impl FnOnce(pt::Bundle) -> anyhow::Result<pt::Fetched>,
+) -> anyhow::Result<pt::Fetched> {
+    let fetched = fetch(bundle)?;
+    if let pt::Signature::NotChecked(why) = &fetched.signature {
+        ensure!(
+            allow_dirty,
+            "lyrebird's signature was not checked ({why}): a release packages it only after its \
+             signature checked good. Install gpg and gpgv, or pass --allow-dirty for a trial build"
+        );
+        println!(
+            "dist: WARNING: lyrebird's signature was not checked ({why}); BUILD-INFO.txt says so, \
+             and these zips are no release"
+        );
+    }
+    Ok(fetched)
 }
 
 /// Where a zip holds lyrebird: on Linux `pt/lyrebird`, as since the first
@@ -1673,6 +1705,7 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             deny: "cargo-deny 0.20.2",
             db: &db,
             ignored: &ignored,
+            allow_dirty: false,
         };
         let lines = check_lines(&checks, db.epoch).join("\n");
         for i in &ignored {
@@ -1686,6 +1719,52 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             lines.contains("\nignored       RUSTSEC-2023-0071: "),
             "{lines}"
         );
+    }
+
+    /// supply-chain-release-5: a release packages lyrebird only after its
+    /// signature checked good; an unchecked one (no `gpg` or `gpgv` on PATH)
+    /// stops dist unless `--allow-dirty` makes it a trial build, and a bad
+    /// one (pt-fetch's error) stops it either way.
+    #[test]
+    fn a_lyrebird_whose_signature_was_not_checked_is_refused() {
+        let fetched = |signature: pt::Signature| {
+            move |_: pt::Bundle| -> anyhow::Result<pt::Fetched> {
+                Ok(pt::Fetched {
+                    lyrebird: PathBuf::from("/w/target/pt/linux/lyrebird"),
+                    notice: PathBuf::from("/w/target/pt/linux/LICENSE"),
+                    signature,
+                })
+            }
+        };
+        let good = pt::Signature::Good {
+            signer: "1107E3A0F5A1B8BBFE9B5C3D2B4A7E8C9F0D1E2A".to_owned(),
+            made: "2026-11-20".to_owned(),
+            key_expired: None,
+        };
+        let unchecked = pt::Signature::NotChecked("`gpg` and `gpgv` are not both on PATH".into());
+        for platform in [LINUX, WINDOWS] {
+            for allow_dirty in [false, true] {
+                let ok =
+                    release_lyrebird(platform.bundle, allow_dirty, fetched(good.clone())).unwrap();
+                assert_eq!(ok.signature, good);
+            }
+            let err = release_lyrebird(platform.bundle, false, fetched(unchecked.clone()))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("signature was not checked"), "{err}");
+            assert!(err.contains("not both on PATH"), "{err}");
+            assert!(err.contains("--allow-dirty"), "{err}");
+            let trial =
+                release_lyrebird(platform.bundle, true, fetched(unchecked.clone())).unwrap();
+            assert_eq!(trial.signature, unchecked);
+            for allow_dirty in [false, true] {
+                let bad = |_: pt::Bundle| -> anyhow::Result<pt::Fetched> {
+                    bail!("gpgv reported BADSIG")
+                };
+                let err = release_lyrebird(platform.bundle, allow_dirty, bad).unwrap_err();
+                assert!(err.to_string().contains("BADSIG"), "{err}");
+            }
+        }
     }
 
     /// B30: the profile line is read from Cargo.toml (today's file gives the
