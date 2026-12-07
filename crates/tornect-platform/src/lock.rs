@@ -139,12 +139,16 @@ pub(crate) async fn read_hint(bus: &impl crate::logind::Logind, path: &str) -> O
 }
 
 /// Whether a secure Windows screen (the lock screen, Ctrl+Alt+Del, a UAC
-/// prompt) is the input desktop now; `None` when unreadable
-/// (NEEDS-DEVICE(windows)).
+/// prompt) is the input desktop now, or the session is one no one is
+/// connected to (`crate::session::counts_as_locked`: `OpenInputDesktop`
+/// does not fail there); `None` when unreadable (NEEDS-DEVICE(windows)).
 #[cfg(windows)]
 #[must_use]
 pub fn locked_now() -> Option<bool> {
-    crate::helper::secure_desktop_shown()
+    crate::session::counts_as_locked(
+        crate::helper::secure_desktop_shown(),
+        crate::session::current(),
+    )
 }
 
 #[cfg(test)]

@@ -15,6 +15,15 @@
 //! view-only session's viewer is told nothing. The probe is Windows-only
 //! (NEEDS-DEVICE(windows)); the watch and the code are tested here over
 //! fakes.
+//!
+//! A Windows session no one is connected to (a Remote Desktop session whose
+//! window was closed, or one left by switching user) is not a secure screen,
+//! and `OpenInputDesktop` does not even fail there; the watch reads the
+//! session's kind (`tornect_platform::session`) as well, and such a session
+//! is said with its own words ([`NOTICE_AWAY_REMOTE`], [`NOTICE_AWAY`]) and
+//! its own bit, `notice::DISCONNECTED`, which an older viewer ignores (audit
+//! premortem-windows-2). Whether the picture or the input then stop is not
+//! documented, so the words say they may.
 // The hosts start the watch on Windows only; the watch itself is tested on
 // every system.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -34,42 +43,109 @@ pub const NOTICE: &str =
 /// Said when the secure screen is gone again.
 pub const NOTICE_GONE: &str = "The secure Windows screen closed";
 
+/// The host's line while its Remote Desktop session has no client.
+pub const NOTICE_AWAY_REMOTE: &str = "This computer's Remote Desktop session is disconnected: \
+     the picture and input may stop until someone connects to it again";
+
+/// The host's line while its session, not a Remote Desktop one, has no one
+/// connected (switched away from).
+pub const NOTICE_AWAY: &str = "No one is connected to this Windows session (it is not the one \
+     at the computer's screen): the picture and input may stop until someone returns to it";
+
+/// The host's line when someone is connected to its session again.
+pub const NOTICE_BACK: &str = "The Windows session is connected again";
+
+/// What the viewer says from the `DISCONNECTED` bit, which does not tell a
+/// Remote Desktop session from another.
+pub const VIEWER_AWAY: &str = "No one is connected to the other computer's Windows session \
+     (a closed Remote Desktop window, or another user at its screen): the picture and input \
+     may stop until someone connects to it again";
+
 /// How often the input desktop is looked at.
 pub const EVERY: Duration = Duration::from_secs(1);
 
-/// The input desktop: Windows' `OpenInputDesktop`, or a fake in tests.
-pub trait InputDesktop: Send + Sync {
-    /// Whether a secure screen is the input desktop; `None` when that could
-    /// not be read.
-    fn secure(&self) -> Option<bool>;
+/// What the session's screen is, as the watch reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Screen {
+    /// The user's own desktop.
+    #[default]
+    Shared,
+    /// A secure screen: a UAC prompt, Ctrl+Alt+Del, the lock screen.
+    Secure,
+    /// A session no one is connected to; `remote` for a Remote Desktop one.
+    Away {
+        /// A Remote Desktop session.
+        remote: bool,
+    },
 }
 
-/// Windows' input desktop (NEEDS-DEVICE(windows)).
+/// A change of [`Screen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    /// What it was.
+    pub from: Screen,
+    /// What it is now.
+    pub to: Screen,
+}
+
+/// The input desktop: Windows' `OpenInputDesktop` and the session's kind,
+/// or a fake in tests.
+pub trait InputDesktop: Send + Sync {
+    /// What the screen is; `None` when that could not be read.
+    fn screen(&self) -> Option<Screen>;
+}
+
+/// Windows' input desktop and session (NEEDS-DEVICE(windows)).
 #[cfg(windows)]
 pub struct WindowsDesktop;
 
 #[cfg(windows)]
 impl InputDesktop for WindowsDesktop {
-    fn secure(&self) -> Option<bool> {
-        tornect_platform::helper::secure_desktop_shown()
+    fn screen(&self) -> Option<Screen> {
+        reading(
+            tornect_platform::helper::secure_desktop_shown(),
+            tornect_platform::session::current(),
+        )
     }
 }
 
-/// Readings in, changes out: `Some(true)` once when a secure screen
-/// appears, `Some(false)` once when it goes; an unreadable reading changes
-/// nothing.
+/// The screen from the secure-desktop probe's `secure` and the session's
+/// `kind`: a session no one is connected to first (`OpenInputDesktop`
+/// answers there for the next connection's desktop, so `secure` says
+/// nothing of it), else what the probe read.
+#[must_use]
+pub fn reading(
+    secure: Option<bool>,
+    kind: tornect_platform::session::SessionKind,
+) -> Option<Screen> {
+    if kind.disconnected() {
+        return Some(Screen::Away {
+            remote: kind.remote(),
+        });
+    }
+    secure.map(|secure| {
+        if secure {
+            Screen::Secure
+        } else {
+            Screen::Shared
+        }
+    })
+}
+
+/// Readings in, changes out: one change each time the screen becomes
+/// something else; an unreadable reading changes nothing.
 #[derive(Debug, Default)]
 pub struct Watch {
-    shown: bool,
+    shown: Screen,
 }
 
 impl Watch {
     /// The change `reading` makes, if any.
-    pub fn read(&mut self, reading: Option<bool>) -> Option<bool> {
+    pub fn read(&mut self, reading: Option<Screen>) -> Option<Change> {
         match reading {
             Some(now) if now != self.shown => {
-                self.shown = now;
-                Some(now)
+                let from = std::mem::replace(&mut self.shown, now);
+                Some(Change { from, to: now })
             }
             _ => None,
         }
@@ -104,22 +180,34 @@ pub fn on_start(live: &LiveSessions, session: &LiveSession<'_>, windows: bool) {
     }
 }
 
-/// The watch saw a secure screen appear (`shown`) or go during session
-/// `id`: the bit its viewer is told follows, and the line for the host's
+/// The watch saw the screen of session `id` change: the bits its viewer is
+/// told follow (`SECURE_SCREEN` for a secure screen, `DISCONNECTED` for a
+/// session no one is connected to, never both), and the line for the host's
 /// window, terminal and log is returned.
-pub fn on_change(live: &LiveSessions, id: &str, shown: bool) -> &'static str {
-    live.set_notice_bits(id, notice::SECURE_SCREEN, shown);
-    if shown { NOTICE } else { NOTICE_GONE }
+pub fn on_change(live: &LiveSessions, id: &str, change: Change) -> &'static str {
+    live.set_notice_bits(id, notice::SECURE_SCREEN, change.to == Screen::Secure);
+    live.set_notice_bits(
+        id,
+        notice::DISCONNECTED,
+        matches!(change.to, Screen::Away { .. }),
+    );
+    match (change.from, change.to) {
+        (_, Screen::Secure) => NOTICE,
+        (_, Screen::Away { remote: true }) => NOTICE_AWAY_REMOTE,
+        (_, Screen::Away { remote: false }) => NOTICE_AWAY,
+        (Screen::Away { .. }, Screen::Shared) => NOTICE_BACK,
+        (Screen::Secure | Screen::Shared, Screen::Shared) => NOTICE_GONE,
+    }
 }
 
-/// Look at `desktop` every `every` while `live()` holds; `told(true)` when a
-/// secure screen appears, `told(false)` when it goes (and once more at the
-/// end if it was still shown).
+/// Look at `desktop` every `every` while `live()` holds; `told(change)` each
+/// time the screen becomes something else (and once more at the end, back
+/// to [`Screen::Shared`], if it was not).
 pub async fn run(
     desktop: Arc<dyn InputDesktop>,
     every: Duration,
     live: impl Fn() -> bool,
-    told: impl Fn(bool),
+    told: impl Fn(Change),
 ) {
     let mut watch = Watch::default();
     let mut tick = tokio::time::interval(every);
@@ -127,12 +215,12 @@ pub async fn run(
     loop {
         tick.tick().await;
         if !live() {
-            if watch.read(Some(false)).is_some() {
-                told(false);
+            if let Some(change) = watch.read(Some(Screen::Shared)) {
+                told(change);
             }
             return;
         }
-        if let Some(change) = watch.read(desktop.secure()) {
+        if let Some(change) = watch.read(desktop.screen()) {
             told(change);
         }
     }
@@ -144,26 +232,112 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use tornect_platform::session::SessionKind;
+
+    /// The probe's old reading, a secure screen or not, as a [`Screen`].
+    fn secure(reading: Option<bool>) -> Option<Screen> {
+        reading.map(|s| if s { Screen::Secure } else { Screen::Shared })
+    }
+
+    /// A secure screen appearing (`shown`) or going.
+    fn change(shown: bool) -> Change {
+        if shown {
+            Change {
+                from: Screen::Shared,
+                to: Screen::Secure,
+            }
+        } else {
+            Change {
+                from: Screen::Secure,
+                to: Screen::Shared,
+            }
+        }
+    }
 
     #[test]
     fn a_change_is_told_once_and_an_unreadable_desktop_changes_nothing() {
         let mut w = Watch::default();
-        assert_eq!(w.read(Some(false)), None);
+        assert_eq!(w.read(secure(Some(false))), None);
         assert_eq!(w.read(None), None);
-        assert_eq!(w.read(Some(true)), Some(true));
-        assert_eq!(w.read(Some(true)), None);
+        assert_eq!(w.read(secure(Some(true))), Some(change(true)));
+        assert_eq!(w.read(secure(Some(true))), None);
         assert_eq!(w.read(None), None, "unreadable: still shown");
-        assert_eq!(w.read(Some(false)), Some(false));
-        assert_eq!(w.read(Some(false)), None);
+        assert_eq!(w.read(secure(Some(false))), Some(change(false)));
+        assert_eq!(w.read(secure(Some(false))), None);
+    }
+
+    /// premortem-windows-2 / platform-windows-elevation-3: a session no one
+    /// is connected to reads as away, whatever the secure-desktop probe said
+    /// (it answers for the next connection's desktop there), with Remote
+    /// Desktop kept apart; every other kind keeps the probe's reading.
+    #[test]
+    fn a_disconnected_session_reads_as_away_not_as_a_secure_screen() {
+        for probe in [None, Some(false), Some(true)] {
+            assert_eq!(
+                reading(probe, SessionKind::RemoteDisconnected),
+                Some(Screen::Away { remote: true })
+            );
+            assert_eq!(
+                reading(probe, SessionKind::Disconnected),
+                Some(Screen::Away { remote: false })
+            );
+            for kind in [
+                SessionKind::Console,
+                SessionKind::RemoteConnected,
+                SessionKind::Remote,
+                SessionKind::Unknown,
+            ] {
+                assert_eq!(reading(probe, kind), secure(probe), "{kind:?}");
+            }
+        }
+    }
+
+    /// The bits and lines of a session that loses its connection while a
+    /// Control session is shared: its own bit and words, never the secure
+    /// screen's (which name a person who is not there), Remote Desktop named
+    /// only for a Remote Desktop session, and back again.
+    #[test]
+    fn a_disconnected_session_has_its_own_bit_and_words() {
+        use tornect_signal::fsm::host::SessionSink as _;
+        assert_eq!(notice::DISCONNECTED, 0x20);
+        with_session(SessionMode::Control, Elevation::None, |live, session| {
+            let id = session.session_id;
+            on_start(live, session, true);
+            let mut w = Watch::default();
+            let mut tell = |screen| on_change(live, id, w.read(Some(screen)).unwrap());
+            assert_eq!(tell(Screen::Away { remote: true }), NOTICE_AWAY_REMOTE);
+            assert_eq!(live.notice(id), Some(0x03 | 0x20));
+            assert_eq!(tell(Screen::Shared), NOTICE_BACK);
+            assert_eq!(live.notice(id), Some(0x03));
+            assert_eq!(tell(Screen::Secure), NOTICE);
+            assert_eq!(live.notice(id), Some(0x07));
+            assert_eq!(tell(Screen::Away { remote: false }), NOTICE_AWAY);
+            assert_eq!(live.notice(id), Some(0x23), "the secure bit cleared");
+            assert_eq!(tell(Screen::Secure), NOTICE);
+            assert_eq!(live.notice(id), Some(0x07), "the away bit cleared");
+            assert_eq!(tell(Screen::Shared), NOTICE_GONE);
+            assert_eq!(live.notice(id), Some(0x03));
+        });
+        for line in [NOTICE_AWAY, VIEWER_AWAY, NOTICE_BACK] {
+            assert!(!line.contains("secure"), "{line}");
+        }
+        assert!(NOTICE_AWAY_REMOTE.contains("Remote Desktop"));
+        assert!(!NOTICE_AWAY.contains("Remote Desktop"));
+        for line in [NOTICE_AWAY_REMOTE, NOTICE_AWAY, VIEWER_AWAY] {
+            assert!(
+                line.contains("may stop"),
+                "never says it cannot work: {line}"
+            );
+        }
     }
 
     /// A fake desktop that plays a script of readings.
     struct Script(Mutex<Vec<Option<bool>>>);
 
     impl InputDesktop for Script {
-        fn secure(&self) -> Option<bool> {
+        fn screen(&self) -> Option<Screen> {
             let mut s = self.0.lock().unwrap();
-            if s.len() > 1 { s.remove(0) } else { s[0] }
+            secure(if s.len() > 1 { s.remove(0) } else { s[0] })
         }
     }
 
@@ -188,7 +362,7 @@ mod tests {
                     desktop,
                     EVERY,
                     move || live.load(Ordering::SeqCst),
-                    move |c| told.lock().unwrap().push(c),
+                    move |c: Change| told.lock().unwrap().push(c.to == Screen::Secure),
                 )
                 .await;
             })
@@ -268,7 +442,7 @@ mod tests {
             with_session(SessionMode::ViewOnly, Elevation::None, |live, session| {
                 on_start(live, session, windows);
                 assert_eq!(live.notice(session.session_id), None);
-                on_change(live, session.session_id, true);
+                on_change(live, session.session_id, change(true));
                 assert_eq!(live.notice(session.session_id), None);
             });
         }
@@ -311,9 +485,9 @@ mod tests {
                 let id = session.session_id;
                 on_start(live, session, windows);
                 assert_eq!(live.notice(id), Some(start));
-                assert_eq!(on_change(live, id, true), NOTICE);
+                assert_eq!(on_change(live, id, change(true)), NOTICE);
                 assert_eq!(live.notice(id), Some(start | 0x04));
-                assert_eq!(on_change(live, id, false), NOTICE_GONE);
+                assert_eq!(on_change(live, id, change(false)), NOTICE_GONE);
                 assert_eq!(live.notice(id), Some(start));
             });
         }

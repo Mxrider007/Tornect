@@ -42,6 +42,9 @@ pub struct Facts {
     pub admin_grant: bool,
     /// The administrator helper task (Windows).
     pub helper: HelperPresence,
+    /// The kind of Windows session the host runs in (audit
+    /// premortem-windows-2); `Unknown` elsewhere.
+    pub session: crate::session::SessionKind,
 }
 
 /// The rows these facts give; the others stay `Unknown`.
@@ -85,6 +88,8 @@ pub fn rows(facts: &Facts) -> ReadinessSnapshot {
         state @ (KeyState::NotTried | KeyState::Unavailable) => Probe::Fail(state.row().to_owned()),
     };
     snap.consent_indicator = indicator_row(facts.window, facts.indicator_drawn);
+    // A warning off the console, never a refusal (premortem-windows-2).
+    snap.console_owner = crate::session::readiness_probe(facts.session);
     snap.admin_helper = match (facts.admin_grant, facts.helper) {
         (false, _) => Probe::Ok,
         (true, HelperPresence::Registered) => Probe::Ok,
@@ -149,6 +154,7 @@ pub fn facts_now(
         } else {
             HelperPresence::Absent
         },
+        session: crate::session::current(),
     }
 }
 
@@ -202,6 +208,7 @@ mod tests {
             indicator_drawn: None,
             admin_grant: false,
             helper: HelperPresence::Absent,
+            session: crate::session::SessionKind::Unknown,
         }
     }
 
@@ -282,6 +289,7 @@ mod tests {
                             indicator_drawn: None,
                             admin_grant: true,
                             helper,
+                            session: crate::session::SessionKind::RemoteDisconnected,
                         });
                         assert_eq!(snap.host_not_ready_cause(), None);
                     }
@@ -322,6 +330,34 @@ mod tests {
         for drawn in [None, Some(false), Some(true)] {
             f.indicator_drawn = drawn;
             assert_eq!(rows(&f).host_not_ready_cause(), None);
+        }
+    }
+
+    /// premortem-windows-2: the row "Console owner" follows the Windows
+    /// session's kind, a warning in a Remote Desktop session (and in one no
+    /// one is connected to), never a refusal; unknown where it cannot be
+    /// told, as before.
+    #[test]
+    fn the_console_owner_row_follows_the_session_and_never_refuses() {
+        use crate::session::SessionKind;
+        let mut f = facts();
+        assert_eq!(rows(&f).console_owner, Probe::Unknown);
+        f.session = SessionKind::Console;
+        assert_eq!(rows(&f).console_owner, Probe::Ok);
+        for kind in [
+            SessionKind::RemoteConnected,
+            SessionKind::RemoteDisconnected,
+            SessionKind::Remote,
+            SessionKind::Disconnected,
+        ] {
+            f.session = kind;
+            let snap = rows(&f);
+            assert!(
+                matches!(&snap.console_owner, Probe::Warn(text) if !text.is_empty()),
+                "{kind:?}: {:?}",
+                snap.console_owner
+            );
+            assert_eq!(snap.host_not_ready_cause(), None, "{kind:?}");
         }
     }
 

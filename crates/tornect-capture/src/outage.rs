@@ -22,6 +22,14 @@ use crate::{CaptureError, Frame};
 /// does not keep a frozen session for long.
 pub(crate) const OUTAGE_LIMIT: Duration = Duration::from_secs(60);
 
+/// The line a spell's first failed grab writes. It names both causes it may
+/// have on Windows: a secure screen, or a session no one is connected to (a
+/// Remote Desktop window closed, a switched user), where `OpenInputDesktop`
+/// does not fail and nothing else names it (audit premortem-windows-2).
+pub(crate) const UNREADABLE: &str = "the screen cannot be read (a secure Windows screen such as \
+     a UAC prompt or the lock screen, or a Windows session no one is connected to?): the \
+     picture waits";
+
 /// When the grabs began to fail, if they fail now.
 #[derive(Debug)]
 pub(crate) struct Outage {
@@ -63,11 +71,7 @@ impl Outage {
             Err(e) => {
                 let now = Instant::now();
                 let since = *self.since.get_or_insert_with(|| {
-                    tracing::warn!(
-                        error = %e,
-                        "the screen cannot be read (a secure Windows screen, such as a UAC \
-                         prompt or the lock screen?): the picture waits"
-                    );
+                    tracing::warn!(error = %e, "{UNREADABLE}");
                     now
                 });
                 if now.saturating_duration_since(since) >= self.limit {
@@ -164,5 +168,19 @@ mod tests {
     fn the_default_limit_is_a_minute() {
         assert_eq!(Outage::default().limit, Duration::from_secs(60));
         assert_eq!(OUTAGE_LIMIT, Duration::from_secs(60));
+    }
+
+    /// premortem-windows-2: an unreadable screen is not always a secure
+    /// one; the line names a session no one is connected to as well.
+    #[test]
+    fn the_unreadable_line_names_both_causes() {
+        assert!(
+            UNREADABLE.contains("a secure Windows screen"),
+            "{UNREADABLE}"
+        );
+        assert!(
+            UNREADABLE.contains("a Windows session no one is connected to"),
+            "{UNREADABLE}"
+        );
     }
 }

@@ -1360,6 +1360,11 @@ fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into());
         println!("session: {session} ({desktop})");
     }
+    // Audit premortem-windows-2: the console, or a Remote Desktop session.
+    #[cfg(windows)]
+    for line in tornect_platform::session::doctor_lines(tornect_platform::session::current()) {
+        println!("{line}");
+    }
     let desktop = tornect_session::DesktopBackend::detect();
     // A config that does not load is reported below; its grant lines are
     // the defaults'.
