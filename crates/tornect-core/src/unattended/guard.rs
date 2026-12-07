@@ -259,6 +259,34 @@ impl ServerSetupSource for RandomServerSetupSource {
     }
 }
 
+/// Whether a registration upload is one whose record a login can open (§B.8.4.4). The
+/// OPAQUE code lives in `tornect-signal` (`auth::record_from_upload`); core only stores
+/// the 192 bytes, so the guard asks here, on every path that registers: `RegFinish`,
+/// the window's creation and its password change (review note 7 of the first fix
+/// round, §B.8.16 "one mutation guard consulted by UI, IPC, CLI").
+pub trait UploadCheck: Send + Sync {
+    /// `true` when `upload` (192 bytes) deserializes as a registration upload.
+    fn accepts(&self, upload: &[u8]) -> bool;
+}
+
+/// The default [`UploadCheck`] until the host installs the OPAQUE one
+/// (`tornect_signal::unattended::OpaqueUploadCheck`): any 192 bytes pass, as they did
+/// before the check existed. It guards no access: an upload that is no record makes a
+/// grant no login can open (every attempt `NOT_GRANTED`), never one that admits anyone.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AnyUpload;
+
+impl UploadCheck for AnyUpload {
+    fn accepts(&self, _upload: &[u8]) -> bool {
+        true
+    }
+}
+
+/// The `G_PRECONDITION` detail of an upload the [`UploadCheck`] refuses; the upload's
+/// bytes are never in it, nor in the refusal's log line.
+pub const UPLOAD_NOT_A_RECORD: &str =
+    "the registration upload is not a valid OPAQUE record; nothing was changed";
+
 /// Refuses every re-authentication (release builds without a backend).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DenyAllReAuth;
@@ -729,6 +757,7 @@ pub struct MutationGuard {
     history: Arc<dyn AttendedHistory>,
     paired: Arc<dyn PairedDevices>,
     setup: Arc<dyn ServerSetupSource>,
+    upload_check: Arc<dyn UploadCheck>,
     facts: Arc<dyn FactsSource>,
     device_end: Option<Arc<dyn DeviceSessionEnd>>,
     txns: Mutex<Vec<TxnEntry>>,
@@ -753,7 +782,7 @@ impl MutationGuard {
     /// `tornect-platform`'s `LiveFacts` on a host). The attended history defaults to the
     /// store's `sessions.log`, the pairing source to the `trusted-devices.toml` of the
     /// same state directory ([`FilePairedDevices`]), the `ServerSetup` source to
-    /// [`NoServerSetupSource`].
+    /// [`NoServerSetupSource`], the upload check to [`AnyUpload`].
     #[must_use]
     pub fn new(
         store: GrantStore,
@@ -770,6 +799,7 @@ impl MutationGuard {
             history,
             paired,
             setup: Arc::new(NoServerSetupSource),
+            upload_check: Arc::new(AnyUpload),
             facts,
             device_end: None,
             txns: Mutex::new(Vec::new()),
@@ -813,6 +843,13 @@ impl MutationGuard {
     #[must_use]
     pub fn with_server_setup_source(mut self, setup: Arc<dyn ServerSetupSource>) -> Self {
         self.setup = setup;
+        self
+    }
+
+    /// Install the check of registration uploads (the host's: the OPAQUE parse).
+    #[must_use]
+    pub fn with_upload_check(mut self, check: Arc<dyn UploadCheck>) -> Self {
+        self.upload_check = check;
         self
     }
 
@@ -963,6 +1000,27 @@ impl MutationGuard {
                 GuardError::Precondition("device is not paired".into()),
             )
         })
+    }
+
+    /// `G_PRECONDITION` (logged, without the upload's bytes) unless `upload` is 192 bytes
+    /// the [`UploadCheck`] accepts. Every path that registers asks here before its
+    /// dialog, and `RegFinish` before it takes its transaction, which a good upload can
+    /// then still use (review note 7 of the first fix round).
+    fn check_upload(
+        &self,
+        op: &str,
+        by: Actor,
+        device: &DeviceId,
+        upload: &[u8],
+    ) -> Result<(), GuardError> {
+        let why = if upload.len() != super::ipc::UPLOAD_LEN {
+            format!("upload must be {} bytes", super::ipc::UPLOAD_LEN)
+        } else if !self.upload_check.accepts(upload) {
+            UPLOAD_NOT_A_RECORD.to_owned()
+        } else {
+            return Ok(());
+        };
+        Err(self.refuse(op, Some(by), Some(device), GuardError::Precondition(why)))
     }
 
     /// `G_KEYSTORE_LOCKED` (logged, buffered) while the store failed closed on an
@@ -1990,7 +2048,8 @@ impl MutationGuard {
     /// finish that creates a grant with reach or raises one needs a raising `RegStart`
     /// (`G_NEEDS_PASSWORD` otherwise; decision M1-67). The options of a set-password may
     /// carry exactly a raise, and only with `generated`; any other widening goes through
-    /// [`Self::set_options`].
+    /// [`Self::set_options`]. An upload the [`UploadCheck`] refuses is refused first
+    /// (`G_PRECONDITION`, logged), before the transaction is taken.
     #[allow(clippy::too_many_arguments)]
     pub fn reg_finish(
         &self,
@@ -2003,6 +2062,7 @@ impl MutationGuard {
         generated: bool,
     ) -> Result<RegFinishOutcome, GuardError> {
         let op = "reg_finish";
+        self.check_upload(op, by, device, upload)?;
         let Some((raise, declared_generated)) = self.take_txn(device, reg_txn) else {
             return Err(self.refuse(op, Some(by), Some(device), GuardError::NoTxn));
         };
@@ -2045,6 +2105,7 @@ impl MutationGuard {
     ) -> Result<GrantId, GuardError> {
         let op = "create_grant";
         let label = self.require_paired(op, by, device)?;
+        self.check_upload(op, by, device, upload)?;
         let raising = self
             .registration_raises(
                 device,
@@ -2101,6 +2162,7 @@ impl MutationGuard {
                     GuardError::from(StoreError::NoGrant),
                 )
             })?;
+        self.check_upload(op, by, device, upload)?;
         let raising = self
             .registration_raises(
                 device,
@@ -2147,17 +2209,8 @@ impl MutationGuard {
         // §B.8 hard rule 2: grants exist only for SAS-paired devices — checked at the
         // single enforcement point, whatever path led here.
         let pinned_label = self.require_paired(op, by, device)?;
-        if upload.len() != super::ipc::UPLOAD_LEN {
-            return Err(self.refuse(
-                op,
-                Some(by),
-                Some(device),
-                GuardError::Precondition(format!(
-                    "upload must be {} bytes",
-                    super::ipc::UPLOAD_LEN
-                )),
-            ));
-        }
+        // Each entry checked already, before its dialog; here for any path to come.
+        self.check_upload(op, by, device, upload)?;
         let account = self.facts.account();
         let helper_task = self.facts.helper_task();
         // What a raise or a creation with reach needs, judged on the locked store.

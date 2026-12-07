@@ -1380,6 +1380,20 @@ impl tornect_core::unattended::guard::ServerSetupSource for OpaqueServerSetupSou
     }
 }
 
+/// The OPAQUE check of a registration upload the guard makes on every path that
+/// registers (review note 7 of the first fix round): the upload deserializes as a
+/// `RegistrationUpload` and becomes the stored record (`auth::record_from_upload`).
+/// An upload that is no record would make a grant every login is refused at.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpaqueUploadCheck;
+
+impl tornect_core::unattended::guard::UploadCheck for OpaqueUploadCheck {
+    fn accepts(&self, upload: &[u8]) -> bool {
+        <&[u8; auth::sizes::RECORD]>::try_from(upload)
+            .is_ok_and(|upload| auth::record_from_upload(upload).is_ok())
+    }
+}
+
 /// Re-exported so the CLI track can build one without reaching into `auth`.
 pub use crate::auth::{new_server_setup, register_locally};
 
@@ -2785,6 +2799,25 @@ mod tests {
         assert_eq!(failed, vec![Some("disconnected".to_owned())]);
         let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
         assert_accepted(verdict, "the next request");
+    }
+
+    /// Review note 7: the check the host installs in its guard takes a real
+    /// registration upload and nothing else of its length or another.
+    #[test]
+    fn the_opaque_upload_check_takes_a_registration_upload_only() {
+        use tornect_core::unattended::guard::UploadCheck as _;
+        let setup = auth::parse_server_setup(&new_server_setup()).unwrap();
+        let device = DeviceId::from_bytes([0x11; 32]);
+        let (client, request) = auth::PasswordRegistration::start(PW).unwrap();
+        let response =
+            auth::registration_response(&setup, &request, device.public_key_bytes()).unwrap();
+        let ids = auth::identifiers(device.public_key_bytes(), &HOST_PK);
+        let upload = client.finish(PW, &response, ids).unwrap();
+        let check = OpaqueUploadCheck;
+        assert!(check.accepts(&upload));
+        assert!(!check.accepts(&[0xFF; 192]));
+        assert!(!check.accepts(&[0u8; 192]));
+        assert!(!check.accepts(&upload[..191]));
     }
 
     /// Finding B of the review of the first fix round: a PAKE that succeeded

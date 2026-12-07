@@ -2340,6 +2340,105 @@ fn a8_guard_refuses_during_and_within_60s_after_a_remote_session() {
     );
 }
 
+/// Review note 7 of the first fix round: the check that an upload is a registration
+/// record sat in the IPC dispatch only, so the window's creation and password change
+/// stored any 192 bytes and a refused upload left no line. The guard asks its
+/// `UploadCheck` on every path that registers, before any dialog and before `RegFinish`
+/// takes its transaction, and logs the refusal as its others, without the bytes.
+#[test]
+fn a8_the_guard_checks_every_registration_upload_and_logs_the_refusal() {
+    struct NoFfUploads;
+    impl super::guard::UploadCheck for NoFfUploads {
+        fn accepts(&self, upload: &[u8]) -> bool {
+            upload.iter().any(|b| *b != 0xFF)
+        }
+    }
+    let env = Env::new();
+    let store = env.open();
+    let reauth = Arc::new(AllowAllReAuth::default());
+    let guard = MutationGuard::new(
+        store.clone(),
+        reauth.clone(),
+        Arc::new(NoSessionActivity),
+        Arc::new(FixedFacts::linux()),
+    )
+    .with_server_setup_source(Arc::new(RandomServerSetupSource))
+    .with_paired_devices(Arc::new(AllowAllPaired))
+    .with_upload_check(Arc::new(NoFfUploads));
+    guard.master_on(Actor::Ui, &HOST_PK).unwrap();
+    let d = dev(1);
+    let bad = [0xFF; 192];
+
+    let asked = reauth.calls().len();
+    let err = guard
+        .create_grant(Actor::Ui, &d, Preset::MyMachines, &waived(), &bad, false)
+        .unwrap_err();
+    assert_eq!(err.code(), codes::G_PRECONDITION);
+    assert!(store.grant(&d).is_none());
+    assert_eq!(reauth.calls().len(), asked, "a dialog for a broken upload");
+
+    let start = guard.reg_start(Actor::Cli, &d, false, false).unwrap();
+    let finish = |upload: &[u8]| {
+        guard.reg_finish(
+            Actor::Cli,
+            &d,
+            &start.reg_txn,
+            upload,
+            Preset::MyMachines,
+            &waived(),
+            false,
+        )
+    };
+    assert_eq!(finish(&bad).unwrap_err().code(), codes::G_PRECONDITION);
+    assert_eq!(
+        finish(&[0xAB; 100]).unwrap_err().code(),
+        codes::G_PRECONDITION
+    );
+    assert!(store.grant(&d).is_none());
+    finish(&upload()).expect("the transaction outlived the refused uploads");
+
+    let asked = reauth.calls().len();
+    let err = guard
+        .set_password(Actor::Ui, &d, &bad, &GrantOptions::default(), false)
+        .unwrap_err();
+    assert_eq!(err.code(), codes::G_PRECONDITION);
+    assert_eq!(reauth.calls().len(), asked, "a dialog for a broken upload");
+    match &store.grant(&d).unwrap().auth {
+        AuthRecord::Opaque { record } => assert_eq!(record.as_slice(), &upload()[..]),
+        other => panic!("{other:?}"),
+    }
+
+    let refused: Vec<(String, Option<String>)> = env
+        .log_events()
+        .into_iter()
+        .filter(|r| {
+            r.event == SessionEvent::GrantMutationRefused && r.code == Some(codes::G_PRECONDITION)
+        })
+        .map(|r| (r.op.unwrap_or_default(), r.detail))
+        .collect();
+    let not_a_record = Some(format!(
+        "precondition failed: {}",
+        super::guard::UPLOAD_NOT_A_RECORD
+    ));
+    assert_eq!(
+        refused,
+        [
+            ("create_grant".to_owned(), not_a_record.clone()),
+            ("reg_finish".to_owned(), not_a_record.clone()),
+            (
+                "reg_finish".to_owned(),
+                Some("precondition failed: upload must be 192 bytes".to_owned())
+            ),
+            ("set_password".to_owned(), not_a_record),
+        ]
+    );
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    assert!(
+        !text.to_ascii_lowercase().contains("ffffffff"),
+        "the upload's bytes reached the log"
+    );
+}
+
 #[test]
 fn a8_reg_finish_without_a_live_txn_is_g_no_txn() {
     let env = Env::new();
