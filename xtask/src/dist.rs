@@ -202,12 +202,15 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
 }
 
 /// [`preflight`] with this process's environment and cargo home, then the
-/// AVX-512 guard ([`crate::avx512::check`], the precondition of deny.toml's
-/// RUSTSEC-2026-0620 ignore): what dist refuses before it fetches or builds
-/// anything, and again at the start of each platform's [`build`].
+/// toolchain pin ([`crate::toolchain::check`]: rustc and cargo are the release
+/// `rust-toolchain.toml` names) and the AVX-512 guard ([`crate::avx512::check`],
+/// the precondition of deny.toml's RUSTSEC-2026-0620 ignore): what dist refuses
+/// before it fetches or builds anything, and again at the start of each
+/// platform's [`build`].
 fn release_preflight(root: &Path) -> anyhow::Result<()> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     preflight(root, &env, crate::cargo_home().as_deref())?;
+    crate::toolchain::check(root)?;
     crate::avx512::check(root)
 }
 
@@ -216,8 +219,9 @@ fn release_preflight(root: &Path) -> anyhow::Result<()> {
 /// else `~/.cargo`): anything that would change the release build behind
 /// BUILD-INFO.txt, which records Cargo.toml's `[profile.release]`, dist's
 /// rustflags and `.cargo/config.toml`, and builds with the compiler it records
-/// (audit findings B30, supply-chain-release-2). Pure but for reading those
-/// files; [`release_preflight`] gives it the process's environment.
+/// (audit findings B30, supply-chain-release-2), and a `RUSTUP_TOOLCHAIN` that
+/// does not name `root/rust-toolchain.toml`'s release. Pure but for reading
+/// those files; [`release_preflight`] gives it the process's environment.
 fn preflight(
     root: &Path,
     env: &[(String, String)],
@@ -240,7 +244,15 @@ fn preflight(
          supply-chain-release-2). Unset them",
         flags.join(", ")
     );
-    let hazards = crate::avx512::release_env_hazards(env);
+    let mut hazards = crate::avx512::release_env_hazards(env);
+    // A `+toolchain` argument, a `rustup override` or the variable itself reach dist as
+    // RUSTUP_TOOLCHAIN; [`release_preflight`] then compares the compiler's own release.
+    let channel = crate::toolchain::pinned_channel(root)?;
+    let rustup = env
+        .iter()
+        .find(|(name, _)| name == "RUSTUP_TOOLCHAIN")
+        .map(|(_, value)| value.as_str());
+    hazards.extend(crate::toolchain::rustup_problem(&channel, rustup));
     ensure!(
         hazards.is_empty(),
         "a release builds with the rust-toolchain.toml toolchain, not another compiler:\n  {}",
@@ -2396,6 +2408,9 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
         let committed = crate::workspace_root().unwrap().join(".cargo/config.toml");
         fs::copy(committed, root.join(".cargo/config.toml")).unwrap();
+        let toolchain = crate::workspace_root().unwrap().join("rust-toolchain.toml");
+        fs::copy(toolchain, root.join("rust-toolchain.toml")).unwrap();
+        let pinned = crate::toolchain::pinned_channel(&root).unwrap();
         let clean = vars(&[
             ("PATH", "/bin"),
             ("CARGO_BUILD_JOBS", "8"),
@@ -2407,20 +2422,31 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         // this tree's files count.
         let names =
             [base.clone(), base.canonicalize().unwrap()].map(|b| b.to_string_lossy().into_owned());
-        match preflight(&root, &clean, Some(&home)) {
-            Ok(()) => {}
-            Err(e) => {
-                let e = format!("{e:#}");
-                assert!(e.starts_with("a cargo configuration file "), "{e}");
-                assert!(
-                    !e.lines().skip(1).any(|l| {
-                        let l = l.trim();
-                        l.starts_with('$')
-                            || l.starts_with(".cargo/")
-                            || names.iter().any(|n| l.contains(n.as_str()))
-                    }),
-                    "{e}"
-                );
+        // rustup sets RUSTUP_TOOLCHAIN to the full name of the toolchain the file selects.
+        let mut by_rustup = clean.clone();
+        by_rustup.push((
+            "RUSTUP_TOOLCHAIN".to_owned(),
+            format!("{pinned}-x86_64-unknown-linux-gnu"),
+        ));
+        for result in [
+            preflight(&root, &clean, Some(&home)),
+            preflight(&root, &by_rustup, Some(&home)),
+        ] {
+            match result {
+                Ok(()) => {}
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    assert!(e.starts_with("a cargo configuration file "), "{e}");
+                    assert!(
+                        !e.lines().skip(1).any(|l| {
+                            let l = l.trim();
+                            l.starts_with('$')
+                                || l.starts_with(".cargo/")
+                                || names.iter().any(|n| l.contains(n.as_str()))
+                        }),
+                        "{e}"
+                    );
+                }
             }
         }
         let refused = |env: &[(String, String)], needle: &str| {
@@ -2440,6 +2466,17 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS set: ",
             ),
             ("RUSTC", "/o/rustc", "RUSTC=/o/rustc would build"),
+            // A `+1.96.0` argument or `RUSTUP_TOOLCHAIN=1.96.0` reaches xtask as rustup's full name.
+            (
+                "RUSTUP_TOOLCHAIN",
+                "1.96.0-x86_64-unknown-linux-gnu",
+                "RUSTUP_TOOLCHAIN=1.96.0-x86_64-unknown-linux-gnu selects a toolchain other than",
+            ),
+            (
+                "RUSTUP_TOOLCHAIN",
+                "stable",
+                "RUSTUP_TOOLCHAIN=stable selects a toolchain other than",
+            ),
         ] {
             let mut env = clean.clone();
             env.push((name.to_owned(), value.to_owned()));

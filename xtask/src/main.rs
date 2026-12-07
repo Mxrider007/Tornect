@@ -1,6 +1,7 @@
 //! `cargo xtask <command>` — repository automation (`docs/PLAN.md` §D.5).
 //!
-//! * `verify`      — the AVX-512 guard (stable rustc, no target-cpu flags), plan sync, the polkit policy's `auth_self` check,
+//! * `verify`      — the toolchain pin (rustc and cargo are rust-toolchain.toml's release), the
+//!   AVX-512 guard (stable rustc, no target-cpu flags), plan sync, the polkit policy's `auth_self` check,
 //!   forbidden-dependency check, `cargo deny` (offline; the gate fails without
 //!   it), fmt check, clippy `-D warnings` on all targets, tests, docs
 //! * `lint-all`    — fmt check + clippy only
@@ -21,6 +22,7 @@ mod licences;
 mod polkit;
 mod pt;
 mod sha256;
+mod toolchain;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -579,6 +581,7 @@ fn require_cargo_deny(found: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 
 fn verify(root: &Path, extra: &[String]) -> anyhow::Result<()> {
     let no_tests = extra.iter().any(|a| a == "--no-tests");
+    toolchain::check(root)?;
     avx512::check(root)?;
     plan_sync(root)?;
     polkit::check_committed(root)?;

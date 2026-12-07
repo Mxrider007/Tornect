@@ -5,7 +5,9 @@
 //! rustc. So the gate and release builds must use a stable compiler, and must not ask for
 //! AVX-512 codegen or a backend override either (5.0.x: `-C target-cpu=native` on an AVX-512
 //! machine, `--cfg curve25519_dalek_backend`, `--cfg nightly` with RUSTC_BOOTSTRAP). `verify` and
-//! `dist` call [`check`] first; `dist` also reads what this build compiled ([`check_cargo_messages`]).
+//! `dist` call [`check`] before they build, after [`crate::toolchain::check`] (which holds the
+//! compiler to the one release `rust-toolchain.toml` pins; this guard asks only that it be
+//! stable); `dist` also reads what this build compiled ([`check_cargo_messages`]).
 
 use std::path::Path;
 use std::process::Command;
@@ -204,25 +206,7 @@ pub(crate) fn cargo_config_files(
 /// ancestor's `.cargo/config.toml` and `.cargo/config`, and `$CARGO_HOME`'s two), skipping one
 /// that cannot be read (`dist` refuses that first).
 pub fn check(root: &Path) -> anyhow::Result<()> {
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
-    // As curve25519-dalek's build script (rustc_version) asks: `$RUSTC_WRAPPER $RUSTC -vV`.
-    let wrapper = std::env::var("RUSTC_WRAPPER")
-        .ok()
-        .filter(|w| !w.is_empty());
-    let mut probe = match &wrapper {
-        Some(w) => {
-            let mut c = Command::new(w);
-            c.arg(&rustc);
-            c
-        }
-        None => Command::new(&rustc),
-    };
-    let out = probe
-        .arg("-vV")
-        .current_dir(root)
-        .output()
-        .with_context(|| format!("running `{} {rustc} -vV`", wrapper.unwrap_or_default()))?;
-    let rustc_vv = String::from_utf8_lossy(&out.stdout).into_owned();
+    let rustc_vv = rustc_vv(root)?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
@@ -251,6 +235,32 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     }
     println!("avx512 guard: stable rustc, no target-cpu / avx512 / backend flags");
     Ok(())
+}
+
+/// `rustc -vV` of the compiler a cargo run in `root` uses, resolved as curve25519-dalek's build
+/// script (rustc_version) resolves it: `$RUSTC_WRAPPER $RUSTC -vV`, `RUSTC` defaulting to the
+/// `rustc` on `PATH`, run in `root` so that rustup applies the toolchain it selects there
+/// (`RUSTUP_TOOLCHAIN`, a directory override, `rust-toolchain.toml`). [`check`] and
+/// [`crate::toolchain::check`] read the same output.
+pub(crate) fn rustc_vv(root: &Path) -> anyhow::Result<String> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let wrapper = std::env::var("RUSTC_WRAPPER")
+        .ok()
+        .filter(|w| !w.is_empty());
+    let mut probe = match &wrapper {
+        Some(w) => {
+            let mut c = Command::new(w);
+            c.arg(&rustc);
+            c
+        }
+        None => Command::new(&rustc),
+    };
+    let out = probe
+        .arg("-vV")
+        .current_dir(root)
+        .output()
+        .with_context(|| format!("running `{} {rustc} -vV`", wrapper.unwrap_or_default()))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The value of the JSON string `"key":"..."` in one cargo message line (`\\` and `\"` undone).
@@ -373,9 +383,9 @@ pub fn check_cargo_messages(
     Ok((scripts, libs))
 }
 
-/// `dist` builds with the compiler `rust-toolchain.toml` selects through rustup, and records that
-/// one in BUILD-INFO.txt (which probes `rustc` from PATH): `RUSTC` and `RUSTC_WRAPPER` would build
-/// with another one.
+/// `dist` builds with the `rustc` on `PATH` (rustup's proxy, which reads `rust-toolchain.toml`),
+/// the compiler [`crate::toolchain::check`] holds to that file's release and BUILD-INFO.txt
+/// records (`rustc -vV` from `PATH`): `RUSTC` and `RUSTC_WRAPPER` would build with another one.
 pub fn release_env_hazards(env: &[(String, String)]) -> Vec<String> {
     env.iter()
         .filter(|(n, v)| (n == "RUSTC" || n == "RUSTC_WRAPPER") && !v.is_empty())
