@@ -2155,16 +2155,39 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
     }
 
+    /// A new directory under the temporary directory, removed when dropped,
+    /// so a failing test leaves nothing behind. `create_dir` refuses a name
+    /// that is already there instead of reusing it.
+    struct TempTree(PathBuf);
+
+    impl TempTree {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "tornect-xtask-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// supply-chain-release-2: dist reads every file cargo merges, the
     /// ancestors' and `CARGO_HOME`'s (both `config.toml` and `config`), not
     /// only the repository's own; the repository's own may set rustflags.
     #[test]
     fn every_cargo_config_file_cargo_merges_is_read() {
-        let base = std::env::temp_dir().join(format!(
-            "tornect-xtask-cargo-configs-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&base);
+        let tree = TempTree::new("cargo-configs");
+        let base = &tree.0;
         let root = base.join("parent").join("repo");
         let home = base.join("cargo-home");
         for dir in [
@@ -2216,7 +2239,6 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 && found[1].contains("debug-assertions"),
             "{found:?}"
         );
-        fs::remove_dir_all(&base).unwrap();
     }
 
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable
