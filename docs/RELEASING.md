@@ -60,7 +60,13 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    decision in `docs/notes/decisions.md` that the release notes repeat. `v0.1.0-slice.2` has two:
    decision M1-95 (the third blocker's two machines of one LAN and the window's check on a real
    desktop) and decision M1-96 (the background-mode check of the review of step B11); none of them
-   was run, and its notes say so.
+   was run, and its notes say so. `v0.1.0-slice.3` has one, decision M1-123, for the same three
+   runs: the owner's instruction of 2026-12-05, to publish a beta for exactly that test between two
+   machines, is read as the waiver by the session that prepares the release, the owner was told,
+   and it stands unless the owner says otherwise; its notes say that none of the three was run. The
+   rest of the blockers still holds for it: the owner's call on the STUN servers' terms (made
+   2026-10-31; the list is unchanged), and the live STUN check and the parts of the third blocker
+   that the build VM can run, on the release commit with the release's own binary.
 
 ## Steps
 
@@ -199,7 +205,19 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    bytes (`stat -c %s target/dist/*.zip`) and SHA-256 (they equal `SHA256SUMS`);
    `@@NEWEST_VERSIONS_LINUX@@` with the Linux `BUILD-INFO.txt`'s `newest versions` line (step 3);
    `@@ADVISORY_DB_LINE@@` with dist's "advisory check" line; `@@IGNORED_ADVISORIES@@` with its
-   "ignored by deny.toml" lines. Say so if `--allow-old-advisory-db` was used. Bring the body up to
+   "ignored by deny.toml" lines. Say so if `--allow-old-advisory-db` was used. The notes of
+   `v0.1.0-slice.3` carry more markers, each named in its template comment with what fills it:
+   `@@GATE_RESULT@@` (the gate on the release commit, step 1), `@@CI_RUN@@` (CI's run of that
+   commit, per job), `@@SMOKE_LINUX@@` and `@@SMOKE_WINE@@` (step 4), `@@LIVE_STUN@@` (item 9's
+   live STUN check on the release commit), `@@LIVE_B12@@` (the parts of step B12 and of the review
+   of step B11 the build VM runs with the release's Linux binary), `@@UPGRADE_CHECK@@`
+   (`tests/live/upgrade-check.sh` with the published slice.2 binary against the release's),
+   `@@INTEGRATION_REVIEW@@` (the security review of the merged whole: its date, range and
+   verdict), `@@NOT_REVIEWED_LATER@@` (the code commits after the notes' list that no review
+   read) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
+   published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
+   `gh release edit --notes-file`). Its `@@TODO-GROUPS@@` comments mark sentences a fix group
+   still in work would change; the documentation pass after those groups removes them. Bring the body up to
    this commit (what works, the evidence and the known limitations) from the zipped
    `README-release.md`, `docs/PLAN.md` Part C and `docs/VERIFICATION.md`, upgrading nothing (items
    3 and 4), and keep the download-location sentence (item 8). `grep '@@' <notes.md>` must print
@@ -212,8 +230,11 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    target/dist/tornect-<version>-windows-x86_64.zip target/dist/SHA256SUMS`. `<notes.md>` is the
    copy step 4a filled, outside the repository, of the release's template
    `packaging/release/NOTES-v<version>-slice.<N>.md`. The next one is
-   `packaging/release/NOTES-v0.1.0-slice.2.md`; `v0.1.0-slice.1` was never published, and its
-   notes stay in the tree as that slice's record only.
+   `packaging/release/NOTES-v0.1.0-slice.3.md`, the beta: its title on the release page also says
+   "beta" (the owner's wish; `docs/notes/CONTINUATION.md`, NEXT 5), and the tag keeps its form.
+   `v0.1.0-slice.2` was published on 2026-12-01 from `NOTES-v0.1.0-slice.2.md`, and
+   `v0.1.0-slice.1` was never published; both notes stay in the tree as those releases' record
+   only.
 7. Download the three assets from the release page into an empty directory and run
    `sha256sum -c SHA256SUMS` there.
 8. Watch `.github/workflows/advisories.yml` (Advisories). Every day at 06:17 UTC, and when

@@ -12,12 +12,13 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 
 > **Status: pre-release, with no external audit.** Do not rely on it to protect anything yet.
 > Much of it has not yet run on a real desktop, between two real networks or on a Windows
-> desktop: the [release notes](packaging/release/NOTES-v0.1.0-slice.2.md) of the published
-> pre-release and [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
-> `main` is ahead of that pre-release: it holds the dependency updates and the first fixes of an
-> internal audit made before the next one, `v0.1.0-slice.3`, the first meant for a test between
-> two machines ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists every finding
-> and where it stands).
+> desktop: each pre-release's notes on the [releases page](https://github.com/Mxrider007/Tornect/releases)
+> and [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
+> `v0.1.0-slice.2` (2026-12-01) was the first published; `v0.1.0-slice.3`, the beta, is the first
+> meant for a test between two machines, with the dependency updates and the fixes of an internal
+> audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists every finding and where
+> it stands). Its notes are [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md)
+> (the template the release run fills in); whether it is out yet, the releases page says.
 
 ## Features
 
@@ -134,11 +135,13 @@ Download Tornect only from https://github.com/Mxrider007/Tornect/releases, the o
 its release zips and their `SHA256SUMS` are published. A copy offered anywhere else, or a
 download link someone sends with a Tornect ID, may not be Tornect.
 
-Each release has its notes on that page; the notes of the published pre-release are
-[`packaging/release/NOTES-v0.1.0-slice.2.md`](packaging/release/NOTES-v0.1.0-slice.2.md), and
-the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
-The next pre-release, `v0.1.0-slice.3`, is being prepared:
-[`docs/notes/CONTINUATION.md`](docs/notes/CONTINUATION.md) says where that work stands.
+Each release has its notes on that page. Under `packaging/release/` are the templates they are
+made from, with the markers the release run fills: [`NOTES-v0.1.0-slice.2.md`](packaging/release/NOTES-v0.1.0-slice.2.md)
+for `v0.1.0-slice.2`, published on 2026-12-01, and
+[`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md) for `v0.1.0-slice.3`, the
+beta; the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
+Which pre-releases are published, the releases page says;
+[`docs/notes/CONTINUATION.md`](docs/notes/CONTINUATION.md) says where the work stands.
 
 ## How it works
 
