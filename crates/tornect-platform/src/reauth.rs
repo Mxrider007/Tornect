@@ -574,10 +574,24 @@ fn call_error(action_id: &str, text: String) -> ReAuthError {
              the Linux release zip, packaging/polkit/ in the source) to \
              /usr/share/polkit-1/actions/ and restart polkit"
         ))
+    } else if text.contains("org.freedesktop.DBus.Error.ServiceUnknown")
+        || text.contains("org.freedesktop.DBus.Error.NameHasNoOwner")
+    {
+        // The bus answered that nobody owns polkit's name: no dialog can be
+        // raised here, as with no policy file, and nothing failed.
+        tracing::info!(bus = %text, "polkit is not on the system bus");
+        ReAuthError::Unavailable(format!(
+            "{NO_POLKIT}: install and start it, then copy org.tornect.policy (polkit/ in the \
+             Linux release zip) to /usr/share/polkit-1/actions/"
+        ))
     } else {
         ReAuthError::Failed(text)
     }
 }
+
+/// The start of what a host without polkit says.
+#[cfg(target_os = "linux")]
+const NO_POLKIT: &str = "polkit is not running on this host";
 
 #[cfg(target_os = "linux")]
 impl Default for PolkitReAuth {
@@ -998,6 +1012,52 @@ mod tests {
         assert!(detail.ends_with("and restart polkit"), "{detail}");
     }
 
+    /// Whether this machine has a system bus to reach polkit on.
+    #[cfg(target_os = "linux")]
+    fn system_bus() -> bool {
+        std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").is_some()
+            || std::path::Path::new("/run/dbus/system_bus_socket").exists()
+    }
+
+    /// Whether `m` is an answer from the system bus (polkit's, or the bus's
+    /// own that polkit is not there), or, on a machine with no `system_bus`,
+    /// the failed connection.
+    #[cfg(target_os = "linux")]
+    fn told_by_the_bus(m: &str, system_bus: bool) -> bool {
+        m.contains("is not registered")
+            || m.contains(NO_POLKIT)
+            || (!system_bus && m.contains("system D-Bus unavailable"))
+    }
+
+    /// The gate's polkit check (note a of the portal update's security
+    /// review) tells polkit's answer from no answer: where the machine has a
+    /// system bus, only "is not registered" (polkit answered) or "polkit is
+    /// not running" (the bus answered that nobody owns polkit's name) pass;
+    /// a connection that failed passes only where there is no bus at all. A
+    /// bus without polkit is Unavailable with words of its own, not Failed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_gate_tells_polkits_answer_from_no_connection() {
+        let refused = "system D-Bus unavailable: I/O error: Connection refused (os error 111)";
+        assert!(!told_by_the_bus(refused, true), "{refused}");
+        assert!(told_by_the_bus(refused, false), "{refused}");
+        let text = "org.freedesktop.PolicyKit1.Error.Failed: Action org.tornect.grant is not \
+                    registered"
+            .to_owned();
+        match call_error("org.tornect.grant", text) {
+            ReAuthError::Unavailable(m) => assert!(told_by_the_bus(&m, true), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let text =
+            "org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.PolicyKit1 \
+                    was not provided by any .service files"
+                .to_owned();
+        match call_error("org.tornect.grant", text) {
+            ReAuthError::Unavailable(m) => assert!(told_by_the_bus(&m, true), "{m}"),
+            other => panic!("a bus without polkit must read as Unavailable, got {other:?}"),
+        }
+    }
+
     /// Track D S1/S6: a second access-increasing op while a dialog is open is
     /// refused at once — never queued behind a dialog that may outlive the CLI's
     /// wait — and it never reaches D-Bus.
@@ -1038,10 +1098,7 @@ mod tests {
         match p.reauthenticate("create_grant") {
             Err(ReAuthError::Unavailable(m)) => {
                 eprintln!("polkit reported: {m}");
-                assert!(
-                    m.contains("not registered") || m.contains("D-Bus"),
-                    "unhelpful message: {m}"
-                );
+                assert!(told_by_the_bus(&m, system_bus()), "unhelpful message: {m}");
             }
             Err(ReAuthError::Denied) => {
                 panic!("a missing policy file must not be reported as a denied credential")
