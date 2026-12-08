@@ -78,10 +78,11 @@ say in your report which program you used.
    - `log file:`, which names the log files' folder and their names,
      `tornect.<date>.log` (step 13).
 
-   If it says `last-worked=obfs4` or `last-worked=snowflake`, it also says
-   `direct connections: off while Tor uses a bridge` and every session will
-   stay on Tor: see *Where Tor is blocked*.
-   <!-- @@TODO-GROUPS@@ tor, item 2: doctor also says how many starts needed a bridge and that `tornect --bridges off tor-check` resets it -->
+   `last-worked=obfs4` or `last-worked=snowflake` means that a start needed a
+   bridge. If it also says `direct connections: off while Tor uses a
+   bridge`, every session will stay on Tor: the line under it says how many
+   starts in a row needed a bridge (or that an earlier start did) and names
+   the reset, `tornect --bridges off tor-check`: see *Where Tor is blocked*.
    Keep both outputs for your report: `./tornect doctor > doctor.txt`, and on
    Windows `tornect.exe doctor > doctor.txt` (`cmd` can give its prompt back
    before such a file is complete: wait a few seconds before you open it; not
@@ -627,10 +628,11 @@ message and error texts are written as they are and can name a file path, a
 warning of a library Tornect uses (Tor's, for one) can name your Tornect folder
 and the first characters of this computer's Tornect ID, and with `--log debug`
 or `TORNECT_LOG` every library adds its own debug lines, in its own words.
-Rotate ID deletes the log files (today's is emptied), unless the `logs` folder is
-itself a link to another folder: then it leaves them, and does not say so; a file
-it cannot delete (one that another program holds open, for one) stays as well,
-also unsaid. To make it detailed, run `./tornect --log debug` (or
+Rotate ID deletes the log files (today's is emptied), also when the `logs`
+folder is a link to another folder; a file it cannot delete (one that another
+program holds open, for one) stays, and `tornect rotate-id` says how many
+stayed (Rotate ID in the window writes that count only to a terminal it was
+started from, so on Windows it is not seen). To make it detailed, run `./tornect --log debug` (or
 `./tornect host --log debug`); for a window you open by a double-click on
 Windows, add a user environment variable `TORNECT_LOG` with the value `debug`
 (Start menu: "Edit environment variables for your account"), open Tornect, and
@@ -746,8 +748,11 @@ no-path (VPN mode here: …; tornect doctor explains)`.
 Tornect finds its own way to Tor. By default (**Automatic** under "How to
 reach Tor" in Settings › Connection, `bridges = "auto"` under `[tor]` in
 `config.toml`) it tries Tor directly, then the built-in obfs4 bridges, then
-Snowflake, both through the bundled lyrebird, starting with whichever worked
-last time; once a bridge was needed, Tor directly is tried last. "Tor without
+Snowflake, both through the bundled lyrebird. After one start on which Tor
+directly failed and a bridge worked, the next start still tries Tor directly
+first and that bridge second; after two such starts in a row (or with a bridge
+an earlier version remembered), that bridge is tried first and Tor directly
+last. "Tor without
 bridges", "obfs4 bridges" and "Snowflake" use that one way only, and
 `--bridges auto|off|obfs4|snowflake` picks the way for one run. Where the
 built-in bridges are blocked too, get private bridge lines (obfs4, webtunnel or
@@ -758,14 +763,15 @@ snowflake lines the Snowflake ones), and Automatic no longer tries Tor
 directly. A line that does not parse is named by its line number only. Both
 choices apply the next time Tornect starts; `tornect tor-check` reports which
 way reached Tor. While Tor uses a bridge, direct connections are off ("Keeping
-sessions on Tor" above). So with Automatic, one start that needed a bridge (a
-slow or stalled start of Tor directly is enough) keeps every later session on
-Tor: `tornect doctor` then shows `last-worked=obfs4` or `last-worked=snowflake`.
-To have Tor tried directly first again, close Tornect and delete the file
-`tor-transport` in the `state` folder that `tornect doctor` lists under
-`directories:` (that file is what Tornect reads; deleting it has not been tried
-as a reset).
-<!-- @@TODO-GROUPS@@ tor, item 2: a bridge is remembered only after two failures of direct Tor in a row, doctor counts them, and `tornect --bridges off tor-check` is the reset -->
+sessions on Tor" above). So with Automatic, two starts in a row that needed a
+bridge (a host started at login before the network is up, on two boots, is
+enough) keep every later session on Tor, with no expiry: `tornect doctor` then
+shows `direct connections: off while Tor uses a bridge`, and under it how many
+starts in a row needed a bridge. If this network does not block Tor, `tornect
+--bridges off tor-check` checks Tor directly (the network can see that attempt)
+and, if it works, forgets the bridge, so the next start tries Tor directly
+first; it prints only `TOR OK via direct` and does not say that it forgot the
+bridge (this reset has run in tests only).
 The built-in bridges have reached Tor on the build machine, each one forced,
 but not yet on a network that really blocks Tor; on 2026-12-05 a computer
 sharing through Snowflake was reached, and one sharing through the built-in
@@ -1004,8 +1010,9 @@ release notes of this pre-release list each run with its date:
 - A GNOME host must stay unlocked while it shares ("Keep a GNOME host
   unlocked while it shares" above), and a Windows host must stay awake: this
   build does not keep a computer awake (*Windows*).
-- With Automatic, one start of Tor that needed a bridge keeps later sessions
-  on Tor (*Where Tor is blocked*).
+- With Automatic, two starts in a row of Tor that needed a bridge keep later
+  sessions on Tor until `tornect --bridges off tor-check` (*Where Tor is
+  blocked*).
 - Three refused pairings ban a device for an hour or more. No command lifts
   a ban: to lift one, close Tornect on the host, open `trusted-devices.toml`
   in the `state` folder that `tornect doctor` lists under `directories:`

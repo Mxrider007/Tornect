@@ -1,7 +1,11 @@
 <!-- Template: the release run fills the marked fields in a copy outside the repository; this committed file keeps the markers.
      The notes of v0.1.0-slice.3, the beta (docs/RELEASING.md step 4a; the title on the release page says "beta", the tag
-     keeps its form). Written 2026-12-08 for the tree of main at 5b863474. The groups still in work when it was written
-     (r2-host-cli-1, tor, r2-ui, followups-b3, linux-host-1) are not in that tree: each sentence that one of them would
+     keeps its form). Written 2026-12-08 for the tree of main at 5b863474, and brought up to date the same day for
+     groups followups-b3 and tor and the serde_json update (merged by 7a81c31a, 73857aed and 5f39ce7b) and for
+     ee887049. Still pending: r2-host-cli-1, r2-ui and linux-host-1 (in work, expected in the beta) and followups-b4
+     (a small follow-up of followups-b3's review notes on the keystore, in work; in the beta only if it is through its
+     reviews in time); not started, after the beta: r2-host-cli-2 and linux-host-2. The pending groups are not in this
+     tree: each sentence that one of them would
      change, in this file and in the zipped README-release.md, carries right after it an HTML comment that opens with
      the marker TODO-GROUPS between double at-signs, then "<group>, item <n>: <what changes>"; the documentation pass
      that follows their merge removes every one of them (a group not merged in time is left out of the beta, and its
@@ -12,24 +16,27 @@
        prints nothing on the release commit; the zips carry README-release.md as committed), and the notes describe
        the groups the release commit holds;
      - the m2-state blockers: the owner's call on the STUN servers' terms (carried over, decision M1-123), the live STUN
-       check on the release commit, and the Accept demo's runs, of which decision M1-123 waives the three named in it
-       and carries part (1), checkpoint A22's demo of 2026-10-31, over without running it again;
+       check on the release commit, and the Accept demo's runs, of which decision M1-123 waives the three named in it;
+       part (1), checkpoint A22's demo of 2026-10-31, runs again in its four one-VM parts (ROUTE tor no-path or direct
+       internet, tor here-off with --tor-only, tor policy with network.paranoid, none with --no-video) with the
+       release's own Linux binary, beside step B12's parts, into @@LIVE_B12@@ (decision M1-123 as amended);
      - the gate on the release commit (docs/RELEASING.md item 1, step 1), green, and CI's run of that same commit read
        (Gate, Windows lint, the native Windows tests, macOS allowed to fail): the Windows test
-       keystore::tests::first_run_identity_is_created_once_under_contention fails on main until group followups-b3 is
-       merged; if the release commit still fails it, the notes say so where @@CI_RUN@@ stands, and in *Known limitations*;
+       keystore::tests::first_run_identity_is_created_once_under_contention, which failed since d8dada4b, has its fix
+       merged (7a81c31a, group followups-b3) and passed in CI run 48044083470 of the trial branch ci/main-next; main on
+       GitHub is still at b0116371 until the next push; if the release commit fails it, the notes say so where @@CI_RUN@@
+       stands, and in *Known limitations*;
      - the integration security review over the merged whole, its verdict and the commits it read (whether it read
        the documentation commits feb2b9b7 and ae6a03f8 among them), and the code commits after it that no review read;
        drop from *Security reviews*' "Not reviewed" list every commit that review read;
      - `cargo xtask dist` at that commit, both platforms, clean tree, with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
      - the live checks with the release's own Linux binary before the tag: the live STUN check, the parts of step B12
-       and of the review of step B11 that the build VM can run, and tests/live/upgrade-check.sh with the published
+       and of the review of step B11 that the build VM can run, checkpoint A22's four one-VM parts, and tests/live/upgrade-check.sh with the published
        v0.1.0-slice.2 binary (its zip checked against its SHA256SUMS) against the new one;
-     - decision M1-123: the owner told in the conversation, before publishing, that the instruction of 2026-12-05 is
-       read as its waiver (asked in docs/notes/CONTINUATION.md, PENDING OWNER ACTIONS), and no objection from the
-       owner; the date the owner was told, and the owner's answer if there is one, recorded in M1-123's row. Until
-       then the release is not published;
+     - decision M1-123: the owner was told in the session's conversation on 2026-12-08 that the instruction of
+       2026-12-05 is read as its waiver (recorded in M1-123's row), and had not answered when this was written; the
+       release is not published over an objection, and the release run records the owner's answer in M1-123's row;
      - every @@…@@ marker below filled from that run:
        @@COMMIT@@ (the commit BUILD-INFO.txt names), @@SIZE_LINUX@@ / @@SIZE_WINDOWS@@ and @@SHA256_LINUX@@ /
        @@SHA256_WINDOWS@@ (each zip's bytes and SHA-256), @@NEWEST_VERSIONS_LINUX@@ (the Linux BUILD-INFO.txt's
@@ -47,9 +54,9 @@
        profile folder),
        @@LIVE_STUN@@ (cargo test -p tornect-net --test live_stun -- --ignored --nocapture on the release commit: its
        four lines and its result line),
-       @@LIVE_B12@@ (the rows "Step B12: the live checks of design §12.5 Phase B on the dev VM", parts (1) and (2), and
-       "Review of step B11: the live checks after step B12", part (1), with the release's Linux binary: the lines they
-       ask for, or what did not run),
+       @@LIVE_B12@@ (the rows "Step B12: the live checks of design §12.5 Phase B on the dev VM", parts (1) and (2),
+       "Review of step B11: the live checks after step B12", part (1), and "Checkpoint A22: the live Phase A demo on the
+       dev VM", parts (1) to (4), with the release's Linux binary: the lines they ask for, or what did not run),
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
        @@INTEGRATION_REVIEW@@ (the integration security review: its date, the range it read and its verdict, and
@@ -121,16 +128,17 @@ with both keys pinned, on the same local network or across the internet), and ot
 `v0.1.0-slice.2` was published on 2026-12-01 at `4ea8a837`. Since then: the dependency updates of 2026-12-05/06
 and the advisories they answer; an internal audit of the whole program (2026-12-05) and the fixes of its first
 round; a security review of that round (2026-12-06), whose three medium findings were fixed by three follow-up
-groups; and the fix groups release-tooling, release-tooling-2, r2-windows, portal-token and r2-host-cli-3.
+groups; the fix groups release-tooling, release-tooling-2, r2-windows, portal-token and r2-host-cli-3; group
+followups-b3 (lows of the review of group followups-b2: the log file and the keystore's lock on Windows) and group tor
+(a stranger's hold on the host's rendezvous slots, the remembered bridge, the Tor listener's lines); and the update of
+serde_json for three advisories of 2026-12-08.
 <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
-<!-- @@TODO-GROUPS@@ tor, items 1 to 3: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
 <!-- @@TODO-GROUPS@@ r2-ui, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
-<!-- @@TODO-GROUPS@@ followups-b3, items 1 to 6: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", and what it leaves open to "Not verified" and "Known limitations" -->
 <!-- @@TODO-GROUPS@@ linux-host-1, items 1 to 4 and notes a, c to g: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
 Each group of 2026-12-06 to 2026-12-08 was written by an author, then read by a security reviewer and by a second
 reviewer who took each fix away to see its test fail, then corrected where they blocked something
-(`docs/VERIFICATION.md`, sections *The second build VM's fix groups* and *The fix groups merged into `main` on
-2026-12-08*). "VERIFIED (unit)" below means unit, property and in-process tests on the build VM; **nothing in this
+(`docs/VERIFICATION.md`, sections *The second build VM's fix groups*, *The fix groups merged into `main` on
+2026-12-08* and *The groups followups-b3 and tor, and the serde_json update*). "VERIFIED (unit)" below means unit, property and in-process tests on the build VM; **nothing in this
 section has been run between two machines, by a person at a real desktop, or on a Windows desktop**, and a fix for
 Windows has run on Windows at most in CI's tests (*What works live*).
 
@@ -152,7 +160,10 @@ Windows has run on Windows at most in CI's tests (*What works live*).
 | **Direct connections:** after a fallback to Tor, each side that tried writes a `direct path given up` line with counts only (no address, port or ID) to its log file; `tornect doctor` and the `ROUTE` line say when VPN mode is the cause (net-direct-4, net-direct-5); a spent probe target is checked again when the peer's request arrives from it (net-direct-1); on Windows the IPv4 source address of direct sends is left to the system (decision M1-106) | VERIFIED (unit) 2026-12-05/06; between two machines and on Windows NEEDS-DEVICE |
 | **Files:** a folder or file that cannot be shared now says why ("The other computer's account cannot open this folder.", or that it is not in the places the other computer shares) instead of calling it Tornect's own (session-services-1; decision M1-108) | VERIFIED (unit) 2026-12-06; a files session with a slice.2 computer NEEDS-DEVICE |
 | **Unattended access:** a password registration whose upload is not a valid record is refused; while the host cannot write its session log, unattended logins are answered "busy" and start nothing (an attempt whose password was already checked has its line written as soon as the log can be written; one refused before that leaves no line in `sessions.log`, only a warning in the daily log file); a session request whose attempt an unlock of the grant settled meanwhile is answered "busy" instead of starting a session; the emergency stop code never appears in a debug print (unattended-auth-1, -3, signal-protocol-3; the review's finding B; decisions M1-112, M1-113) | VERIFIED (unit) 2026-12-05/07; a live unattended session has never run |
-| **Tor:** Arti 0.49.0 (congestion control always on); lyrebird 0.10.0 from Tor Browser 16.0.3, and a lyrebird 0.8.1 found beside the program is now refused; a host that stops gives Tor at most 500 ms to deliver what it already wrote; the Tor listener's per-request warnings appear at most once a minute per kind, with a count (decisions M1-97, M1-103, M1-114) | Arti and lyrebird VERIFIED 2026-12-05 live on the build VM (*What works live*); the 500 ms drain VERIFIED (unit, and pings) 2026-12-05, a session ended by the host with it NOT RUN; the warnings' limit VERIFIED (unit) 2026-12-07 for the dropped-request warning only: the other eight kinds have no test that fails without their limit |
+| **Tor:** Arti 0.49.0 (congestion control always on); lyrebird 0.10.0 from Tor Browser 16.0.3, and a lyrebird 0.8.1 found beside the program is now refused; a host that stops gives Tor at most 500 ms to deliver what it already wrote; the Tor listener's per-request warnings appear at most once per 10 minutes per kind, with a count of those left out (decisions M1-97, M1-103, M1-114, M1-127) | Arti and lyrebird VERIFIED 2026-12-05 live on the build VM (*What works live*); the 500 ms drain VERIFIED (unit, and pings) 2026-12-05, a session ended by the host with it NOT RUN; the warnings' limit VERIFIED (unit) 2026-12-08, each of the nine kinds by a test of its own |
+| **A stranger and the host's rendezvous slots.** A Tor circuit to the host is now kept only by its signaling stream: one with no open signaling stream is closed 30 s later, even while a picture or services stream is open on it, and one is closed at its third signaling stream or its ninth stream in all. A session from this version or from slice.2 opens one signaling stream and at most four streams, and keeps its circuit for as long as it lasts (tor-embedding-1; decision M1-125) | VERIFIED (unit) 2026-12-08; the three live Tor tests passed on the group's own branch (*What works live*); a long session on Tor's path over real Tor NOT RUN |
+| **The remembered bridge.** With "Automatic", one start of Tor that needed a bridge no longer turns direct connections off: the next start still tries Tor directly first and that bridge second. Only after two starts in a row that needed a bridge (or with a bridge an earlier version remembered) does the bridge go first and direct connections stay off; `tornect doctor` then says so under its `direct connections:` line, with the count and the reset, `tornect --bridges off tor-check` (tor-embedding-2 fixed, premortem-e2e-2 partly; decision M1-126) | VERIFIED (unit) 2026-12-08; the reset and a start with Tor directly blocked once, live, NOT RUN |
+| **The log file and the keystore, after their review.** A day's log file that could not be opened at midnight UTC is tried again at most once a minute, instead of staying closed for the day. A Tornect process stopped while it held the log file's lock (a terminal host suspended with Ctrl+Z) no longer stops the other processes' logging or Rotate ID: they wait at most 100 ms, then go on (on Windows those lines are dropped while the stopped process holds the lock). Rotate ID now deletes the daily log files when the log folder is a link to another folder, and `tornect rotate-id` says how many it could not delete. On Windows, the keystore lets its temporary file's lock go before it renames or links that file into place, so that a second Tornect started at the same moment as the first on a new home does not fail with "another process has locked a portion of the file" (os error 33) (decision M1-124) | VERIFIED (unit, Linux) 2026-12-08; CI's native Windows tests, that race's among them, passed in run 48044083470 (*CI*); on a Windows machine NEEDS-DEVICE(windows) |
 
 ### Dependency updates and the advisories they answer
 
@@ -182,6 +193,14 @@ From `docs/DEPENDENCIES.md` and `docs/audit/2026-12-05/results/dependency-update
   OpenH264's decoder hardening. `polling` is held at 3.11.0 in the lock. Deferred
   until after the beta, each with its reason in `docs/DEPENDENCIES.md`: egui 0.38, `windows-sys` 0.101,
   `parking_lot` 0.13, x11rb 0.14, libloading 0.9.
+- **serde_json 1.0.154 → 1.0.157** (2026-12-08, under decision M1-105), for three advisories of that day's RustSec
+  database, all fixed by 1.0.157: RUSTSEC-2026-0659 concerns deserializing JSON text directly into a map with a
+  boolean key type, which is undefined behaviour when a key begins with a non-ASCII character; RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650 affect only serde_json's `raw_value` feature. Cargo's feature resolution shows no crate in
+  Tornect's build enabling `raw_value`; text searches found no code deserializing JSON into a boolean-keyed map (a
+  search of this kind is not proof). Only that crate's entry in `Cargo.lock` changed; the fuzz crate's own lock
+  moved too (`ee887049`; its targets were not built). The advisories first showed in a CI run of a trial branch,
+  whose gate stopped at the advisory check (*CI*), not in the daily Advisories workflow, which has not run.
 - **What `deny.toml` still ignores** (six advisories, each with a reason; the release run prints them under
   *Files and checks*): RUSTSEC-2023-0071 (rsa: Tornect only verifies RSA signatures, never the private-key
   operations the flaw needs; no fixed version), RUSTSEC-2024-0436 (paste, unmaintained, build time only),
@@ -198,36 +217,45 @@ given to a second reviewer to refute (decision M1-104; `docs/audit/2026-12-05/RE
 findings: 0 critical, 0 high, 17 medium, 54 low and 16 informational**, one of which the second reviewer refuted;
 26 were marked "fix before the beta". Where they stand on 2026-12-08, counted from the "Where it stands" column of
 that README's 87 finding rows by the words each cell starts with (premortem-e2e-3, "the same defect as
-session-media-1: **fixed**", counted as fixed): **26 fixed, 6 partly fixed, 6 done** (closed by the dependency
-updates, or by the fix of the same defect under another id), **26 planned, 16 put off, 4 to disclose, 2 not fixed,
-1 refuted**. "Fixed" there means its author reported a test that failed before the change and passes after it,
+session-media-1: **fixed**", counted as fixed): **28 fixed, 7 partly fixed, 6 done** (closed by the dependency
+updates, or by the fix of the same defect under another id), **23 planned, 16 put off, 4 to disclose, 2 not fixed,
+1 refuted** (counted again after groups followups-b3 and tor, the same way: tor-embedding-1 and -2 fixed,
+premortem-e2e-2 partly fixed). "Fixed" there means its author reported a test that failed before the change and passes after it,
 on the build VM: it does not mean it ran on the platform the finding is about (a Windows fix is NEEDS-DEVICE until
-a Windows desktop runs it). The 26 planned findings are not fixed in the tree these notes describe; two of them,
+a Windows desktop runs it). The 23 planned findings are not fixed in the tree these notes describe; two of them,
 premortem-windows-5 and -6, ask for texts in the zipped README, which `README-release.md` of this pre-release
 carries (its section *Windows*). Every finding marked "to disclose" or "put off", and the planned ones a tester can
 meet, are under *Known limitations*.
 <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 1 to 5: premortem-e2e-8, -10, -7, app-cli-host-1, app-ui-consent-2 and premortem-e2e-6 leave "planned" in the audit README; count again from its table -->
-<!-- @@TODO-GROUPS@@ tor, items 1 and 2: tor-embedding-1, -2 and premortem-e2e-2 leave "planned"; count again -->
 <!-- @@TODO-GROUPS@@ r2-ui, items 1 to 4: app-ui-consent-4, -5, session-services-3 and the window's half of premortem-e2e-5 leave "planned"; count again -->
-<!-- @@TODO-GROUPS@@ followups-b3, item 5: core-storage-4's Windows regression and note 5's lock are fixed in code; say so -->
+core-storage-4's fix (one identity when two first starts race) had a Windows regression, os error 33 in a
+concurrent first start, from the lock that the sweep of the review's note 5 (below) took; group followups-b3 fixed it
+in code, and CI's native Windows test of that race passed (*CI*); it has not run on a Windows machine.
 <!-- @@TODO-GROUPS@@ linux-host-1, items 1 to 3: capture-input-ffi-2, platform-linux-ipc-1 and -3 leave "planned"; count again -->
 
 The security review of the first round of fixes (2026-12-06, `results/integration.json`) asked for changes: three
 medium findings, each a side effect of a fix (A: pairing attempts that never asked could empty the host's pairing
 budget unseen; B: an unattended attempt whose log line could not be written lost it; C: the log file had no byte
-cap). All three are fixed (decisions M1-111, M1-112, M1-114). Of its eleven notes, note 2 (aggregated log lines lose
+cap). All three are fixed (decisions M1-111, M1-112, M1-114), and group followups-b3 fixed four lows of the review
+of the follow-up group followups-b2 (decision M1-124; what stays is under *Known limitations*). Of its eleven notes, note 2 (aggregated log lines lose
 detail, and their 16-bucket cap can hide other devices) was taken by no group, and note 10 (the plan and the
 decisions against the code) was not checked again.
 
 ### When one computer still runs slice.2
 <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 2 to 5: each new value on the wire or on disk (a fallback reason, a refusal reason, the record of a lifted ban) gets a line here saying what a slice.2 computer does with it -->
-<!-- @@TODO-GROUPS@@ tor, item 2: the file `tor-transport` gets a count of failures; say what slice.2 makes of the new file and this build of an old one -->
 <!-- @@TODO-GROUPS@@ linux-host-1, item 1: the new reasons for a locked host and an unanswered dialog travel to the viewer; say what a slice.2 viewer shows -->
 
 - A slice.2 computer that a computer on this pre-release refuses at its first pairing message (the pairing limit
   used up, an earlier attempt of the same device still open, or the device temporarily banned) stops at once with
   "protocol violation E_BAD_STATE: kind" instead of saying it was refused. It does not hang, and nothing is saved
   or changed; on this pre-release the same device says which refusal it was.
+- `tor-transport-failures`, a new file beside `tor-transport` in the state folder, counts the starts in a row that
+  needed a bridge. A slice.2 program on the same home reads `tor-transport` as before and ignores the new file. This
+  build reads a `tor-transport` that names a bridge with no count of its own (as slice.2 writes it) as two such
+  starts, so a bridge slice.2 remembered stays first, and direct connections off, until `tornect --bridges off
+  tor-check` (*Known limitations*).
+- A slice.2 viewer opens the same Tor streams as this version, within the host's new limit of 2 signaling and 8
+  streams per circuit (read from slice.2's code, not run against the old binary).
 - `sessions.log` gets two new lines (`pair_rejected` with the detail `NO_PAIR_REQUEST`, `session_denied` with
   `UNPAIRED`); slice.2's reader accepts them by its code (read, not run against the old binary).
 - `sessions.log.lock`: a slice.2 process writing to the same home beside this build takes no lock and can still fork
@@ -261,7 +289,7 @@ desktop.
 | What | Evidence |
 |---|---|
 | Tor directly, through obfs4 bridges and through Snowflake; pairing, an attended session and `tornect panic` from the command line; the test card and the real Wayland desktop over Tor (2.7–3.1 pictures a second for 3538×1918); Wayland capture and pointer injection through the RemoteDesktop portal; a pairing request from one window to another, accepted by the host (the requesting window's code check ran out unanswered, so it pinned nothing; a pairing completed on both sides and a session between the windows: not yet performed) | live, 2026-09-21 to 2026-09-24 |
-| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`: checkpoint A22's demo on a debug build of `ef4ea16a`, part (1) of the release rules' third blocker, carried over for this release and not run again with its binary, decision M1-123); each of the four default STUN servers answering (`srflx`, at `3bad7b18`) | live, 2026-10-31 |
+| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`: checkpoint A22's demo on a debug build of `ef4ea16a`, part (1) of the release rules' third blocker, run again with this release's binary below, decision M1-123); each of the four default STUN servers answering (`srflx`, at `3bad7b18`) | live, 2026-10-31 |
 | With slice.2's own Linux binary: the host's `NOTICE` line, the question's `note:` line and `ROUTE direct internet` through the VM's router; through obfs4 bridges no `NOTICE`, `ROUTE tor policy`; no STUN name looked up before Tor was ready, none through obfs4, none from the window at its first-run question | live, 2026-12-01 (`docs/VERIFICATION.md`, *The release `v0.1.0-slice.2`*) |
 
 **Linux (x86_64), this work**
@@ -274,10 +302,11 @@ desktop.
 | The daily log file: a host's file at the default level held no Tornect ID, fingerprint or home path; `--no-log-file` kept none; under `umask 0002` the file was still mode 600; `tornect rotate-id --yes` printed "deleted this computer's daily log files, which could name the old ID (2 file(s))" and left today's file empty | live on test homes, 2026-12-05 (the first build VM) and 2026-12-07 (the second build VM) |
 | The window after the dependency refresh (`gui --no-host`, 25 s on Wayland, the GL backend on the VMware adapter); the loopback demo (149 pictures in 10 s, end-to-end 19.2 ms median; the software encoder misses §B.7's hardware target, as before) | live, 2026-12-06, the first build VM |
 | The four default STUN servers, each `srflx` (`every_default_stun_server_answers`), at `a7230105`; four tests against the real system bus under zbus 6.6.0 (polkit's own answer "polkit action `org.tornect.grant` is not registered on this host", the polkit revocation, the logind lock hint, the logind fake through a real bus) | live, 2026-12-07, the second build VM |
+| The three live Tor tests with group tor's fixes, on its own branch: `3 passed; 0 failed`, every client of the backpressure test served (`0 Tor-side connect failure(s) retried`), port 4003 destroying the circuit and its streams, pings 382, 382 and 402 ms; again on the head of its follow-ups (`3 passed; 0 failed`) | live over Tor, 2026-12-08, the second build VM (not on a merge) |
 | The gate's refusal of another compiler: `RUSTUP_TOOLCHAIN=1.96.0 cargo xtask verify` stopped before any step, naming Rust 1.96.0 and issue 158206 | live, 2026-12-08, the second build VM |
 | This release's Linux zip, unpacked: @@SMOKE_LINUX@@ | the release run (`docs/RELEASING.md` step 4) |
 | The live STUN check on this release's commit: @@LIVE_STUN@@ | the release run, on the build VM |
-| The live checks of step B12 and of the review of step B11 with this release's Linux binary, two homes on the build VM: @@LIVE_B12@@ | the release run, on the build VM |
+| The live checks of step B12, of the review of step B11 and checkpoint A22's four one-VM parts with this release's Linux binary, two homes on the build VM: @@LIVE_B12@@ | the release run, on the build VM |
 | The upgrade and mixed-version check, the published slice.2 binary against this release's Linux binary: @@UPGRADE_CHECK@@ | the release run, on the build VM |
 
 **Windows (x86_64)**
@@ -287,7 +316,7 @@ desktop.
 | Cross-built with llvm-mingw 20260908; `tornect.exe` imports only DLLs Windows ships (dist reads its import table) | the release run's `cargo xtask dist` |
 | This zip's `tornect.exe` under Wine, which is not Windows: @@SMOKE_WINE@@ | the release run (`docs/RELEASING.md` step 4) |
 | This zip's `tornect.exe` on GitHub's Windows Server 2025 runner (`--version`, `id`, `doctor`): @@RELEASE_SMOKE_RUN@@ | the release smoke test, when this page is published |
-| tornect-core's Windows test binary (built from Linux for `x86_64-pc-windows-gnullvm`) under Wine: the keystore's first-start contention test passed 7 times of 7 at `b0116371` (the test that fails on GitHub's Windows runner, below; Wine does not reproduce that failure) | the build VM, recorded 2026-12-08 |
+| tornect-core's Windows test binary (built from Linux for `x86_64-pc-windows-gnullvm`) under Wine: the keystore's first-start contention test passed 7 times of 7 at `b0116371` (the test that failed on GitHub's Windows runner until group followups-b3's fix, below; Wine does not reproduce that failure) | the build VM, recorded 2026-12-08 |
 | The workspace's tests built natively (msvc) on GitHub's Windows runner | not live: no Windows desktop and no session; which ran and which passed: *CI* below |
 | The window, GDI capture, `SendInput`, Arti 0.49 and the onion service, `lyrebird.exe` 0.10.0, the log file in `%LOCALAPPDATA%`, the start-up box, the Remote Desktop readings, the panic key's hook and hot key, the named pipe, the "Tornect: sharing" window, the firewall's question, SmartScreen and Smart App Control, the install in Program Files, Task Scheduler, the secure credential prompt, UAC, the restricted DLL search | NEEDS-DEVICE: **never run on a Windows desktop** |
 
@@ -304,16 +333,23 @@ in `e122a7af`); run 47721184545 on `a7230105` succeeded. Run 47776879282 on `b01
 2026-12-07 merged): the Linux gate green as a whole (`verify: all gates green`, 3067 passed, 0 failed, 23 ignored),
 the Windows lint passed, and **the native Windows tests failed in one test** (2863 passed, 1 failed, 12 ignored):
 `keystore::tests::first_run_identity_is_created_once_under_contention`, "The process cannot access the file because
-another process has locked a portion of the file. (os error 33)": since `d8dada4b` the keystore holds the lock on
-its temporary file while it renames or links that file into place, and on Windows the lock follows the file. The same
+another process has locked a portion of the file. (os error 33)": since `d8dada4b` the keystore held the lock on
+its temporary file while it renamed or linked that file into place, and on Windows the lock follows the file. The same
 job ran the named-pipe endpoint's tests natively (the ten `ipc::pipe_rules` tests and
 `host::tests::ipc_panic_ends_a_live_session`), which passed. A trial branch with that lock let go before the rename
 and the link passed every job but macOS (which may fail), the native Windows tests included (run 47783158521); the
-branch was deleted, and the reviewed fix is in work, not in the tree these notes describe.
-<!-- @@TODO-GROUPS@@ followups-b3, item 5: the keystore's lock is let go before the rename and the link; say that the fix is in and which run passed it -->
-When these notes were written, no CI run of the merges of 2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) was
-recorded: until then, the Windows code of release-tooling-2, r2-windows, portal-token and r2-host-cli-3 had been
-compiled for Windows only by the gnullvm lint. CI's run of this release's commit, which holds those merges:
+reviewed fix, `3a89d6cd` of group followups-b3, is in the tree these notes describe (merged by `7a81c31a`). The merges
+of 2026-12-08 ran in CI on a trial branch, `ci/main-next`, which carried `main`'s state (`main` itself was not
+pushed). Run 48030430038 on `5b863474` (the merges `11260ae1`, `0dcade00` and `f695fc93`): the Linux gate stopped at
+the advisory check, on the three advisories of that day against serde_json 1.0.154 (fixed since, *Dependency
+updates*), so its tests did not run there; the Windows lint passed; the native Windows tests: 2913 passed, 1 failed
+(the keystore test above, whose fix that commit did not hold), 12 ignored, every test that group r2-windows added
+among the passed; macOS 2911 passed, 46 failed (the 44 failures known before and two timing tests in files that did
+not change), 11 ignored. Run 48044083470 on `7a81c31a` (with group followups-b3): **the native Windows tests passed**,
+2920 passed, 0 failed, 12 ignored, the keystore's contention test among them; the Windows lint passed; the Linux gate
+stopped at the advisory check again; macOS 2920 passed, 46 failed (the same 46), 11 ignored. Run 48051278786 on
+`ee887049` (with group tor and the serde_json update) was running when these notes were brought up to date
+(`docs/VERIFICATION.md` records it). CI's run of this release's commit:
 @@CI_RUN@@
 
 **The gate.** The last whole run of `cargo xtask verify` on the build VM recorded in the ledger is on the merge
@@ -321,7 +357,13 @@ compiled for Windows only by the gnullvm lint. CI's run of this release's commit
 step, which `cbfa5118` corrected (one comment line); on `cbfa5118` the documentation step, the format check, the lint
 and the Windows lint passed, the tests were not run again. No whole run of the workspace's tests on the merged tree of
 2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) was recorded when these notes were written, on the build VM or in CI:
-each group's lane ran its own suite before its merge. On this release's commit: @@GATE_RESULT@@
+each group's lane ran its own suite before its merge. Since then: the gate has not run as one command on any
+commit of 2026-12-08 on the build VM; its parts ran on the merges (on `f695fc93` clippy, the Windows lint, the
+documentation step and xtask's tests; on `5b863474` the whole test suite once outside the gate, 3136 passed, 0 failed,
+26 ignored; on `7a81c31a` clippy, the Windows lint, the documentation step, xtask's tests and tornect-core's, 408
+passed; on `73857aed` the same without tornect-core's, while its run of the Tor and doctor tests was stopped by the
+build VM's out-of-memory daemon and not run again; on `5f39ce7b`, `d889ab9e` and `ee887049` nothing beyond the lanes'
+runs on their own heads). On this release's commit: @@GATE_RESULT@@
 
 ## Not verified
 
@@ -342,8 +384,9 @@ each group's lane ran its own suite before its merge. On this release's commit: 
 - **Anything on a Windows desktop** (Windows 10 or 11, at a person's screen), and any session between a Linux and a
   Windows machine. Everything this work changed for Windows has run at most as CI's tests on GitHub's Windows
   Server runner (*CI*, this release's run included), never on a Windows desktop: the start-up box, the Remote Desktop readings and the
-  viewer's line, the panic key's system hot key, the square indicator, the log file and its lock, the keystore's lock
-  (whose native test fails, *CI* above), <!-- @@TODO-GROUPS@@ followups-b3, item 5: the keystore's lock is let go before the rename and the link; say which CI run passed its test --> `sessions.log.lock` through `LockFileEx`, the dual-stack socket's IPv4 source, Arti 0.49
+  viewer's line, the panic key's system hot key, the square indicator, the log file and its lock (a lock held
+  by another process, the purge through a junction), the keystore's lock (whose native test passed in CI run
+  48044083470, *CI* above; two first starts on a Windows machine not run), `sessions.log.lock` through `LockFileEx`, the dual-stack socket's IPv4 source, Arti 0.49
   and `lyrebird.exe` 0.10.0, netdev 0.48.1's interface list, arboard 3.7.0, wgpu 30.0.2 on DX12, keyring-core 1.1.0
   with the Credential Manager, and mio 1.2.5's rewritten named pipes under `tornect panic` (their unit tests passed
   on the runner). Each has a NEEDS-DEVICE(windows) row and a recipe in `docs/VERIFICATION.md`.
@@ -366,8 +409,14 @@ each group's lane ran its own suite before its merge. On this release's commit: 
 - **Finding A's fix live** (pairing attempts that never ask, over real Tor): it needs a client that sends bare
   first messages; unit and state-machine tests only.
 - **The fuzz campaigns:** none ran in this work (the build VM has no nightly compiler); the fuzz targets have not
-  been built on the fuzz lock re-seeded on 2026-12-06, and the `probe` target, edited on 2026-12-05, has never been
-  built.
+  been built on the fuzz lock re-seeded on 2026-12-06, nor since its serde_json entry moved to 1.0.157 (`ee887049`),
+  and the `probe` target, edited on 2026-12-05, has never been built.
+- **The Tor fixes live, as their reviews asked:** a session on Tor's path of 5 minutes or more over real Tor, one with
+  a first pairing whose viewer waits at its code check, `tornect --bridges off tor-check` as a live reset of a
+  remembered bridge, and a start with Tor directly blocked once: not run. The three live Tor tests ran on the group's
+  own branch, not on a merge.
+- **The log file's lock live:** a host and `tornect rotate-id --yes` of one home while another process holds the
+  day's file (Linux and Windows), and on Windows Rotate ID's count in a window started from the Start menu: not run.
 - **A build with a compiler newer than 1.96.1** (the review of the compiler pin asked for one with 1.100.1).
 - **The plan's §B.8.16 checklist** against the amended text of the panic key and `PONG` bit 0x20 (asked for by the
   second reading of group r2-windows): not run.
@@ -546,13 +595,16 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   the public obfs4 bridges was not proven on 2026-12-05 (*What works live*); Snowflake worked end to end that day.
   Seen on 2026-12-01 with slice.2's binary: a host through obfs4 not reachable within 30 minutes (Arti: "Too many
   preemptive onion service circuits failed"), then reachable after a restart.
-- **A bridge, once needed, stays first:** with "Automatic", a start that needed a bridge makes Tornect try that
-  bridge first and Tor directly last on every later start, and while Tor uses a bridge, direct connections are
-  off, so every session stays on Tor (tor-embedding-2, premortem-e2e-2, planned). `tornect doctor` shows it as
-  `last-worked=obfs4` or `snowflake` and `direct connections: off while Tor uses a bridge (…)`; deleting the file
-  `tor-transport` in the state folder `tornect doctor` lists, while Tornect is closed, makes the next start try Tor
-  directly first (what the code reads; not tried as a reset).
-  <!-- @@TODO-GROUPS@@ tor, item 2: a bridge is remembered only after two failures of direct Tor in a row, doctor says how many starts needed one, and `tornect --bridges off tor-check` is the reset -->
+- **Two starts in a row that needed a bridge put the bridge first:** with "Automatic", one slow start no longer
+  does this (tor-embedding-2, fixed), but after two starts in a row on which Tor directly failed and a bridge worked,
+  for example a host started at login before the network is up on two boots, or with a bridge an earlier version
+  remembered, Tornect tries that bridge first and Tor directly last on every later start, with no expiry and no
+  periodic retry; while Tor uses a bridge, direct connections are off, so every session stays on Tor
+  (premortem-e2e-2, partly fixed). Only `tornect doctor` says so, not the terminal host or the window. After the
+  first start, run `tornect doctor`. If its `direct connections:` line says off while Tor uses a bridge, the line
+  under it says how many starts in a row needed a bridge. If your network does not block Tor, `tornect --bridges off
+  tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge; it prints
+  only `TOR OK via direct` and does not say that it forgot it (the reset has run in tests only).
 - **A failed first lookup of the STUN servers' names** counts as done, so for about 10 minutes no session learns
   this computer's public address from a STUN server, and a session across the internet falls back to Tor, with no
   log line (premortem-e2e-8, planned).
@@ -589,11 +641,14 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **A viewer that vanished keeps the host "in a session" for up to 90 s;** reconnecting at once gets "The host is
   busy (in a session, or asked too often); try again later." (premortem-e2e-7, planned).
   <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 3: a request from the same device replaces its own vanished session, and the BUSY words change -->
-- **A stranger who knows the ID can hold a rendezvous slot** for the host's whole life by opening a new stream
-  within every 30 s; 64 such slots lock everyone out (tor-embedding-1, planned). A stranger can also hold signaling
-  slots before the first message, by opening streams that send nothing for 30 s each (app-cli-host-4, partly
-  fixed: after that message a stranger holds at most 8 of the 64).
-  <!-- @@TODO-GROUPS@@ tor, item 1: a stream that has proved nothing no longer keeps a circuit alive, and a circuit has a lifetime budget of streams -->
+- **A stranger who knows the ID can hold a rendezvous slot for minutes,** no longer for the host's whole life: a
+  circuit closes 30 s after its last signaling stream, and at its third signaling stream or ninth stream
+  (tor-embedding-1, fixed), so one rendezvous holds a slot at most 460 s when its streams are answered at once (480 s
+  if each answer could be slowed to its 10 s limit, which nobody has shown), and keeping all 64 slots full takes
+  about 0.14 rendezvous a second. The terminal host's and the window's lines about a stranger's refused or unproven
+  streams are capped only by that budget, 8 per rendezvous, not per hour. A stranger can also hold signaling slots
+  before the first message, by opening streams that send nothing for 30 s each (app-cli-host-4, partly fixed: after
+  that message a stranger holds at most 8 of the 64).
 - **The terminal host (`tornect host`),** planned (group r2-host-cli-2, not started before the beta): it handles
   only Ctrl-C (SIGINT), so `kill`, a logout or closing the terminal tab ends it with no goodbye, no session-end
   record and its router mapping left open (app-cli-host-3); run as a background job (`&`) it is stopped whole at
@@ -637,26 +692,35 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   been run on Windows.
 
 **The log file and the keystore**
-- Someone who can reach the host's onion service can use up the warnings' part of the log file's daily reserve;
-  Tornect's own warnings are then dropped until midnight UTC (its errors still have room).
-  <!-- @@TODO-GROUPS@@ tor, item 3: the listener's warnings are throttled so that all of them together stay under half of that reserve -->
-- If the log folder is a link to another folder, Rotate ID does not delete the log files, and says nothing about
-  it.
-  <!-- @@TODO-GROUPS@@ followups-b3, item 3: the purge follows a folder link and reports files it could not delete -->
-- If the day's log file cannot be opened at midnight UTC, nothing is logged to the file until the next day.
-  <!-- @@TODO-GROUPS@@ followups-b3, item 1: the file is tried again at most once a minute -->
-- The log writer and Rotate ID's purge wait on the file's lock with no time limit: a process of the same home that
-  stops while it holds that lock holds up the others' logging.
-  <!-- @@TODO-GROUPS@@ followups-b3, item 2: the wait gets a bound -->
+- The Tor listener's lines that a stranger can provoke are written at most once per 10 minutes per kind, with a
+  count of those left out; all nine kinds firing all day take about a fifth of the warnings' part of the log file's
+  daily reserve (once that part is used up, Tornect's own warnings are dropped until midnight UTC; its errors still
+  have room). Within one kind, the error text of a left-out line is lost.
+- Rotate ID deletes the log files also through a log folder that is a link, and `tornect rotate-id` says how many it
+  could not delete; the window's Rotate ID writes that count only to standard output, which a window started from
+  Explorer or the Start menu on Windows does not have, so there it is never seen. A file another process removed
+  during the purge is counted as one to delete by hand, and a folder link whose target cannot be reached (an
+  unplugged disk) is passed over without a word.
+- A day's log file that cannot be opened at midnight UTC is tried again at most once a minute; one that cannot be
+  opened when Tornect starts is not tried again during that run.
+- A Tornect process of the same home that stops while it holds the log file's lock costs the others one wait of at
+  most 100 ms: on Linux they then write without the lock, and the day's cap can be passed by a line per race; on
+  Windows their lines are dropped while it holds the lock, and so are lines that meet a slow but live holder (an I/O
+  stall, an antivirus filter) for more than 100 ms, and after one such wait, until the writer takes the lock again
+  (not run on Windows). On Windows, a link swapped into the daily log file's place between Tornect's check and its
+  open would be followed; only the account that owns the log folder can do that.
 - Lines still waiting to be written when Rotate ID purges the log files are written after it; a leftover temporary
   secret file younger than a minute survives Rotate ID until the next start. A window that was already open when
   `tornect rotate-id --yes` ran, and starts hosting after it, serves the old ID until it is restarted; when another
   Tornect command (not a host) is changing unattended access, the command's refusal still says "a running Tornect
   is hosting from this home".
-- **On Windows, two Tornect starts at the same moment on a new home may fail once** with "another process has
-  locked a portion of the file" (os error 33); trying again works by the code's reading. The native Windows test of
-  that race fails in CI (*CI*), and the case itself has not been run on a Windows machine.
-  <!-- @@TODO-GROUPS@@ followups-b3, item 5: the lock is let go before the rename and the link -->
+- **Two Tornect starts at the same moment on a new home:** on Windows they could fail with "another process has
+  locked a portion of the file" (os error 33) until the keystore let its temporary file's lock go before the rename
+  or link (group followups-b3); CI's native Windows test of that race passed since (*CI*), and the case itself has
+  not been run on a Windows machine. Between that unlock and the rename, on every system, only a 60 s age rule keeps
+  another Tornect's cleanup of leftover temporary files off the file: a writer stopped there for longer, a clock that
+  jumps forward, or a home on a network drive whose clock lags can lose its temporary file, and on a first start two
+  processes could then end with two identities (reasoned by the review, not run; a follow-up group is in work).
 - The log file's limits and locks, and the keystore's sweep, have run on Windows at most as CI's tests (*CI*). The
   window's start-up error can still name your Windows account's folder in the log line, through the path of a file
   error.
@@ -892,8 +956,8 @@ groups ran the tests):
 - **Group followups-b1** (`687a90cd..6040576c`, merged by `98868900`): no blocking finding; the second check found
   nothing blocking.
 - **Group followups-b2** (`6040576c..dae4d00b`, merged by `98868900`): no blocking finding, on two conditions: the
-  document changes (made) and the native Windows CI job passing on this code, which is **not met** (*CI*).
-  <!-- @@TODO-GROUPS@@ followups-b3, item 5: say whether the condition is met on the release commit -->
+  document changes (made) and the native Windows CI job passing on this code, which is met on `7a81c31a`, with group
+  followups-b3's fix, in CI run 48044083470 of a trial branch; for this release's commit, *CI*.
 - **Group release-tooling** (`687a90cd..52c6644c`, merged by `20630ae9`): the review approved; the second check
   blocked (a cargo configuration behind a byte-order mark was not read), closed by the follow-ups at the second
   reading.
@@ -909,6 +973,21 @@ groups ran the tests):
   reading passed.
 - **Group r2-host-cli-3** (`19ad66f2..a07f5efe`, merged by `11260ae1`): no blocking finding; the second check found
   nothing blocking.
+- **Group followups-b3** (`20630ae9..df314d3f`, merged by `7a81c31a`): the review (static, at `df314d3f`) found no
+  blocking finding: each item closes its case on Linux and nothing is reachable by a remote peer; its lows are under
+  *Known limitations*; the second check found nothing blocking, saw every fix's test fail without it, and noted that
+  nothing of the group ran on Windows outside CI.
+- **Group tor** (`dae4d00b..ca9f6302`, its follow-ups `ca9f6302..7e75ced5`, merged by `73857aed`): the review
+  passed with no blocking finding (lows: the decision on the accepted differences from a stock Arti service was not
+  amended, the slot bound left out the rendezvous handshake, premortem-e2e-2 only partly closed, the reset's advice
+  had no caveat for a censored user; the documents and the follow-ups answer them, the partial closing stays); the
+  second check blocked on one item, `doctor`'s use of the remembered bridge, which had no test, closed by the
+  follow-ups; the second reading of the follow-ups passed, with one low on the stated bound (it assumes prompt
+  answers).
+- **The serde_json update** (`62f1e1ba`, `c6f18435`, merged by `5f39ce7b`): the supply-chain review found nothing
+  blocking (the lock's one changed entry, its checksum, the crate against its tag, the source diff, the feature
+  tree); the second reader could not refute it (a side-by-side run of both versions over 68,679 inputs). Neither
+  ran the gate, CI or the fuzz build.
 - **The integration review of the merged whole, before the tag:** @@INTEGRATION_REVIEW@@
 
 No review in this list found a critical or high issue; their lows and informational findings that stay open are in
@@ -917,7 +996,9 @@ No review in this list found a critical or high issue; their lows and informatio
 **Not reviewed:** the code commits since `v0.1.0-slice.2` that no security review has read, in the tree of
 `5b863474`: `1b3474d4` (`tests/live/`: the pseudo-terminal driver and the upgrade and mixed-version check, not in the
 zips), `e122a7af` (one test's comparison) and `cbfa5118` (one comment line in `crates/tornect-core/src/keystore.rs`).
-After `5b863474`: @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+After `5b863474`: `ee887049` (`fuzz/Cargo.lock` moved to serde_json 1.0.157; outside the zips; its fuzz targets not
+built), and `1143d994` (xtask's tests of the release documents, not in the zips), which no review has read; and
+@@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records (files under `docs/` and Markdown files; the audit's agent results and workflow scripts are kept under
 `docs/audit/2026-12-05/`) need no security review: `a141b29d`, `dcf85998`, `c8517999`, `33e13cb8`, `e3224776`,
 `bef6f12e`, `6bf4659f`, `2b1c7d9f`, `d9604031`, `069136a4`, `e46b88dc`, `2fee71cf`, `a3908095`, `f86ff8ce`,
@@ -927,7 +1008,11 @@ records (files under `docs/` and Markdown files; the audit's agent results and w
 `687a90cd`, `a7230105`, the documentation merged by `b0116371` (`e151402c`, `52dcfb46`, `9c0ca39f`, `4f58ebd0`,
 `82fe9cbc`, `2dffbf0a`, `b0d65f63`, `7c7b6f7d`, `5184717d`, `bfc3f1e2`, `a81fbf46`, `a4171372`, `ac2ecf4b`,
 `45482c30`, `af04452e`) and by `5b863474` (`45c852c9`, `90476d02`, `ec18fba3`, `194556d7`, `67618dd9`, `d9bc0152`,
-`be16f350`, `648c7ded`, `d4821df8`, `e7770217`, `1dda0c02`, `866ecd9b`, `f85ff0b0`); and the merge commits, which
+`be16f350`, `648c7ded`, `d4821df8`, `e7770217`, `1dda0c02`, `866ecd9b`, `f85ff0b0`), `c6f18435` (the serde_json
+update's documents, read by its supply-chain review), the release documents merged by `d889ab9e` (`ace4408e`,
+`ffd6c26e`, `ebad70ba`, `de775950`, `5e08e054`, `64687c4d`, `c96dba40`, `40318f34`, `5cf48dfc`, `8b87da8a`,
+`b92f70c3`, `2aba254c`, `bda829e3`, `4784e85a`, `5ae851fc`, `861dddfa`, `124ebda3`, `f1b0292c`) and `5c6d1a65` (the
+agents' results of these groups); and the merge commits, which
 brought their branches in without a change of their own. Two documentation commits do need a review and have had
 none: `feb2b9b7` amends `docs/PLAN.md` and `ae6a03f8` records decisions M1-118 to M1-122, M1-119 and M1-120 among
 them, to answer r2-windows' still-open blocking finding (*The reviews of this work*); no reviewer has read them,
