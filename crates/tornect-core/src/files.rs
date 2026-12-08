@@ -114,6 +114,46 @@ fn extension_at(name: &str) -> Option<usize> {
     (at > 0 && name.len() - at <= MAX_EXTENSION_BYTES).then_some(at)
 }
 
+/// `name`'s extension, dot included, as [`sanitize_name`] keeps it when it
+/// cuts a name: what a row that cuts a long name keeps in sight.
+#[must_use]
+pub fn extension(name: &str) -> Option<&str> {
+    extension_at(name).map(|at| &name[at..])
+}
+
+/// Whether `c` shows as blank space in a name: white space
+/// (`char::is_whitespace`: the ASCII blanks, U+0085, U+00A0, U+1680,
+/// U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000), and the two
+/// characters that are drawn blank without being white space or invisible,
+/// U+2800 BRAILLE PATTERN BLANK and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD.
+/// The other blank fillers (U+115F, U+1160, U+3164, U+FFA0, the zero-width
+/// characters) are [`is_invisible_or_control`]'s and dropped before.
+#[must_use]
+pub fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{2800}' | '\u{1d159}')
+}
+
+/// `name` with every run of [`is_blank`] characters made one ASCII space: a
+/// run of blanks cannot push a name's real extension out of a row
+/// (session-services-3).
+#[must_use]
+pub fn blanks_collapsed(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut blank = false;
+    for c in name.chars() {
+        if is_blank(c) {
+            if !blank {
+                out.push(' ');
+            }
+            blank = true;
+        } else {
+            out.push(c);
+            blank = false;
+        }
+    }
+    out
+}
+
 /// The `n`th name for a file first named `first`: `first` itself for 1 (and
 /// 0), then `"name (2).ext"`, `"name (3).ext"` …, the number before the
 /// extension (see [`MAX_EXTENSION_BYTES`]) or at the end when there is none.
@@ -386,12 +426,15 @@ fn fit(name: &str, max: usize) -> String {
 ///    and C1 controls, bidi controls, zero-width and other invisible
 ///    characters, U+FEFF);
 /// 3. `< > : " | ? *` become `_`;
-/// 4. dots and white space are trimmed at both ends, so no name is hidden,
+/// 4. every run of [`is_blank`] characters (white space and the blank
+///    look-alikes) becomes one space, so blanks cannot push the real
+///    extension out of a row that shows the name (session-services-3);
+/// 5. dots and white space are trimmed at both ends, so no name is hidden,
 ///    `.` or `..`, or aliased by a trailing dot on Windows;
-/// 5. a name over [`MAX_NAME_BYTES`] is cut there on a character boundary,
+/// 6. a name over [`MAX_NAME_BYTES`] is cut there on a character boundary,
 ///    keeping an extension of at most [`MAX_EXTENSION_BYTES`], and dots and
 ///    white space the cut leaves at the end are trimmed;
-/// 6. when the cut name is a Windows device name (`CON`, `PRN`, `AUX`,
+/// 7. when the cut name is a Windows device name (`CON`, `PRN`, `AUX`,
 ///    `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹²³`,
 ///    `LPT¹²³`, any case, with or without an extension), the name is cut
 ///    one byte shorter instead and gets a leading `_`.
@@ -410,7 +453,8 @@ pub fn sanitize_name(raw: &str) -> Option<String> {
             c => c,
         })
         .collect();
-    let name = visible.trim_matches(trimmed);
+    let collapsed = blanks_collapsed(&visible);
+    let name = collapsed.trim_matches(trimmed);
     if name.is_empty() {
         return None;
     }
@@ -491,39 +535,90 @@ mod tests {
 
         // A long name the cut and the trim turn into a device name: the
         // check runs on the cut name, the prefix still fits, and the result
-        // is its own sanitised form.
+        // is its own sanitised form. Dots pad these names: a run of blanks
+        // is one space before the cut (session-services-3), so blanks alone
+        // no longer reach it.
+        let dots = |n: usize| ".".repeat(n);
         let spaces = |n: usize| " ".repeat(n);
         for (raw, want) in [
-            (format!("CON{}x", spaces(300)), "_CON".to_owned()),
-            (format!("NUL{}x", spaces(250)), "_NUL".to_owned()),
             (
-                format!("COM1{}x.thisisaverylongextension", spaces(200)),
+                format!("CON{}{}", dots(300), "x".repeat(20)),
+                "_CON".to_owned(),
+            ),
+            (
+                format!("NUL{}{}", dots(250), "y".repeat(20)),
+                "_NUL".to_owned(),
+            ),
+            (
+                format!("COM1{}x.thisisaverylongextension", dots(200)),
                 "_COM1".to_owned(),
             ),
             (
-                format!("aux{}{}", spaces(197), "z".repeat(20)),
+                format!("aux{}{}", dots(197), "z".repeat(20)),
                 "_aux".to_owned(),
             ),
-            (format!("CON{}x", "\u{3000}".repeat(100)), "_CON".to_owned()),
             (
-                format!("CON{}x.txt", spaces(240)),
-                format!("_CON{}.txt", spaces(192)),
+                format!("CON{}x.txt", dots(240)),
+                format!("_CON{}.txt", dots(192)),
             ),
             (
-                format!("COM3{}x.log", spaces(200)),
-                format!("_COM3{}.log", spaces(191)),
+                format!("COM3{}x.log", dots(200)),
+                format!("_COM3{}.log", dots(191)),
             ),
-            (format!("CON{}x", spaces(197)), "_CON".to_owned()),
-            // 200 bytes: not cut, and not a device name as it is.
             (
-                format!("CON{}x", spaces(196)),
-                format!("CON{}x", spaces(196)),
+                format!("CON{}{}", dots(197), "x".repeat(17)),
+                "_CON".to_owned(),
+            ),
+            // The same names padded with blanks: one space, and no device.
+            (format!("CON{}x", spaces(300)), "CON x".to_owned()),
+            (
+                format!("CON{}x", "\u{3000}".repeat(100)),
+                "CON x".to_owned(),
+            ),
+            (format!("CON{}x.txt", spaces(240)), "CON x.txt".to_owned()),
+            (format!("COM3{}x.log", spaces(200)), "COM3 x.log".to_owned()),
+            (
+                format!("aux{}{}", spaces(197), "z".repeat(20)),
+                format!("aux {}", "z".repeat(20)),
             ),
         ] {
             let name = sanitize_name(&raw).unwrap();
             assert_eq!(name, want, "{raw:?}");
             assert!(name.len() <= MAX_NAME_BYTES, "{name:?}");
             assert!(!reserved_on_windows(&name), "{name:?}");
+            assert_eq!(sanitize_name(&name), Some(name.clone()), "{name:?}");
+        }
+    }
+
+    /// Runs of blanks inside a name, white space or the blank look-alikes,
+    /// become one space, so none can hide the real extension; the result is
+    /// its own sanitised form (session-services-3).
+    #[test]
+    fn blank_runs_in_a_name_become_one_space() {
+        let spaces = |n: usize| " ".repeat(n);
+        for (raw, want) in [
+            (
+                format!("Invoice.pdf{}.exe", spaces(150)),
+                "Invoice.pdf .exe",
+            ),
+            (
+                format!("Invoice.pdf{}.exe", "\u{3000}".repeat(60)),
+                "Invoice.pdf .exe",
+            ),
+            (
+                format!("Invoice.pdf{}.exe", "\u{2800}".repeat(60)),
+                "Invoice.pdf .exe",
+            ),
+            (
+                "Invoice.pdf\u{a0}\u{2003}\u{2800} \u{1d159}\u{205f}\u{202f}.exe".to_owned(),
+                "Invoice.pdf .exe",
+            ),
+            ("a\u{a0}b".to_owned(), "a b"),
+            (format!("{}x{}", "\u{2800}".repeat(5), spaces(5)), "x"),
+            ("plan (2).odt".to_owned(), "plan (2).odt"),
+        ] {
+            let name = sanitize_name(&raw).unwrap();
+            assert_eq!(name, want, "{raw:?}");
             assert_eq!(sanitize_name(&name), Some(name.clone()), "{name:?}");
         }
     }

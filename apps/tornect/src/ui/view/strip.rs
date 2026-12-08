@@ -573,7 +573,17 @@ mod tests {
         let mut long = row(9, Direction::ToHost, TransferState::Running);
         long.name = Untrusted::file_name(&format!("{}.txt", "n".repeat(60)));
         let line = transfer_line(&long);
-        assert_eq!(line, format!("Receiving \"{}…\" · 45%", "n".repeat(40)));
+        assert_eq!(line, format!("Receiving \"{}….txt\" · 45%", "n".repeat(36)));
+        // A peer-chosen name padded to hide its real extension keeps it in
+        // sight (session-services-3).
+        let mut padded = row(9, Direction::ToHost, TransferState::Running);
+        padded.name = Untrusted::file_name(&format!(
+            "{}.pdf{}.exe",
+            "Invoice ".repeat(8),
+            " ".repeat(120)
+        ));
+        let line = transfer_line(&padded);
+        assert!(line.ends_with("….exe\" · 45%"), "{line}");
     }
 
     /// The strip keeps every running transfer and the newest three that

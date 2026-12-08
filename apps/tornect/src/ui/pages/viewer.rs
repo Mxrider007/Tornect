@@ -2540,6 +2540,17 @@ pub(crate) mod testing {
                 .collect()
         }
 
+        /// What was drawn of every text in the last pass: the rows of each
+        /// label (its `TextRun` nodes), a cut row as it was cut.
+        pub(crate) fn drawn(&self) -> Vec<String> {
+            self.nodes
+                .iter()
+                .filter(|n| n.role() == egui::accesskit::Role::TextRun)
+                .filter_map(|n| n.value())
+                .map(str::to_owned)
+                .collect()
+        }
+
         /// Whether a node named or reading `text` was on screen.
         pub(crate) fn has(&self, text: &str) -> bool {
             self.nodes
