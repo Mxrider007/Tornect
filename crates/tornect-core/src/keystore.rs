@@ -147,7 +147,8 @@ impl FileSecretStore {
     /// once, audit core-storage-4) holds an exclusive lock on its temporary
     /// file from just after creating it until it has written and synced it,
     /// so a file is removed only when its lock can be taken, and only when it
-    /// was last written more than [`TEMPORARY_AGE`] ago, which covers the
+    /// was last written more than [`TEMPORARY_AGE`] ago, as read both before
+    /// the lock is taken and after it from the locked file, which covers the
     /// instants between a writer's create and its lock and between its
     /// unlock and its rename or link (the lock goes first: on Windows it
     /// would stay on the secret and keep other processes from reading it).
@@ -158,7 +159,13 @@ impl FileSecretStore {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return 0;
         };
-        let now = std::time::SystemTime::now();
+        let old = |metadata: std::io::Result<std::fs::Metadata>| {
+            metadata
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
+                .is_some_and(|age| age > TEMPORARY_AGE)
+        };
         let mut removed = 0;
         for entry in entries.filter_map(std::result::Result::ok) {
             let is_temporary = entry.file_name().to_str().is_some_and(is_temporary_name);
@@ -167,18 +174,23 @@ impl FileSecretStore {
                 continue;
             }
             let path = entry.path();
-            let old = std::fs::symlink_metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|age| age > TEMPORARY_AGE);
-            if !old {
+            if !old(std::fs::symlink_metadata(&path)) {
                 continue;
             }
             let Ok(file) = std::fs::File::options().read(true).open(&path) else {
                 continue;
             };
-            if file.try_lock().is_ok() && std::fs::remove_file(&path).is_ok() {
+            #[cfg(test)]
+            seam::at(seam::Point::SweepBeforeLock, &path);
+            // A writer holds no lock between its unlock and its rename or
+            // link, so the time read above may be the old one of a crashed
+            // process's file of the same name that this writer has since
+            // truncated and written: read it again from the locked file
+            // (the security review of followups-b3, note 3).
+            if file.try_lock().is_ok()
+                && old(file.metadata())
+                && std::fs::remove_file(&path).is_ok()
+            {
                 removed += 1;
             }
         }
@@ -471,6 +483,56 @@ pub fn rotate_host_identity(store: &dyn SecretStore) -> Result<HostIdentity> {
     // (the security review of 2026-12-06, note 5).
     store.sweep_temporaries();
     Ok(host)
+}
+
+/// Where a test of this module steps in between two file-system steps
+/// that another process can come between; only built for tests.
+#[cfg(test)]
+mod seam {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    /// The step a hook runs before.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Point {
+        /// The sweep has judged a temporary file old and opened it, and is
+        /// about to take its lock.
+        SweepBeforeLock,
+    }
+
+    type Hook = Box<dyn FnMut(Point, &Path)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` at every point this thread reaches until the guard drops.
+    pub(super) fn set(hook: impl FnMut(Point, &Path) + 'static) -> Guard {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+        Guard
+    }
+
+    /// Clears the hook when dropped.
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOK.with(|h| *h.borrow_mut() = None);
+        }
+    }
+
+    pub(super) fn at(point: Point, path: &Path) {
+        let hook = HOOK.with(|h| h.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(point, path);
+            HOOK.with(|h| {
+                let mut h = h.borrow_mut();
+                if h.is_none() {
+                    *h = Some(hook);
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -778,6 +840,38 @@ mod tests {
         drop(held);
         assert_eq!(store.sweep_temporaries(), 1);
         assert!(!tmp.exists());
+    }
+
+    /// The security review of followups-b3, note 3 (a): a crashed process
+    /// with this writer's pid left a temporary file of the same name, and the
+    /// sweep read its old time just before the writer truncated, wrote and
+    /// unlocked it, which the writer does before its rename or link. The
+    /// sweep takes the lock, reads the time again from the locked file, and
+    /// leaves the fresh file alone.
+    #[test]
+    fn a_file_written_between_the_sweeps_age_check_and_its_lock_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let tmp = aged(
+            dir.path(),
+            "host-identity.ed25519-seed.secret.4242-0.tmp",
+            std::time::Duration::from_secs(3600),
+        );
+        let mut reached = 0;
+        let _hook = seam::set(move |point, path| {
+            if point == seam::Point::SweepBeforeLock {
+                reached += 1;
+                assert_eq!(reached, 1, "the sweep went back to the file");
+                // The writer's truncate, write and sync, then its unlock.
+                drop(write_temporary(path, &[9u8; 32]).unwrap());
+            }
+        });
+        assert_eq!(store.sweep_temporaries(), 0);
+        assert_eq!(
+            std::fs::read(&tmp).unwrap(),
+            [9u8; 32],
+            "a writer's fresh file was swept"
+        );
     }
 
     #[test]
