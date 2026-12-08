@@ -329,13 +329,15 @@ impl PanicPresses {
     /// `panic_hot_key::end_only`): every session ends, and what it says goes
     /// through these presses' own notes, which the window's recent activity
     /// reads ([`panic_key_notes`]); on a host without its unattended store,
-    /// nothing of unattended access.
+    /// nothing of unattended access; on a host with it, the remedies that
+    /// work there (`window_host`: whether this is the window host, whose
+    /// Settings, Security page can change grants).
     #[must_use]
-    pub fn hot_key_end(&self) -> tornect_platform::hotkey::Pressed {
-        let note = if self.guard.is_some() {
-            crate::panic_hot_key::HOT_KEY_END_NOTE
-        } else {
-            crate::panic_hot_key::HOT_KEY_END_NOTE_WITHOUT_STORE
+    pub fn hot_key_end(&self, window_host: bool) -> tornect_platform::hotkey::Pressed {
+        let note = match (&self.guard, window_host) {
+            (None, _) => crate::panic_hot_key::HOT_KEY_END_NOTE_WITHOUT_STORE,
+            (Some(_), true) => crate::panic_hot_key::HOT_KEY_END_NOTE,
+            (Some(_), false) => crate::panic_hot_key::HOT_KEY_END_NOTE_TERMINAL_HOST,
         };
         crate::panic_hot_key::end_only(self.kill.clone(), self.notes.clone(), note)
     }
@@ -379,7 +381,7 @@ fn start_panic_key(
     if PANIC_KEY.set(Arc::clone(&presses)).is_err() {
         return;
     }
-    tornect_platform::hotkey::set_end_only(presses.hot_key_end());
+    tornect_platform::hotkey::set_end_only(presses.hot_key_end(WINDOW_HOST.load(Ordering::SeqCst)));
     let text = Config::load(&paths.config_file())
         .map(|cfg| cfg.security.panic_key)
         .unwrap_or_else(|_| tornect_core::config::Security::default().panic_key);

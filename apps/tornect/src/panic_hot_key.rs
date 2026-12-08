@@ -31,6 +31,8 @@ use tornect_signal::messages::bye;
 /// suspends its device (`suspend_after_panic` is checked once, at that
 /// session's end, after its goodbye): the note names what still keeps a
 /// device out (hot-key-note-points-to-a-suspend-that-no-longer-applies).
+/// This is the window host's note, which names its own Settings, Security
+/// page too; a terminal host says [`HOT_KEY_END_NOTE_TERMINAL_HOST`].
 pub const HOT_KEY_END_NOTE: &str = "The panic key was seen only as its system shortcut (for \
      one, pressed here while a window that runs as administrator was in front or with other \
      keys held, or sent by a viewer with control), which ends sessions only as Stop does: this \
@@ -38,6 +40,20 @@ pub const HOT_KEY_END_NOTE: &str = "The panic key was seen only as its system sh
      unattended access off: `tornect unattended suspend <device>` or `tornect unattended off`, \
      or Suspend on its row or Turn off in the window's Settings, Security. `tornect panic` and \
      the panic key suspend only a device whose unattended session has not ended yet.";
+
+/// [`HOT_KEY_END_NOTE`] for a terminal host (`tornect host`) with its
+/// unattended store. It has no window of its own, and a window opened beside
+/// it does not take the host role, so that window's Settings, Security page
+/// cannot change grants (it says "Unattended access cannot be changed from
+/// this window right now."): the note names the command line's remedies
+/// alone.
+pub const HOT_KEY_END_NOTE_TERMINAL_HOST: &str = "The panic key was seen only as its system \
+     shortcut (for one, pressed here while a window that runs as administrator was in front or \
+     with other keys held, or sent by a viewer with control), which ends sessions only as Stop \
+     does: this shortcut suspends no unattended access. To keep a device out now, suspend it or \
+     turn unattended access off: `tornect unattended suspend <device>` or `tornect unattended \
+     off`. `tornect panic` and the panic key suspend only a device whose unattended session has \
+     not ended yet.";
 
 /// [`HOT_KEY_END_NOTE`] for a host without its unattended store
 /// (`host::PanicPresses` with no guard), which serves no unattended session:
@@ -267,8 +283,8 @@ mod tests {
     /// The QA reading of integration-2: the hot key's end the host sets
     /// speaks through the panic key's own notes, the channel
     /// `host::panic_key_notes` hands to the window's recent activity; through
-    /// a channel of its own the window would be told nothing. A host with its
-    /// unattended store says [`HOT_KEY_END_NOTE`]; a host without it
+    /// a channel of its own the window would be told nothing. The window
+    /// host with its unattended store says [`HOT_KEY_END_NOTE`]; a host without it
     /// (`PanicPresses` with no guard) serves no unattended session, and its
     /// note says nothing of unattended access (integration review,
     /// hot-key-note-points-to-a-suspend-that-no-longer-applies).
@@ -281,7 +297,7 @@ mod tests {
             let kill = KillSwitch::new();
             let presses = Arc::new(PanicPresses::new(kill.clone(), guard));
             let mut activity = presses.notes();
-            let end = presses.hot_key_end();
+            let end = presses.hot_key_end(true);
             end();
             assert_eq!(kill.fired(), Some(bye::USER), "ended as Stop ends");
             let note = activity
@@ -308,29 +324,31 @@ mod tests {
     /// and the key suspend only a device whose session has not ended yet.
     #[test]
     fn the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end() {
-        let sentences: Vec<&str> = HOT_KEY_END_NOTE.split(". ").collect();
-        for later in &sentences[1..] {
-            if later.contains("tornect panic") || later.contains("panic key") {
-                assert!(
-                    later.contains("suspend only a device whose unattended session has not ended"),
-                    "offered as a remedy after the end: {later}"
-                );
+        for note in [HOT_KEY_END_NOTE, HOT_KEY_END_NOTE_TERMINAL_HOST] {
+            let sentences: Vec<&str> = note.split(". ").collect();
+            for later in &sentences[1..] {
+                if later.contains("tornect panic") || later.contains("panic key") {
+                    assert!(
+                        later.contains(
+                            "suspend only a device whose unattended session has not ended"
+                        ),
+                        "offered as a remedy after the end: {later}"
+                    );
+                }
+            }
+            assert!(!note.contains("also suspends"), "{note}");
+            for remedy in [
+                "`tornect unattended suspend <device>`",
+                "`tornect unattended off`",
+            ] {
+                assert!(note.contains(remedy), "{remedy}: {note}");
             }
         }
         assert!(
-            !HOT_KEY_END_NOTE.contains("also suspends"),
+            HOT_KEY_END_NOTE
+                .contains("Suspend on its row or Turn off in the window's Settings, Security"),
             "{HOT_KEY_END_NOTE}"
         );
-        for remedy in [
-            "`tornect unattended suspend <device>`",
-            "`tornect unattended off`",
-            "Suspend on its row or Turn off in the window's Settings, Security",
-        ] {
-            assert!(
-                HOT_KEY_END_NOTE.contains(remedy),
-                "{remedy}: {HOT_KEY_END_NOTE}"
-            );
-        }
         // The commands it names are the command line's.
         let cli = <crate::Cli as clap::CommandFactory>::command();
         let unattended = cli
@@ -344,13 +362,54 @@ mod tests {
         }
     }
 
+    /// The security review and the QA reading of integration-3: a terminal
+    /// host (`tornect host`) has no window of its own, and a window opened
+    /// beside it does not take the host role, so that window's Settings,
+    /// Security page cannot change grants. The terminal host's note names
+    /// the command line's remedies alone; the window host's names its own
+    /// page as well. Both say the same of `tornect panic` and the key.
+    #[test]
+    fn a_terminal_hosts_note_names_no_window_remedy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = crate::unattended::test_context(tmp.path(), None);
+        for window_host in [false, true] {
+            let kill = KillSwitch::new();
+            let presses = PanicPresses::new(kill.clone(), Some(Arc::clone(&ctx.guard)));
+            let mut activity = presses.notes();
+            presses.hot_key_end(window_host)();
+            assert_eq!(kill.fired(), Some(bye::USER), "ended as Stop ends");
+            let note = activity.try_recv().expect("the end said nothing");
+            for remedy in [
+                "`tornect unattended suspend <device>`",
+                "`tornect unattended off`",
+                "suspend only a device whose unattended session has not ended yet",
+            ] {
+                assert!(
+                    note.contains(remedy),
+                    "{remedy}, window host {window_host}: {note}"
+                );
+            }
+            for window_only in ["Settings", "Turn off", "Suspend on its row"] {
+                assert_eq!(
+                    note.contains(window_only),
+                    window_host,
+                    "`{window_only}`, window host {window_host}: {note}"
+                );
+            }
+        }
+    }
+
     /// The security review of integration-2: the system hot key alone also
     /// sees a chord a viewer with control sends, and the owner's chord with
     /// other keys held, not only a press behind a window that runs as
     /// administrator; the note names each cause, and nobody.
     #[test]
     fn the_hot_keys_note_names_a_viewer_with_control_as_a_cause() {
-        for note in [HOT_KEY_END_NOTE, HOT_KEY_END_NOTE_WITHOUT_STORE] {
+        for note in [
+            HOT_KEY_END_NOTE,
+            HOT_KEY_END_NOTE_TERMINAL_HOST,
+            HOT_KEY_END_NOTE_WITHOUT_STORE,
+        ] {
             for cause in ["administrator", "other keys held", "a viewer with control"] {
                 assert!(note.contains(cause), "{cause}: {note}");
             }
@@ -362,7 +421,11 @@ mod tests {
     /// says what the hot key does.
     #[test]
     fn the_hot_keys_note_claims_no_end_it_cannot_know() {
-        for note in [HOT_KEY_END_NOTE, HOT_KEY_END_NOTE_WITHOUT_STORE] {
+        for note in [
+            HOT_KEY_END_NOTE,
+            HOT_KEY_END_NOTE_TERMINAL_HOST,
+            HOT_KEY_END_NOTE_WITHOUT_STORE,
+        ] {
             assert!(!note.contains("every session ended"), "{note}");
             assert!(note.contains("ends sessions only as Stop does"), "{note}");
         }
