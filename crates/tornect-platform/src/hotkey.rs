@@ -995,6 +995,27 @@ pub(crate) mod hot_key_mods {
 /// for one of three. Ids count from 1, inside the documented
 /// 0x0000..=0xBFFF.
 ///
+/// The sets with the Windows key go against the research note's advice
+/// (`docs/research/windows-beta-fixes.md`, part B, item 8: "Do not use
+/// MOD_WIN chords", after Microsoft's word that shortcuts with the Windows
+/// key are reserved for the system), knowingly: without them a viewer's
+/// injected Windows key, held down, keeps the hot key from firing as a held
+/// Shift did. A refusal only makes the row name those keys
+/// ([`HotKey::Partly`]); but a registration Windows accepts whose keys the
+/// shell takes first would leave the row reading registered while a held
+/// Windows key still stops the hot key, which only a device can tell
+/// (NEEDS-DEVICE(windows): the sessions must end with the viewer holding
+/// the Windows key, not just the registration succeed).
+///
+/// For a chord of one modifier the sets include common shortcuts, which
+/// then end every session and are taken from every program while Tornect
+/// hosts: with Ctrl+End or Ctrl+Home, Ctrl+Shift+End or Ctrl+Shift+Home
+/// (select to the end or the start), and Ctrl+Alt+End or Ctrl+Alt+Home;
+/// with Ctrl+F4, Win+Ctrl+F4 (close the virtual desktop). A viewer gains
+/// nothing by them, as the chord itself already ends sessions: the cost
+/// falls on honest sessions and on other programs, and the release notes
+/// must say so.
+///
 /// None has `MOD_NOREPEAT` (part (b) of the same finding; this amends
 /// decision M1-119 (1)): while a viewer holds an injected End down, the
 /// owner's End is a repeat to Windows (NEEDS-DEVICE(windows)), which
