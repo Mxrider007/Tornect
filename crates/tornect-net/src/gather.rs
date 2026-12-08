@@ -57,7 +57,8 @@
 //!   in which a name answered has completed
 //!   ([`StunDns::refreshed`]) a name the cache lacks is an error at once,
 //!   so the resolver never learns when a session starts; only a cold cache
-//!   (no round completed yet, as for the one-shot `connect`) is looked up
+//!   (no round in which a name answered yet: the one-shot `connect`, or a
+//!   network that keeps dropping DNS, for as long as it does) is looked up
 //!   at session time, and the session waits [`DNS_TIMEOUT`] at most.
 //! - **Logs**: none here; the report is counts and a redacted candidate
 //!   (decision M1-83).
@@ -332,8 +333,9 @@ pub fn round_delay(cold: bool, draw: u64) -> Duration {
     DNS_RETRY - DNS_RETRY_JITTER + Duration::from_millis(draw % (span + 1))
 }
 
-/// A draw from the OS's random source; 0 when it fails (the round is then
-/// [`DNS_REFRESH`] − [`DNS_JITTER`] away).
+/// A draw from the OS's random source; 0 when it fails (the next round is
+/// then [`DNS_REFRESH`] − [`DNS_JITTER`] away, or [`DNS_RETRY`] −
+/// [`DNS_RETRY_JITTER`] while the cache is cold: [`round_delay`]).
 fn random_u64() -> u64 {
     let mut bytes = [0; 8];
     getrandom::fill(&mut bytes).map_or(0, |()| u64::from_le_bytes(bytes))
