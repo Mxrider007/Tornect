@@ -582,6 +582,22 @@ impl ViewerState {
             .is_some_and(|code| code & notice::SECURE_SCREEN != 0)
     }
 
+    /// The line under the toolbar about the host's screen: its Windows
+    /// session has no one connected (premortem-windows-2), else its secure
+    /// screen shows; `None` when the host says neither.
+    fn screen_line(&self) -> Option<&'static str> {
+        if self
+            .host_notice
+            .is_some_and(|code| code & notice::DISCONNECTED != 0)
+        {
+            Some(crate::secure_screen::VIEWER_AWAY)
+        } else if self.secure_screen() {
+            Some(crate::secure_screen::NOTICE)
+        } else {
+            None
+        }
+    }
+
     /// The host says this session's input cannot reach its administrator
     /// windows: only ever in a control session not at the administrator
     /// level.
@@ -695,7 +711,15 @@ impl ViewerState {
             self.host_notice = None;
         }
         let secure = self.secure_screen();
-        if self.secure_shown && !secure && self.host_notice.is_some() {
+        // A secure screen that gives way to a Windows session no one is
+        // connected to (`DISCONNECTED` in the same code) did not close: the
+        // away line says what is true.
+        if self.secure_shown
+            && !secure
+            && self
+                .host_notice
+                .is_some_and(|code| code & notice::DISCONNECTED == 0)
+        {
             self.toast = Some((Toast::SecureScreenGone, now));
         }
         self.secure_shown = secure;
@@ -1656,9 +1680,9 @@ fn toolbar(
     let t = theme::tokens(ctx);
     if viewer.hidden {
         // The secure screen is said with the toolbar hidden too.
-        if viewer.secure_screen() {
+        if let Some(text) = viewer.screen_line() {
             let line = under_pill(ctx, "viewer-secure", top + 8.0, top, |ui| {
-                ui.label(RichText::new(crate::secure_screen::NOTICE).color(t.warn));
+                ui.label(RichText::new(text).color(t.warn));
             });
             viewer.areas.push(line);
         }
@@ -1795,9 +1819,9 @@ fn toolbar(
         viewer.areas.push(shown.response.rect);
     }
     let mut below = pill.bottom() + 4.0;
-    if viewer.secure_screen() {
+    if let Some(text) = viewer.screen_line() {
         let line = under_pill(ctx, "viewer-secure", below, top, |ui| {
-            ui.label(RichText::new(crate::secure_screen::NOTICE).color(t.warn));
+            ui.label(RichText::new(text).color(t.warn));
         });
         viewer.areas.push(line);
         below = line.bottom() + 4.0;
@@ -3505,6 +3529,7 @@ mod tests {
         w.pass(ms(0), Vec::new());
         for text in [
             crate::secure_screen::NOTICE,
+            crate::secure_screen::VIEWER_AWAY,
             ADMIN_WINDOWS,
             NO_INPUT_LINE,
             NOT_ON_WINDOWS,
@@ -3590,6 +3615,30 @@ mod tests {
         }
     }
 
+    /// premortem-windows-2: a host whose Windows session no one is connected
+    /// to (`DISCONNECTED`, 0x20) is said with its own line, not the secure
+    /// screen's, with the toolbar shown or hidden; the line goes with the bit.
+    #[test]
+    fn a_disconnected_host_session_has_its_own_line() {
+        let away = crate::secure_screen::VIEWER_AWAY;
+        let mut w = Window::new(true);
+        w.viewer.host_notice = Some(0x21);
+        w.pass(ms(0), Vec::new());
+        w.pass(ms(0), Vec::new());
+        assert!(w.has(away), "{:?}", w.texts());
+        assert!(!w.has(crate::secure_screen::NOTICE), "{:?}", w.texts());
+        for at in [3000, 9000] {
+            w.pass(ms(at), Vec::new());
+            w.pass(ms(at), Vec::new());
+        }
+        assert!(!w.viewer.toolbar_shown(), "the toolbar hid");
+        assert!(w.has(away), "hidden toolbar: {:?}", w.texts());
+        w.viewer.host_notice = Some(0x01);
+        w.pass(ms(9100), Vec::new());
+        w.pass(ms(9100), Vec::new());
+        assert!(!w.has(away), "{:?}", w.texts());
+    }
+
     /// A session that ends while the host's secure screen shows (the model
     /// then hands the window no code) says nothing of it closing; a code
     /// without the bit still says it closed.
@@ -3611,6 +3660,30 @@ mod tests {
         w.pass(ms(300), Vec::new());
         w.pass(ms(300), Vec::new());
         assert!(w.has(gone), "the bit cleared: {:?}", w.texts());
+    }
+
+    /// A host whose secure screen showed and whose Windows session then has
+    /// no one connected (Win+L, then switch user) clears the secure bit and
+    /// sets the away one in one change: the away line shows, and nothing
+    /// says the secure screen closed, which may well still be there.
+    #[test]
+    fn a_secure_screen_then_a_disconnected_session_says_nothing_closed() {
+        let away = crate::secure_screen::VIEWER_AWAY;
+        let gone = crate::secure_screen::NOTICE_GONE;
+        let mut w = Window::new(true);
+        w.viewer.host_notice = Some(0x05);
+        w.pass(ms(0), Vec::new());
+        w.pass(ms(0), Vec::new());
+        assert!(w.has(crate::secure_screen::NOTICE), "{:?}", w.texts());
+        w.viewer.host_notice = Some(0x21);
+        w.pass(ms(100), Vec::new());
+        w.pass(ms(100), Vec::new());
+        assert!(w.has(away), "{:?}", w.texts());
+        assert!(
+            !w.has(gone),
+            "says the secure screen closed while no one is connected: {:?}",
+            w.texts()
+        );
     }
 
     /// An open Send keys menu keeps the toolbar, with no move of the

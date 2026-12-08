@@ -1095,14 +1095,11 @@ impl ManagerWatch {
             tornect_platform::autostart::AutostartError,
         >,
     ) -> tornect_core::unattended::readiness::ReadinessSnapshot {
-        use tornect_core::unattended::readiness::Probe;
-        use tornect_platform::hotkey::{self, KeyState};
+        use tornect_platform::hotkey;
         let mut snap = self.ctx.readiness.get();
         snap.autostart = tornect_platform::autostart::readiness_probe(autostart);
-        snap.panic_key = match hotkey::state() {
-            KeyState::Bound => Probe::Ok,
-            state => Probe::Fail(state.row().to_owned()),
-        };
+        // Which of the panic key's paths are live (premortem-windows-4).
+        snap.panic_key = hotkey::probe(hotkey::state(), hotkey::hot_key());
         if let Some(shown) = &self.ctx.indicator {
             snap.consent_indicator = shown.row();
         }

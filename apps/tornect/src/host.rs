@@ -181,22 +181,26 @@ pub async fn start_control_channel(
     control: ControlChannel,
 ) -> anyhow::Result<Option<JoinHandle<()>>> {
     // The panic key, the other kill path that never runs on the UI thread
-    // (D10), and the readiness probes every 10 min; never in this crate's
-    // tests, which must not reach the desktop.
-    if !cfg!(test) {
-        start_panic_key(
+    // (D10), bound by a fake in this crate's tests (`bind_panic_key`); and
+    // the readiness probes every 10 min, never in those tests, which must
+    // not reach the desktop. First what the key's system hot key (Windows)
+    // does, end every session and nothing more (premortem-windows-4): the
+    // binding registers the hot key only when that is set, for both hosts.
+    tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(kill.clone()));
+    start_panic_key(
+        paths,
+        kill.clone(),
+        ctx.as_ref().ok().map(|c| Arc::clone(&c.guard)),
+    );
+    if !cfg!(test)
+        && let Ok(c) = &ctx
+    {
+        reprobe_readiness(
             paths,
-            kill.clone(),
-            ctx.as_ref().ok().map(|c| Arc::clone(&c.guard)),
+            Arc::clone(&c.guard),
+            c.readiness.clone(),
+            c.indicator.clone(),
         );
-        if let Ok(c) = &ctx {
-            reprobe_readiness(
-                paths,
-                Arc::clone(&c.guard),
-                c.readiness.clone(),
-                c.indicator.clone(),
-            );
-        }
     }
     let endpoint = match Endpoint::bind(&paths.state_dir).await {
         Ok(endpoint) => endpoint,
@@ -338,6 +342,13 @@ pub fn panic_key_notes() -> Option<tokio::sync::broadcast::Receiver<String>> {
     PANIC_KEY.get().map(|presses| presses.notes())
 }
 
+// The panic key's binding: the platform's watcher; in this crate's tests,
+// which must not reach the desktop, a fake that watches nothing.
+#[cfg(test)]
+use crate::panic_hot_key::bind_in_tests as bind_panic_key;
+#[cfg(not(test))]
+use tornect_platform::hotkey::bind as bind_panic_key;
+
 /// Start the panic key of `cfg` (`security.panic_key`) for the host whose kill
 /// switch is `kill` and whose guard (if its store opened) is `guard`: bound
 /// off the UI thread by `tornect_platform::hotkey`, once per process. A chord
@@ -362,8 +373,9 @@ fn start_panic_key(
         }
     };
     let pressed = presses.pressed();
+    let bound = bind_panic_key(chord, pressed);
     tokio::spawn(async move {
-        let state = tornect_platform::hotkey::bind(chord, pressed).await;
+        let state = bound.await;
         tracing::info!(row = state.row(), "panic key");
         if let Some(line) = panic_key_unbound_line(state, &text, WINDOW_HOST.load(Ordering::SeqCst))
         {

@@ -64,6 +64,232 @@ pub(crate) fn attach_parent_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Whether what this process writes to its standard error reaches anyone:
+/// a console is attached (`GetConsoleWindow`), or the standard error is a
+/// file or a pipe someone redirected it to (`GetFileType` DISK or PIPE).
+/// Read after [`attach_parent_console`]: attaching replaces a missing
+/// standard handle with the console's. No handle (a window-subsystem
+/// program started by a double-click, the Start menu or the start at
+/// sign-in), a failed one, or a character device without a console (the
+/// `NUL` device) is `false` (audit premortem-windows-1).
+pub(crate) fn error_output() -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::System::Console::{GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE};
+    // SAFETY: plain call; it takes nothing and returns a window handle or null.
+    if !unsafe { GetConsoleWindow() }.is_null() {
+        return true;
+    }
+    // SAFETY: plain call; the handle it returns is the process's own
+    // standard handle, which is not closed here.
+    let err = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if err.is_null() || err == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    // SAFETY: `err` is this process's standard error handle, open for the
+    // call; `GetFileType` only reads its type.
+    let kind = unsafe { GetFileType(err) };
+    kind == FILE_TYPE_DISK || kind == FILE_TYPE_PIPE
+}
+
+/// Show `text` in one error box titled `title` with no owner window
+/// (`MB_TASKMODAL`, the flag Microsoft documents for a caller without a
+/// window handle) and wait until it is closed; `false` without showing
+/// anything when this process's window station is not visible (a task run
+/// "whether the user is logged on or not", Session 0), where a box would
+/// never be seen and would hold the process for ever. Never
+/// `MB_SERVICE_NOTIFICATION`, which shows on a locked desktop.
+pub(crate) fn show_error_box(title: &str, text: &str) -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW, WSF_VISIBLE,
+    };
+    // SAFETY: plain call; the window station handle it returns belongs to
+    // the process and must not be closed.
+    let station = unsafe { GetProcessWindowStation() };
+    if station.is_null() {
+        return false;
+    }
+    let mut flags = USEROBJECTFLAGS {
+        fInherit: 0,
+        fReserved: 0,
+        dwFlags: 0,
+    };
+    let mut needed = 0u32;
+    // SAFETY: `flags` is a writable USEROBJECTFLAGS whose size is passed; the
+    // call writes at most that many bytes, and `needed` is writable.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_FLAGS,
+            (&raw mut flags).cast(),
+            size_of::<USEROBJECTFLAGS>() as u32,
+            &mut needed,
+        )
+    };
+    if read == 0 || flags.dwFlags & (WSF_VISIBLE as u32) == 0 {
+        return false;
+    }
+    let (text, title) = (wide(text), wide(title));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner
+    // window.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND,
+        )
+    };
+    true
+}
+
+/// What Windows answers about this process's session
+/// ([`crate::session::classify`] decides; NEEDS-DEVICE(windows)). Every
+/// call that fails leaves its fact `None`.
+pub(crate) fn session_facts() -> crate::session::SessionFacts {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSClientProtocolType, WTSConnectState, WTSGetActiveConsoleSessionId,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    let mut own = 0u32;
+    // SAFETY: plain call; `own` is a writable u32 for the session id, and a
+    // process may query its own id (it holds every right on itself).
+    let own =
+        (unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own) } != 0).then_some(own);
+    // SAFETY: plain call; it takes nothing.
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    // SAFETY: plain call with a documented index; it takes no pointer.
+    let remote_metric = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    let wts = Wts::load().ok();
+    let query = |class| wts.as_ref().and_then(|wts| wts.query(class));
+    crate::session::SessionFacts {
+        own,
+        console: (console != u32::MAX).then_some(console),
+        remote_metric,
+        glass: glass_session_id(),
+        connect_state: query(WTSConnectState)
+            .as_deref()
+            .and_then(crate::session::connect_state_of),
+        protocol: query(WTSClientProtocolType)
+            .as_deref()
+            .and_then(crate::session::protocol_of),
+    }
+}
+
+/// `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\GlassSessionId`,
+/// the session at the local glass (Microsoft's RemoteFX check); `None` when
+/// absent or not a `REG_DWORD`.
+fn glass_session_id() -> Option<u32> {
+    let key = wide(r"SYSTEM\CurrentControlSet\Control\Terminal Server");
+    let value = wide("GlassSessionId");
+    let mut data = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: both names are NUL-terminated and outlive the call; `data` is
+    // writable for `size` bytes, and `RRF_RT_REG_DWORD` makes the call refuse
+    // any value that is not exactly a DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut data).cast(),
+            &mut size,
+        )
+    };
+    (status == NO_ERROR).then_some(data)
+}
+
+/// `WTSQuerySessionInformationW`, as `wtsapi32.dll` exports it
+/// (`wtsapi32.h`; the declaration windows-sys generates for it).
+type WtsQueryFn = unsafe extern "system" fn(
+    HANDLE,
+    u32,
+    windows_sys::Win32::System::RemoteDesktop::WTS_INFO_CLASS,
+    *mut PWSTR,
+    *mut u32,
+) -> BOOL;
+
+/// `WTSFreeMemory`, as `wtsapi32.dll` exports it.
+type WtsFreeFn = unsafe extern "system" fn(*mut c_void);
+
+/// The two `wtsapi32.dll` entry points the session's connect state needs,
+/// from the DLL loaded out of the system directory at run time, as
+/// Microsoft documents for optional Remote Desktop features ("Run-time
+/// linking to Wtsapi32.dll"): `tornect.exe` imports no new DLL, and where
+/// it cannot be loaded the state is unknown and nothing stops.
+struct Wts {
+    query: WtsQueryFn,
+    free: WtsFreeFn,
+    /// Freed last, after the last call into the entry points above.
+    _module: SystemModule,
+}
+
+impl Wts {
+    fn load() -> std::io::Result<Self> {
+        let module = SystemModule::load("wtsapi32.dll")?;
+        let query = module.export(c"WTSQuerySessionInformationW")?;
+        let free = module.export(c"WTSFreeMemory")?;
+        // SAFETY: the two exports have exactly these signatures
+        // (`wtsapi32.h`), and a function pointer becomes a function pointer
+        // of the same size.
+        let (query, free) = unsafe {
+            (
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, WtsQueryFn>(query),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, WtsFreeFn>(free),
+            )
+        };
+        Ok(Self {
+            query,
+            free,
+            _module: module,
+        })
+    }
+
+    /// The first bytes (at most 8) of this process's own session's `class`;
+    /// `None` when the call failed (Remote Desktop Services not running).
+    fn query(
+        &self,
+        class: windows_sys::Win32::System::RemoteDesktop::WTS_INFO_CLASS,
+    ) -> Option<Vec<u8>> {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+        };
+        let mut buf: PWSTR = null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: `buf` and `bytes` are writable out-parameters;
+        // `WTS_CURRENT_SERVER_HANDLE` with `WTS_CURRENT_SESSION` names this
+        // process's own session on this computer, which needs no right.
+        let ok = unsafe {
+            (self.query)(
+                WTS_CURRENT_SERVER_HANDLE,
+                WTS_CURRENT_SESSION,
+                class,
+                &mut buf,
+                &mut bytes,
+            )
+        };
+        if ok == 0 || buf.is_null() {
+            return None;
+        }
+        let len = (bytes as usize).min(8);
+        // SAFETY: on success `buf` points to `bytes` bytes the call allocated
+        // and this function alone owns until it frees them below; at most
+        // `len <= bytes` of them are read.
+        let data = unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) }.to_vec();
+        // SAFETY: `buf` was allocated by `WTSQuerySessionInformationW`, is
+        // freed exactly once, here, after its last read, and the module that
+        // allocated it is still loaded (`_module` drops with `self`).
+        unsafe { (self.free)(buf.cast()) };
+        Some(data)
+    }
+}
+
 /// `s` as a NUL-terminated UTF-16 string.
 pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()

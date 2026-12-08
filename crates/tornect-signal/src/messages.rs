@@ -123,6 +123,13 @@ pub mod notice {
     /// rather than mis-map a click. The viewer can still watch. An older
     /// viewer ignores the bit, as every reserved one.
     pub const INPUT_LOST: u8 = 0x10;
+    /// The host's Windows session is one no one is connected to (a Remote
+    /// Desktop session whose window was closed, or a session left by
+    /// switching user): the picture and input may stop until someone
+    /// connects to it again (audit premortem-windows-2). Set instead of
+    /// [`SECURE_SCREEN`], which would name a person who is not there. An
+    /// older viewer ignores the bit, as every reserved one.
+    pub const DISCONNECTED: u8 = 0x20;
 }
 
 /// `SESSION_ACCEPT.session_type`.

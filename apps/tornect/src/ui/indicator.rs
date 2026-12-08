@@ -255,11 +255,20 @@ pub fn place(
 }
 
 /// Whether the indicator is drawn as a see-through pill: where the desktop
-/// composites transparent windows (Windows, macOS, Wayland); on X11 a
-/// compositor may be missing, so there it is a square.
+/// composites transparent windows (macOS, Wayland); on X11 a compositor may
+/// be missing, so there it is a square.
 #[must_use]
 pub fn rounded_here(wayland: bool) -> bool {
-    cfg!(any(windows, target_os = "macos")) || wayland
+    rounded_on(std::env::consts::OS, wayland)
+}
+
+/// [`rounded_here`] on the system `os` (`std::env::consts::OS`). Windows
+/// draws the square too (audit premortem-windows-7): the window's DX12 swap
+/// chain is opaque, so a see-through pill showed black corners. Only the
+/// shape differs: the text, the place, staying on top and the lifetime are
+/// the same for both.
+fn rounded_on(os: &str, wayland: bool) -> bool {
+    os == "macos" || wayland
 }
 
 /// The window as it is asked for: always on top, no decorations, a fixed
@@ -303,6 +312,18 @@ mod tests {
     use super::super::model::CaptureNote;
     use super::super::view::{self, Action};
     use super::*;
+
+    /// premortem-windows-7: Windows draws the square indicator, as X11 does,
+    /// since its opaque swap chain showed the pill's corners black; macOS and
+    /// Wayland keep the pill.
+    #[test]
+    fn windows_draws_the_square_indicator() {
+        assert!(!rounded_on("windows", false));
+        assert!(!rounded_on("linux", false), "X11");
+        assert!(rounded_on("linux", true), "Wayland");
+        assert!(rounded_on("macos", false));
+        assert_eq!(rounded_here(false), cfg!(target_os = "macos"));
+    }
 
     fn session(id: &str, label: &str, control: bool) -> Sharing {
         Sharing {

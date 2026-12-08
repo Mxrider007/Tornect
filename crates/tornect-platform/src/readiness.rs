@@ -30,6 +30,8 @@ pub struct Facts {
     pub auto_login: Option<bool>,
     /// The panic key.
     pub panic_key: KeyState,
+    /// The panic key's system hot key (Windows; premortem-windows-4).
+    pub hot_key: crate::hotkey::HotKey,
     /// The window host is running, which shows the indicator; `false` for the
     /// terminal host.
     pub window: bool,
@@ -42,6 +44,9 @@ pub struct Facts {
     pub admin_grant: bool,
     /// The administrator helper task (Windows).
     pub helper: HelperPresence,
+    /// The kind of Windows session the host runs in (audit
+    /// premortem-windows-2); `Unknown` elsewhere.
+    pub session: crate::session::SessionKind,
 }
 
 /// The rows these facts give; the others stay `Unknown`.
@@ -80,11 +85,10 @@ pub fn rows(facts: &Facts) -> ReadinessSnapshot {
     } else {
         Probe::Ok
     };
-    snap.panic_key = match facts.panic_key {
-        KeyState::Bound => Probe::Ok,
-        state @ (KeyState::NotTried | KeyState::Unavailable) => Probe::Fail(state.row().to_owned()),
-    };
+    snap.panic_key = crate::hotkey::probe(facts.panic_key, facts.hot_key);
     snap.consent_indicator = indicator_row(facts.window, facts.indicator_drawn);
+    // A warning off the console, never a refusal (premortem-windows-2).
+    snap.console_owner = crate::session::readiness_probe(facts.session);
     snap.admin_helper = match (facts.admin_grant, facts.helper) {
         (false, _) => Probe::Ok,
         (true, HelperPresence::Registered) => Probe::Ok,
@@ -141,6 +145,7 @@ pub fn facts_now(
         file_keystore,
         auto_login: auto_login(),
         panic_key: crate::hotkey::state(),
+        hot_key: crate::hotkey::hot_key(),
         window,
         indicator_drawn,
         admin_grant,
@@ -149,6 +154,7 @@ pub fn facts_now(
         } else {
             HelperPresence::Absent
         },
+        session: crate::session::current(),
     }
 }
 
@@ -198,10 +204,12 @@ mod tests {
             file_keystore: false,
             auto_login: Some(true),
             panic_key: KeyState::Bound,
+            hot_key: crate::hotkey::HotKey::NotApplicable,
             window: true,
             indicator_drawn: None,
             admin_grant: false,
             helper: HelperPresence::Absent,
+            session: crate::session::SessionKind::Unknown,
         }
     }
 
@@ -246,6 +254,11 @@ mod tests {
         assert_eq!(rows(&f).auto_login, Probe::Unknown);
         f.file_keystore = true;
         assert!(matches!(rows(&f).keystore, Probe::Warn(_)));
+        // premortem-windows-4: the hook alone, its hot key held elsewhere.
+        f.hot_key = crate::hotkey::HotKey::Taken;
+        assert!(matches!(rows(&f).panic_key, Probe::Warn(_)), "hook only");
+        f.hot_key = crate::hotkey::HotKey::Registered;
+        assert_eq!(rows(&f).panic_key, Probe::Ok);
         f.panic_key = KeyState::Unavailable;
         assert_eq!(
             rows(&f).panic_key,
@@ -278,10 +291,12 @@ mod tests {
                             file_keystore: true,
                             auto_login: Some(false),
                             panic_key,
+                            hot_key: crate::hotkey::HotKey::Taken,
                             window: false,
                             indicator_drawn: None,
                             admin_grant: true,
                             helper,
+                            session: crate::session::SessionKind::RemoteDisconnected,
                         });
                         assert_eq!(snap.host_not_ready_cause(), None);
                     }
@@ -322,6 +337,34 @@ mod tests {
         for drawn in [None, Some(false), Some(true)] {
             f.indicator_drawn = drawn;
             assert_eq!(rows(&f).host_not_ready_cause(), None);
+        }
+    }
+
+    /// premortem-windows-2: the row "Console owner" follows the Windows
+    /// session's kind, a warning in a Remote Desktop session (and in one no
+    /// one is connected to), never a refusal; unknown where it cannot be
+    /// told, as before.
+    #[test]
+    fn the_console_owner_row_follows_the_session_and_never_refuses() {
+        use crate::session::SessionKind;
+        let mut f = facts();
+        assert_eq!(rows(&f).console_owner, Probe::Unknown);
+        f.session = SessionKind::Console;
+        assert_eq!(rows(&f).console_owner, Probe::Ok);
+        for kind in [
+            SessionKind::RemoteConnected,
+            SessionKind::RemoteDisconnected,
+            SessionKind::Remote,
+            SessionKind::Disconnected,
+        ] {
+            f.session = kind;
+            let snap = rows(&f);
+            assert!(
+                matches!(&snap.console_owner, Probe::Warn(text) if !text.is_empty()),
+                "{kind:?}: {:?}",
+                snap.console_owner
+            );
+            assert_eq!(snap.host_not_ready_cause(), None, "{kind:?}");
         }
     }
 

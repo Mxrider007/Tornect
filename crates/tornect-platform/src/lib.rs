@@ -1,6 +1,6 @@
 //! OS session services for Tornect (`docs/PLAN.md` §B.8.8).
 //!
-//! Fifteen modules so far:
+//! Sixteen modules so far:
 //!
 //! - [`ipc`] — the owner-only local endpoint of §B.8.7.4 (Unix socket / Windows
 //!   named pipe) that the CLI talks to and the host serves.
@@ -41,6 +41,8 @@
 //! - [`route`] — the IPv4 default gateway of an interface, the router a port
 //!   mapping is asked of (design `direct` §7.1): `GetBestRoute2` on Windows,
 //!   a route lookup that sends nothing.
+//! - [`session`] — Windows: whether this session is at the computer's screen,
+//!   a Remote Desktop one (connected or not) or one no one is connected to.
 //!
 //! Everything else in §B.8.8 — presence, the lock state beyond the services'
 //! pause, keep-awake, wake hooks, capture-excluded windows and the readiness
@@ -78,6 +80,7 @@ pub mod reauth;
 pub mod route;
 #[cfg(windows)]
 mod route_windows;
+pub mod session;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -105,6 +108,25 @@ pub fn restrict_dll_search() -> std::io::Result<()> {
 #[cfg(windows)]
 pub fn attach_parent_console() {
     win::attach_parent_console();
+}
+
+/// Whether this process's standard error reaches anyone: a console, or a
+/// file or pipe it was redirected to (read after [`attach_parent_console`]).
+/// A window-subsystem `tornect.exe` started by a double-click, the Start
+/// menu or the start at sign-in has none (audit premortem-windows-1).
+#[cfg(windows)]
+#[must_use]
+pub fn error_output() -> bool {
+    win::error_output()
+}
+
+/// Show `text` in one error box titled `title` and wait until it is closed;
+/// `false`, showing nothing, where this process's window station is not
+/// visible (a task that runs whether anyone is signed in or not), where a box
+/// would hold the process for ever (audit premortem-windows-1).
+#[cfg(windows)]
+pub fn show_error_box(title: &str, text: &str) -> bool {
+    win::show_error_box(title, text)
 }
 
 /// This user's profile folder (`FOLDERID_Profile`, `C:\Users\<name>`), from
