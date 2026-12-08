@@ -962,6 +962,88 @@ async fn a_replacing_request_is_still_asked_and_can_be_refused() {
     assert_eq!(sink.live.count(), 0, "nothing live");
 }
 
+/// Review of group r2-host-cli-1 (§B.8.6.4, §B.3, threat T11): a session
+/// request signed by the device key alone (attended) never ends that
+/// device's live unattended session, which its grant's second factor let
+/// in. A copy of the key without the password would otherwise end the
+/// owner's session at will, and give the person here a question that reads
+/// as its owner reconnecting. The request is answered `BUSY`, nobody is
+/// asked, and the session goes on; nor does a replacement of the device
+/// reach it (it is armed for attended sessions only).
+#[tokio::test]
+async fn an_attended_request_never_ends_the_devices_unattended_session() {
+    const PW: &str = "quiet verdant otter lantern zephyr";
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, client) = unattended_pair(tmp.path(), PW);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let ClientOutcome::Session(mut session) = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        unattended_intent(PW, messages::mode::CONTROL, false),
+    )
+    .await
+    .unwrap() else {
+        panic!("no session")
+    };
+    assert!(session.unattended());
+    session.send_tor_fallback(None).await.unwrap();
+    session.ping().await.unwrap();
+    assert_eq!(sink.live.count(), 1);
+
+    // The same device, attended: the person would allow it.
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::AllowOnce));
+    let asked = host.consent.session_popups();
+    let (x, y) = pipe();
+    let attended = spawn_host(x, &host);
+    let err = connect(
+        y,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::BUSY),
+        "{err}"
+    );
+    let _ = attended.await;
+    assert_eq!(host.consent.session_popups(), asked, "nobody was asked");
+    session.ping().await.unwrap();
+    assert!(!task.is_finished(), "the unattended session goes on");
+    assert_eq!(sink.live.count(), 1);
+
+    // A replacement of the device does not reach it either.
+    host.deps.kill.replace_device(&client.identity.id());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    session.ping().await.unwrap();
+    assert!(
+        !task.is_finished(),
+        "a replacement ends no unattended session"
+    );
+
+    session.bye(bye::USER).await.unwrap();
+    match task.await.unwrap().unwrap() {
+        HostOutcome::Session {
+            end, unattended, ..
+        } => {
+            assert!(unattended);
+            assert_eq!(end, SessionEnd::PeerBye(bye::USER));
+        }
+        other => panic!("{other:?}"),
+    }
+    let order = sink.order.lock().unwrap().clone();
+    assert_eq!(order.len(), 2, "one start, one end: {order:?}");
+}
+
 #[tokio::test]
 async fn pair_only_then_known_host_session_and_denials() {
     let tmp = tempfile::tempdir().unwrap();

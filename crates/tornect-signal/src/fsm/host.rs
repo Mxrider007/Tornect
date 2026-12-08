@@ -146,11 +146,14 @@ pub trait SessionActivity: Send + Sync {
     /// Let go of a reservation [`try_reserve`](Self::try_reserve) took.
     fn release(&self) {}
 
-    /// Whether every session live right now is `device`'s, at least one is,
-    /// and none is being accepted: then a new session request of that
-    /// device replaces its own (finding premortem-e2e-7). The default, a
-    /// source that does not know whose sessions are live, says `false`, and
-    /// such a request is answered `BUSY`.
+    /// Whether every session live right now is an attended session of
+    /// `device`, at least one is, and none is being accepted: then a new
+    /// attended session request of that device replaces its own (finding
+    /// premortem-e2e-7). A live unattended session never counts: its grant's
+    /// second factor let it in, and a request signed by the device key alone
+    /// must not end it (§B.8.6.4, threat T11). The default, a source that
+    /// does not know whose sessions are live, says `false`, and such a
+    /// request is answered `BUSY`.
     fn live_only_of(&self, device: &DeviceId) -> bool {
         let _ = device;
         false
@@ -425,12 +428,12 @@ impl KillSwitch {
         });
     }
 
-    /// End the sessions of `device`, attended or unattended, with
-    /// `BYE{REPLACED}`: its own new session request replaces them (finding
+    /// End the attended sessions of `device` with `BYE{REPLACED}`: its own
+    /// new attended session request replaces them (finding
     /// premortem-e2e-7). Only sessions armed for it
-    /// ([`KillGuard::watch_replacement`], at their reservation) end; a
-    /// session reserved after this call is unaffected, and no other
-    /// device's session ever is.
+    /// ([`KillGuard::watch_replacement`], at the reservation of an attended
+    /// session) end; a session reserved after this call is unaffected, and
+    /// no unattended session, nor any other device's session, ever is.
     pub fn replace_device(&self, device: &DeviceId) {
         self.tx.send_modify(|state| {
             let count = state.replaced.entry(*device).or_default();
@@ -566,7 +569,8 @@ impl KillGuard {
 
     /// From now on, [`KillSwitch::replace_device`] for `device` ends this
     /// session with `BYE{REPLACED}` (finding premortem-e2e-7): armed at the
-    /// session's reservation, attended or unattended.
+    /// reservation of an attended session, never of an unattended one
+    /// (§B.8.6.4, threat T11).
     pub fn watch_replacement(&mut self, device: DeviceId) {
         let base = self
             .rx
@@ -652,17 +656,18 @@ pub const REPLACE_WAIT: Duration = Duration::from_secs(3);
 /// How often [`replace_own_session`] looks whether the replaced session ended.
 const REPLACE_POLL: Duration = Duration::from_millis(20);
 
-/// When every live session is `device`'s own (its viewer may have vanished
-/// without a goodbye: the session then holds the host for up to
+/// When every live session is an attended session of `device`
+/// ([`SessionActivity::live_only_of`]; its viewer may have vanished without
+/// a goodbye: the session then holds the host for up to
 /// [`timeouts::ESTABLISHED_IDLE`]), end them with `BYE{REPLACED}` and wait,
 /// at most [`REPLACE_WAIT`], until none is live: `true` once the host is free.
 /// The ended session goes through its own end (the media, the indicator and
 /// the services released, its `sessions.log` line written) before this
-/// returns. A session of another device, or one being accepted, is never
-/// ended here: `false`, and the caller answers `BUSY`. Called only for a
-/// request whose signature the device's key verified, after the session
-/// limiter let it through; what follows is the request's own answer, never
-/// an accept by itself.
+/// returns. A session of another device, an unattended one, or one being
+/// accepted, is never ended here: `false`, and the caller answers `BUSY`.
+/// Called only for an attended request whose signature the device's key
+/// verified, after the session limiter let it through; what follows is the
+/// request's own answer, never an accept by itself.
 async fn replace_own_session(deps: &HostDeps, device: &DeviceId) -> bool {
     if !deps.activity.live_only_of(device) {
         return false;
@@ -1032,7 +1037,10 @@ impl SessionActivity for LiveSessions {
         let state = crate::pairing::lock(&self.state);
         state.reserved == 0
             && !state.live.is_empty()
-            && state.live.iter().all(|s| s.device == *device)
+            && state
+                .live
+                .iter()
+                .all(|s| s.device == *device && !s.unattended)
     }
 }
 
@@ -1516,9 +1524,10 @@ where
             }
         };
         seen();
-        // A live session of this device alone is one its viewer may have
-        // lost (finding premortem-e2e-7): the device's own signed request
-        // replaces it, and then the person is asked as for any request.
+        // A live attended session of this device alone is one its viewer may
+        // have lost (finding premortem-e2e-7): the device's own signed
+        // request replaces it, and then the person is asked as for any
+        // request. Its live unattended session it never ends (§B.8.6.4).
         if deps.activity.session_live() && !replace_own_session(deps, &device).await {
             deps.audit.record(AuditEvent::PopupSuppressed {
                 device,
@@ -1670,9 +1679,13 @@ where
     if unattended {
         kill.watch_device(device);
     }
-    // Finding premortem-e2e-7: a later session request of this same device
-    // replaces this session (`replace_own_session`).
-    kill.watch_replacement(device);
+    // Finding premortem-e2e-7: a later attended session request of this
+    // same device replaces this session (`replace_own_session`), if it is
+    // attended too: an unattended one never ends on a request without its
+    // second factor (§B.8.6.4, T11).
+    if !unattended {
+        kill.watch_replacement(device);
+    }
 
     // Decision M1-67: once the session is reserved, the unattended hook reads
     // afresh what can lower it (the account facts, the helper task) and gives
