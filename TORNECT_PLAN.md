@@ -422,7 +422,7 @@ punch: 40-byte HMAC probes *outside QUIC* on the one session socket, both sides 
         for a connection closed by a TLS alert before any host stream byte (the host never claimed)
 BindProof{mac} ──► (the host's own exporter-bound MAC, checked in constant time), then capture opens and
         BindOk follows the first picture; nothing else is accepted, and capture never starts, before a valid Bind
-        └─ if no direct path is ready network.punch_timeout_ms (4 s; 1–10 s) after T0, or the checklist
+        └─ if no direct path is ready network.punch_timeout_ms (8 s since v0.1.0-slice.3, decision M1-129; 1–10 s) after T0, or the checklist
            fails early: the client closes its link, sends TOR_FALLBACK{reason} and binds the onion media
            stream exactly as at M1 (`MEDIA_PORT` 4001, the onion Bind MAC; decisions M1-39, M1-41) — no QUIC
            over Tor (decision M1-79, §B.8.17 item 7); the host closes its link at the TOR_FALLBACK, or at
@@ -622,7 +622,9 @@ small accept queue; a peer whose key the host does not pin is admitted to pairin
 `HELLO`, before `HELLO_ACK`: exactly one in flight per key, at most 8 admitted at once host-wide,
 a token-bucket rate limit per key and host-wide, `PAIR_REJECT` in place of `HELLO_ACK` when
 refused, and 20 s after `HELLO_ACK` for its `PAIR_REQUEST`; repeated rejects ⇒ temp-ban list
-persisted per client pk. A pinned device's re-pair (M1-32) is admitted at its `PAIR_REQUEST` from a
+persisted per client pk. Only a person's refusal is a reject here: a question nobody could be asked,
+or one taken down before anyone answered, never counts toward the temp-ban (decision M1-131), and
+`tornect devices --clear-refusals` lifts a temp-ban while no host runs (decision M1-132). A pinned device's re-pair (M1-32) is admitted at its `PAIR_REQUEST` from a
 host-wide bucket of its own, not held to the 8.
 Optional **restricted mode**: onion service client-authorization so only devices
 possessing a pre-shared x25519 key can even *discover* the service (power users).
@@ -1437,7 +1439,9 @@ supports); host picks `v ≤ v_max` in `HELLO_ACK` and both sides use it from `H
 | any | revoke / master off / expiry / schedule end / `end_session` admin | `BYE{reason}` + QUIC close ≤ 1 s; `session_ended{reason}` |
 
 **B.8.4.6 Reject reasons** (u16; attended codes `0x0001 DENIED`, `0x0002 POPUP_TIMEOUT`,
-`0x0003 BUSY` are fixed in M1). Pre-PAKE (safe to disclose to a key holder): `0x0010
+`0x0003 BUSY` are fixed in M1; `POPUP_TIMEOUT` is also the answer when nobody at the host could be
+asked, and `BUSY` when the question was taken down before an answer, by a kill or another session
+going live, decision M1-131). Pre-PAKE (safe to disclose to a key holder): `0x0010
 NOT_GRANTED` (no grant · disabled · expired · master off · paused · keystore locked at start,
 B.8.9 — deliberately merged), `0x0011 LOCKED_OUT` (`retry_after_s`, rounded **up** to the next
 10 s — the ladder, not the display, is the control), `0x0012 HARD_LOCKED`, `0x0013 UA_BUSY`
@@ -1711,6 +1715,13 @@ post-F2; admin requests exempt); one live session per grant: a post-F2 success f
 already has a live session ends the older one (`BYE{REPLACED}`) and starts the new one, with
 "already connected from this device" shown on the host and both clients — the cheapest clone
 detector, without locking the owner out after a client crash or link loss.
+An attended request (device key only) never pre-empts a live unattended session: it is answered
+`BUSY` and nobody is asked. An attended request from a device whose live sessions are all its own
+attended sessions ends them with `BYE{REPLACED}`, waits at most 3 s (`REPLACE_WAIT`) for their end,
+then asks the person as for any request (decision M1-130, finding premortem-e2e-7). As built in
+v0.1.0-slice.3, that question does not say "already connected from this device", and the post-F2
+replacement above is not built: an unattended request of a device whose session is live is still
+answered `SESSION_ACTIVE` (M4, §B.8.15 A7).
 Sessions end at schedule-window end and at expiry (`SessionEndingSoon{in_s, reason}` on
 `ctrl` at −2 min, then `BYE`), at `max_session_secs` (then a 10 min reconnect cooldown for
 *Helping someone*: post-F2 `REJECT{COOLDOWN, retry_after_s}`), on revoke/off/pause, on host lock (`BYE{HOST_LOCKED}`), on panic.
@@ -2333,7 +2344,10 @@ taken as the baseline and does not cross. New optional fields: `elevation` (r7; 
 the SHA-256 of the last line of the rotated file), `tag = HMAC-SHA256(K_log, line_without_tag)`
 with `K_log = HKDF-SHA256(ikm = K_master, salt = "tornect/v1/keystore", info = "log", 32)`; lines
 written while no `K_master` exists (attended-only installs) carry `prev` and `tag = null`, and
-verification starts at the first tagged line; the chain head is written into the store
+verification starts at the first tagged line; a writer outside the host's store (the client's own
+lines, `tornect devices --clear-refusals`) takes `K_log` where a `K_master` exists and tags its
+lines, and where that key exists but cannot be read `--clear-refusals` refuses and writes nothing
+(decision M1-132); the chain head is written into the store
 (`log_chain_head`) at every unattended/grant event. The log append and the store-head write cannot
 be one atomic operation, so the order is fixed: append + fsync the log line first, then write the
 store head (a `kill -9` in between, A6, therefore leaves at most one validly tagged line beyond the
@@ -2487,10 +2501,10 @@ A18 and A19 are used in docs/VERIFICATION.md.
 - Host derives `credential_identifier`, `context`, `identifiers` from the signature-verified pk; `context` includes `th_after(SESSION_REQUEST)`, suite, intent; both host OPAQUE calls pass `ServerLoginParameters`; `ksf` never `None`; sizes 96/320/64 asserted.
 - Client: fresh `ClientLogin::start` per stream; `HELLO_ACK` verified against the dialed address; `server_s_pk` pinned (`hosts.toml`, checked in `ClientLogin::finish`); the suite is a build-time constant, never taken from `HELLO_ACK.feats` when suite 1 is compiled in; `export_key` dropped/zeroized in the same scope as `finish`, never persisted or logged; aborts on `session_type` mismatch, `AUTH_CHALLENGE.suite ≠ requested`, `session_token` present for unattended, `token_confirm` mismatch (constant time), `quic_spki` ≠ the pinned host SPKI (constant time, §B.6); grant policy (`block_window_s`, `ask_before_start`) is read only from the signed `SESSION_ACCEPT`, never from `AUTH_CHALLENGE`; never auto-retries (nor with another suite); the remembered password is kept only after this stream's signed `SESSION_ACCEPT` with `grant_reach = 0`, never after an `ADMIN_RESULT`, and is deleted (first, whatever `hosts.toml` holds), before QUIC, at an answer of 1 or 2, at an unattended answer without the key, or at a refused answer; the `hosts.toml` flags never decide a keychain write (M1-67).
 - Strict-alternation window enforced (`PING` during auth ⇒ `E_BAD_STATE`, no additional charge — an `AwaitKe3` charge is settled as fail); a bare `HELLO` never cancels an in-flight `AwaitKe3` handshake — only a verified `SESSION_REQUEST` from the same pk does (B.8.4.5); `HelloVerified` streams never count as in flight (B.8.5.2); `th` hashes exact wire bytes; signatures cover envelope fields, never re-serialized CBOR; every `HELLO` signature is verified against the `HELLO`'s own pk (proof of possession) and, when pinned, the pk must equal the pinned key — a bad signature is `E_BAD_SIG` for pinned and unpinned peers alike, byte-identical; `HELLO_ACK.feats` is host-wide.
-- One mutation guard consulted by UI, IPC, CLI and startup reload; re-auth is a fresh OS dialog per operation; deny-direction paths need nothing and kill sessions ≤ 1 s; popups suppressed during remote sessions; policy never read from `config.toml`; admin scope (B.8.4.1) enforced from the requester's grant, and a remote `unlock` clears `Suspended{Admin}` but never `Suspended{LocalBlock|Panic|Local}`; backup export is access-increasing; `RegFinish` needs the live `reg_txn` from a re-authenticated `RegStart`; every registration upload (`RegFinish`, the window's create and set-password) passes the guard's `UploadCheck` (the OPAQUE parse the host installs) before any dialog and before the transaction is taken, a refusal logged as `GrantMutationRefused` without the upload's bytes (decision M1-113).
+- One mutation guard consulted by UI, IPC, CLI and startup reload; re-auth is a fresh OS dialog per operation; deny-direction paths need nothing and kill sessions ≤ 1 s; popups suppressed during remote sessions; an attended request never ends a live unattended session (B.8.6.4); policy never read from `config.toml`; admin scope (B.8.4.1) enforced from the requester's grant, and a remote `unlock` clears `Suspended{Admin}` but never `Suspended{LocalBlock|Panic|Local}`; backup export is access-increasing; `RegFinish` needs the live `reg_txn` from a re-authenticated `RegStart`; every registration upload (`RegFinish`, the window's create and set-password) passes the guard's `UploadCheck` (the OPAQUE parse the host installs) before any dialog and before the transaction is taken, a refusal logged as `GrantMutationRefused` without the upload's bytes (decision M1-113).
 - Store: AEAD with header AAD, generation anchor (bumped by every policy write — access-increasing and deny-direction alike, revocations included — never by runtime-state writes; an owed bump is carried as `pending_anchor` while the keychain is unwritable; store ≥ anchor accepted, older ⇒ fail closed, so a pre-revocation store never loads), `machine_id_hash` mismatch ⇒ grants `Disabled{by: Restore}`, fail closed on every load error — a guarantee against parties without `K_master` (T9 is out of scope), atomic writes, single writer, 0600/ACL, tombstones merged on import, `Zeroizing` buffers.
 - Indicator/panic/block window: physical-input-only detection of a panic press (the Windows system hot key, which injected keys may fire, only ends sessions as Stop does: never a press, no grant suspended, never master off; M1-119), re-assertion, un-closable, DND-independent in-app surface; view-only refuses `input`/`clip`/`file` at the QUIC layer, and on the Tor path binds the services stream with caps ⊆ `CHAT`, a clipboard or file frame ending it with `NOT_OFFERED` before its body is read (M1-76); the mode clamp is monotone toward view-only (`SessionMode::most_restrictive`).
-- Logs: pinned label only, rate-aggregated rejects, hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13; no store write lands before an owed outcome line, a success whose line is owed starts no session, and a load counts only a tag-verified outcome line on the chain from the head as the pending charge's own, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
+- Logs: pinned label only, rate-aggregated rejects, every writer outside the host's store tags its lines with `K_log` where a `K_master` exists (B.8.13), hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13; no store write lands before an owed outcome line, a success whose line is owed starts no session, and a load counts only a tag-verified outcome line on the chain from the head as the pending charge's own, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
 - Fallback build: `pA`/`cA` only after a host message; constant-time compares; `w` wrapped and reduced wide from a 64-byte Argon2id output; `M`/`N` from the fixed seeds; `cA`/`cB` keyed by `KcA`/`KcB`, the token HKDF by `Ke`; suite fixed per grant, never two records for one grant.
 
 #### B.8.17 Open questions
@@ -2501,7 +2515,7 @@ A18 and A19 are used in docs/VERIFICATION.md.
 4. Argon2id 64 MiB on future mobile clients ⇒ new suite id with re-registration, not a negotiation; decide when a mobile client exists.
 5. Keychain user-presence gating (Touch ID / Windows Hello) for the remembered password — v1 where `keyring-core` stores expose it cheaply, else post-v1; headless Linux re-auth without a polkit agent (PAM vs a weaker Tornect-only passphrase) decided at M6. A presence-gated store would not by itself allow keeping a password whose `grant_reach` is 1 or 2; that needs a plan change (decision M1-67).
 6. Service mode: Windows is roadmap M-SVC-W, after the initial release (decision M1-61), with its own threat model before any code — a LocalSystem service parsing network input in session 0, per-session processes through `CreateProcessAsUser`, the Winlogon desktop, `SendSAS`, keys in machine scope, OS re-auth as "an administrator of this PC", multi-user hosts, its update path; other OSes unscoped. Also whether lock-on-disconnect should default on wherever the M6 matrix proves remote unlock.
-7. Tor fallback transport: the same QUIC connection over a length-framed onion-stream tunnel (uniform `BIND`/exporter check — §B.2, B.8.4.2, Part C M2) vs. the session protocol directly over the onion stream (quic.md §0/§9: double congestion control, wasted 1200 B Initial padding and DPLPMTUD probes, extra handshake RTTs over 0.5–1.5 s circuits) — decide at M2 with a measured onion-stream throughput; if direct, define the `BIND` equivalent over the onion stream (e.g. an HMAC over `th` + `session_token`, both directions, before any media) so the token check stays uniform. Also a Part E row. **Decided at M2 (decision M1-79):** the session protocol directly over the onion stream — the existing onion media stream on `MEDIA_PORT` 4001 with its onion `Bind` MAC (decisions M1-39, M1-41; an HMAC over `th_final` keyed from `session_token`, before any media), unchanged; no QUIC over Tor. The client decides within `network.punch_timeout_ms` (4 s) of its receipt of `SESSION_ACCEPT`, writing its direct `Bind` is the commit point (no fallback after it, except a TLS-alert close before any host stream byte), the onion stream is opened in parallel, and there is no switch mid-session either way.
+7. Tor fallback transport: the same QUIC connection over a length-framed onion-stream tunnel (uniform `BIND`/exporter check — §B.2, B.8.4.2, Part C M2) vs. the session protocol directly over the onion stream (quic.md §0/§9: double congestion control, wasted 1200 B Initial padding and DPLPMTUD probes, extra handshake RTTs over 0.5–1.5 s circuits) — decide at M2 with a measured onion-stream throughput; if direct, define the `BIND` equivalent over the onion stream (e.g. an HMAC over `th` + `session_token`, both directions, before any media) so the token check stays uniform. Also a Part E row. **Decided at M2 (decision M1-79):** the session protocol directly over the onion stream — the existing onion media stream on `MEDIA_PORT` 4001 with its onion `Bind` MAC (decisions M1-39, M1-41; an HMAC over `th_final` keyed from `session_token`, before any media), unchanged; no QUIC over Tor. The client decides within `network.punch_timeout_ms` (8 s since v0.1.0-slice.3, decision M1-129) of its receipt of `SESSION_ACCEPT`, writing its direct `Bind` is the commit point (no fallback after it, except a TLS-alert close before any host stream byte), the onion stream is opened in parallel, and there is no switch mid-session either way.
 8. The administrator helper's residual (r7): while an admin grant exists, any program running as the user can start the helper task, so every Control session on that host can reach administrator windows (T9, B.8.7.5). Accepted for v1 with the wizard warning (decision M1-62); administrator access in attended sessions only stays the alternative if the Windows tests show more.
 
 ---
@@ -2579,7 +2593,8 @@ QUIC over Tor (M1-79), so there is no `SessionTransport` trait: the seam is `Asy
 migration (a lost path ends the media). The accept is amended (M1-82): the netns NAT matrix is replaced by
 in-process `MemNet` tests (Phase A: the same-site table; Phase B: the NAT matrix) plus NEEDS-DEVICE two-network runs,
 the netns harness waiting for CI; "fallback within 4 s" is measured from the client's receipt of `SESSION_ACCEPT`
-(`TOR_FALLBACK` leaves within `network.punch_timeout_ms` plus the link's close, at most 200 ms);
+(`TOR_FALLBACK` leaves within `network.punch_timeout_ms` plus the link's close, at most 200 ms; that window's
+default is 8 s since v0.1.0-slice.3, decision M1-129, and whether this Accept line's 4 s follows it is open);
 the 1 GiB transfer runs over the loopback pair with a checksum; "measured punch success logged" is the
 `path_summary` of each `session_ended` line in `sessions.log` (outcome, winner kind, IPv6 or not, ms) plus a
 `docs/VERIFICATION.md` row collecting the device runs; the token check is I7 in `tornect-session` tests; the
@@ -2929,7 +2944,7 @@ tag."* — `/milestone <n>` (created in M0) expands to exactly this.
 | Risk | L×I | Mitigation |
 |---|---|---|
 | Arti API churn / embedding edge cases | M×H | Pin minor version; wrap all Arti in `tornect-signal` behind our trait; research-verifier watches release notes; worst case: external `arti` process mode behind same trait |
-| Punch success below expectations (CGNAT-heavy regions like BR mobile ISPs) | M×M | Tor fallback is first-class UX, not an error; collect (local-only) success stats; v2 BYO-relay. *M2 (decisions M1-79, M1-82):* the onion stream is opened beside the punch, so a failed attempt costs at most `network.punch_timeout_ms` (4 s) and usually less (early failure); the window says why a session is relayed; each `session_ended` line keeps a `path_summary` (outcome, winner kind, ms; no address), and a `docs/VERIFICATION.md` row collects the device runs |
+| Punch success below expectations (CGNAT-heavy regions like BR mobile ISPs) | M×M | Tor fallback is first-class UX, not an error; collect (local-only) success stats; v2 BYO-relay. *M2 (decisions M1-79, M1-82):* the onion stream is opened beside the punch, so a failed attempt costs at most `network.punch_timeout_ms` (8 s since v0.1.0-slice.3, decision M1-129) and usually less (early failure); the window says why a session is relayed; each `session_ended` line keeps a `path_summary` (outcome, winner kind, ms; no address), and a `docs/VERIFICATION.md` row collects the device runs |
 | Wayland portal/compositor variance (GNOME vs KDE vs wlroots quirks, token invalidation on session change) | H×M | `platform-wayland` maintains a compositor quirk table; SHM fallback; test on GNOME+KDE+Hyprland in M6 |
 | macOS TCC + notarization friction | M×M | Onboarding walks Screen Recording + Accessibility grants with live status checks; document notarization in xtask even before certs exist |
 | Hardware encoder behaviour differs per vendor and driver (r7; replaces r6's FFmpeg interop row) | M×M | The conformance harness (M-CODEC-1), a per-backend deny list, one wire format (Constrained Baseline), OpenH264 always compiled in |
