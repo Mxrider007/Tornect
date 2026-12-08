@@ -111,18 +111,17 @@ with both keys pinned, on the same local network or across the internet), and ot
 and the advisories they answer; an internal audit of the whole program (2026-12-05) and the fixes of its first
 round; a security review of that round (2026-12-06), whose three medium findings were fixed by three follow-up
 groups; and the fix groups release-tooling, release-tooling-2, r2-windows, portal-token and r2-host-cli-3.
-<!-- @@TODO-GROUPS@@ r2-host-cli-1, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews" and its findings to the audit's counts -->
-<!-- @@TODO-GROUPS@@ tor, items 1 to 3: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews" and its findings to the audit's counts -->
-<!-- @@TODO-GROUPS@@ r2-ui, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews" and its findings to the audit's counts -->
-<!-- @@TODO-GROUPS@@ followups-b3, items 1 to 6: name the group if it is merged; add its rows to "What you will meet" and its review to "Security reviews" -->
-<!-- @@TODO-GROUPS@@ linux-host-1, items 1 to 4 and notes a, c to g: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews" and its findings to the audit's counts -->
+<!-- @@TODO-GROUPS@@ r2-host-cli-1, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
+<!-- @@TODO-GROUPS@@ tor, items 1 to 3: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
+<!-- @@TODO-GROUPS@@ r2-ui, items 1 to 5: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
+<!-- @@TODO-GROUPS@@ followups-b3, items 1 to 6: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", and what it leaves open to "Not verified" and "Known limitations" -->
+<!-- @@TODO-GROUPS@@ linux-host-1, items 1 to 4 and notes a, c to g: name the group if it is merged; add its rows to "What you will meet", its review to "Security reviews", its findings to the audit's counts, and what it leaves open to "Not verified" and "Known limitations" -->
 Each group of 2026-12-06 to 2026-12-08 was written by an author, then read by a security reviewer and by a second
 reviewer who took each fix away to see its test fail, then corrected where they blocked something
 (`docs/VERIFICATION.md`, sections *The second build VM's fix groups* and *The fix groups merged into `main` on
-2026-12-08*). "VERIFIED
-(unit)" below means unit, property and in-process tests on the build VM; **nothing in this section has been run
-between two machines, by a person at a real desktop, or on a Windows desktop**, and a fix for Windows has run on
-Windows at most in CI's tests (*What works live*).
+2026-12-08*). "VERIFIED (unit)" below means unit, property and in-process tests on the build VM; **nothing in this
+section has been run between two machines, by a person at a real desktop, or on a Windows desktop**, and a fix for
+Windows has run on Windows at most in CI's tests (*What works live*).
 
 ### What you will meet
 
@@ -210,16 +209,19 @@ detail, and their 16-bucket cap can hide other devices) was taken by no group, a
 decisions against the code) was not checked again.
 
 ### When one computer still runs slice.2
+<!-- @@TODO-GROUPS@@ r2-host-cli-1, items 2 to 5: each new value on the wire or on disk (a fallback reason, a refusal reason, the record of a lifted ban) gets a line here saying what a slice.2 computer does with it -->
+<!-- @@TODO-GROUPS@@ tor, item 2: the file `tor-transport` gets a count of failures; say what slice.2 makes of the new file and this build of an old one -->
+<!-- @@TODO-GROUPS@@ linux-host-1, item 1: the new reasons for a locked host and an unanswered dialog travel to the viewer; say what a slice.2 viewer shows -->
 
 - A slice.2 computer that a computer on this pre-release refuses at its first pairing message (the pairing limit
   used up, an earlier attempt of the same device still open, or the device temporarily banned) stops at once with
   "protocol violation E_BAD_STATE: kind" instead of saying it was refused. It does not hang, and nothing is saved
   or changed; on this pre-release the same device says which refusal it was.
-- `sessions.log` gets two new kinds of line (`pair_rejected` with the detail `NO_PAIR_REQUEST`, `session_denied`
-  with `UNPAIRED`); slice.2's reader accepts them by its code (read, not run against the old binary).
+- `sessions.log` gets two new lines (`pair_rejected` with the detail `NO_PAIR_REQUEST`, `session_denied` with
+  `UNPAIRED`); slice.2's reader accepts them by its code (read, not run against the old binary).
 - `sessions.log.lock`: a slice.2 process writing to the same home beside this build takes no lock and can still fork
   the log's chain, or break it at a rotation (a false "log modified"): update every Tornect on the machine.
-- `PONG` notice bit 0x20 (no one is connected to the host's Windows session) is the only wire change; older viewers
+- `PONG` notice bit 0x20 (no one is connected to the host's Windows session) is new on the wire; older viewers
   ignore it. A slice.2 viewer is told nothing when no one is connected there, and may show "The secure Windows
   screen closed" at that moment.
 - File refusals with the new reasons 23 and 24 read, on a slice.2 viewer, as "This folder cannot be opened." or
@@ -228,8 +230,9 @@ decisions against the code) was not checked again.
   `portal-restore-token.tmp` and renamed, and a host killed between the two steps can leave the `.tmp`.
 - Leftover temporary secret files of an interrupted write (this build's and slice.2's) are removed when Tornect
   opens its keystore, `tornect doctor` included, once they are older than a minute.
-- A copy installed by slice.2's `tornect install` holds lyrebird 0.8.1, which this build refuses to run: run
-  `tornect uninstall`, then `tornect install` from the new folder (an install over slice.2's has not been run).
+- To move a copy that slice.2's `tornect install` installed to this build, run `tornect uninstall`, then
+  `tornect install` from the new folder, as the zipped README says: this build refuses the lyrebird 0.8.1 that the
+  old install put beside it. An install over slice.2's has not been run.
 - A home that slice.2 made kept its Tornect ID and device ID with the debug build of the upgrade check of 2026-12-05,
   and that check also rolled the slice.2 binary back onto a home the new build had used. It ran before the fixes of
   2026-12-05 to 2026-12-08 were merged, so the release run repeats it with the release's binary (*What works
@@ -341,14 +344,15 @@ and the Windows lint passed, the tests were not run again. On this release's com
   with a viewer connected on Arti 0.49.
 - **Finding A's fix live** (pairing attempts that never ask, over real Tor): it needs a client that sends bare
   first messages; unit and state-machine tests only.
-- **The fuzz campaigns:** none ran in this work (the build VM has no nightly compiler); the fuzz crate's lock was
-  re-seeded and its `probe` target edited, and neither has been built since.
+- **The fuzz campaigns:** none ran in this work (the build VM has no nightly compiler); the fuzz targets have not
+  been built on the fuzz lock re-seeded on 2026-12-06, and the `probe` target, edited on 2026-12-05, has never been
+  built.
 - **A build with a compiler newer than 1.96.1** (the review of the compiler pin asked for one with 1.100.1).
 - **The plan's §B.8.16 checklist** against the amended text of the panic key and `PONG` bit 0x20 (asked for by the
   second reading of group r2-windows): not run.
-- **The daily Advisories workflow** has never run on GitHub, and the CI changes of `4cdc1ff9` (each job prints its
-  toolchain, the jobs without the gate compare it with the pin, the gate runs the fake-portal tests for real) had
-  not run on GitHub before this release's commit (*CI*).
+- **The daily Advisories workflow** has never run on GitHub, and no GitHub run of the CI changes of `4cdc1ff9`
+  (each job prints its toolchain, the jobs without the gate compare it with the pin, the gate runs the fake-portal
+  tests for real) is recorded before this release's commit (*CI*).
 - The fixes of this work ran live on the build VM only where *What works live* says so; every other "VERIFIED" in
   *What is new since slice.2* is VERIFIED (unit).
 
@@ -395,8 +399,8 @@ other release), llvm-mingw 20260908 for Windows, and the build machine's C compi
 each version; the Windows one also records the SHA-256 of the nine static llvm-mingw files the link names, recorded,
 not compared with known values). In September 2026 two builds from scratch at one commit on the build VM gave
 bit-identical programs and byte-identical zips; this commit's build has not been repeated, and no second machine has
-tried. This release is the first that `cargo xtask dist` builds with the refusals added since slice.2 (the compiler pin,
-release-profile and rustflags settings in any cargo configuration or the environment, an unchecked lyrebird
+tried. This release is the first that `cargo xtask dist` builds with the refusals added since slice.2 (the compiler
+pin, release-profile and rustflags settings in any cargo configuration or the environment, an unchecked lyrebird
 signature, an llvm-mingw `bin` holding a Rust tool).
 
 **The advisory check,** cargo-deny 0.20.2, offline, run by `dist` before the build:
@@ -476,9 +480,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   <!-- @@TODO-GROUPS@@ linux-host-1, item 1: a locked GNOME host and an unanswered dialog get their own reasons, which the viewer names -->
 - **The panic key on GNOME:** when tried on the build VM (2026-10-31), the desktop's global-shortcuts portal did
   not bind it (it answered "An app id is required"), as the window's "Panic key: unavailable" and the terminal
-  host's warning said. Where it
-  is not bound, use Stop, the "Tornect: sharing" window's Stop or `tornect panic`. Binding the key through the
-  portal has no time limit, and the terminal host says nothing while it waits (platform-linux-ipc-3, planned).
+  host's warning said. Where it is not bound, use Stop, the "Tornect: sharing" window's Stop or `tornect panic`.
+  Binding the key through the portal has no time limit, and the terminal host says nothing while it waits
+  (platform-linux-ipc-3, planned).
   <!-- @@TODO-GROUPS@@ linux-host-1, item 3: the bind gets a time limit, and the terminal host says it is asking -->
 - **Software H.264 only** (OpenH264): no hardware encoding yet (planned, M3); a large desktop over Tor gets a few
   pictures a second. The presets' sizes and rates are provisional until measured over real Tor and real direct
@@ -558,9 +562,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   busy (in a session, or asked too often); try again later." (premortem-e2e-7, planned).
   <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 3: a request from the same device replaces its own vanished session, and the BUSY words change -->
 - **A stranger who knows the ID can hold a rendezvous slot** for the host's whole life by opening a new stream
-  within every 30 s; 64 such slots lock everyone out (tor-embedding-1, planned). A stranger can also hold signaling slots
-  before the first message, by opening streams that send nothing for 30 s each (app-cli-host-4, partly fixed:
-  after that message a stranger holds at most 8 of the 64).
+  within every 30 s; 64 such slots lock everyone out (tor-embedding-1, planned). A stranger can also hold signaling
+  slots before the first message, by opening streams that send nothing for 30 s each (app-cli-host-4, partly
+  fixed: after that message a stranger holds at most 8 of the 64).
   <!-- @@TODO-GROUPS@@ tor, item 1: a stream that has proved nothing no longer keeps a circuit alive, and a circuit has a lifetime budget of streams -->
 - **The terminal host (`tornect host`),** put after the beta: it handles only Ctrl-C (SIGINT), so `kill`, a logout
   or closing the terminal tab ends it with no goodbye, no session-end record and its router mapping left open
@@ -621,8 +625,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   locked a portion of the file" (os error 33); trying again works by the code's reading. The native Windows test of
   that race fails in CI (*CI*), and the case itself has not been run on a Windows machine.
   <!-- @@TODO-GROUPS@@ followups-b3, item 5: the lock is let go before the rename and the link -->
-- The log file's limits and locks, and the keystore's sweep, have not been run on Windows. The window's start-up
-  error can still name your Windows account's folder in the log line, through the path of a file error.
+- The log file's limits and locks, and the keystore's sweep, have run on Windows at most as CI's tests (*CI*). The
+  window's start-up error can still name your Windows account's folder in the log line, through the path of a file
+  error.
 
 **The Wayland desktop grant**
 - Tornect's Revoke deletes the token files without taking their lock and leaves a `portal-restore-token.tmp`
