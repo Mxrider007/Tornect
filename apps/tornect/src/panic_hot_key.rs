@@ -20,11 +20,14 @@ use tornect_signal::messages::bye;
 /// (integration review, hot-key-end-leaves-no-trace): without it the end
 /// read as a Stop click, and nothing said that unattended access stayed on.
 /// It names each way there to the hot key alone, a viewer's chord among
-/// them (the security review of integration-2), and nobody.
+/// them (the security review of integration-2), and nobody. It follows
+/// every end of the hot key, also one while no session was live (the kill
+/// switch does not tell), so it says what the hot key does, not that
+/// sessions ended.
 pub const HOT_KEY_END_NOTE: &str = "The panic key was seen only as its system shortcut (for \
      one, pressed here while a window that runs as administrator was in front or with other \
-     keys held, or sent by a viewer with control), so every session ended as with Stop and no \
-     unattended access was suspended; `tornect panic`, or the panic key alone with no such \
+     keys held, or sent by a viewer with control), which ends sessions only as Stop does: no \
+     unattended access was suspended. `tornect panic`, or the panic key alone with no such \
      window in front, also suspends it.";
 
 /// At most one [`HOT_KEY_END_NOTE`] in this long: a chord held down reports
@@ -262,5 +265,20 @@ mod tests {
                 "{cause}: {HOT_KEY_END_NOTE}"
             );
         }
+    }
+
+    /// The QA reading of integration-2: the note follows every end of the
+    /// hot key, also one while no session was live, so it claims no end; it
+    /// says what the hot key does.
+    #[test]
+    fn the_hot_keys_note_claims_no_end_it_cannot_know() {
+        assert!(
+            !HOT_KEY_END_NOTE.contains("every session ended"),
+            "{HOT_KEY_END_NOTE}"
+        );
+        assert!(
+            HOT_KEY_END_NOTE.contains("ends sessions only as Stop does"),
+            "{HOT_KEY_END_NOTE}"
+        );
     }
 }
