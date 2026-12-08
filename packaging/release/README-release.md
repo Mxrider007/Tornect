@@ -83,7 +83,7 @@ say in your report which program you used.
    stay on Tor: see *Where Tor is blocked*.
    <!-- @@TODO-GROUPS@@ tor, item 2: doctor also says how many starts needed a bridge and that `tornect --bridges off tor-check` resets it -->
    Keep both outputs for your report: `./tornect doctor > doctor.txt`, and on
-   Windows `tornect.exe doctor > doctor.txt` (`cmd` gives its prompt back
+   Windows `tornect.exe doctor > doctor.txt` (`cmd` can give its prompt back
    before such a file is complete: wait a few seconds before you open it; not
    yet tried on Windows).
 4. **Names and IDs.** Give each computer a name of its own first: open the
@@ -409,8 +409,8 @@ In PowerShell, type `cmd` first and use the same lines. Ctrl-C in that console
 ends a `tornect.exe host` with a goodbye to the other side. Ctrl-Break, or
 closing the console window, ends it at once, without one (none of this yet
 tried on Windows). `tornect.exe doctor > doctor.txt` writes the report to a
-file (`cmd` gives its prompt back before the file is complete: wait a few
-seconds before you open it); on its `tor:` line it names the lyrebird it
+file (`cmd` can give its prompt back before the file is complete: wait a
+few seconds before you open it); on its `tor:` line it names the lyrebird it
 found, which must be the `lyrebird.exe` beside `tornect.exe`.
 
 **Ending sessions on Windows.** `start /wait tornect.exe panic`, run in a
