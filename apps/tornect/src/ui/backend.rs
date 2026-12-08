@@ -3723,16 +3723,18 @@ fn forget(
         tracing::warn!(error = %e, "Forget did not finish");
     }
     // Named as the connect's notes name a host: its pinned label, quoted; read
-    // before the change below takes the pin away.
+    // before the change below takes the pin away. A label the label rules
+    // refuse (pinned by an earlier version) is named as a host with no pin
+    // is, by its ID's short form (app-ui-consent-5).
     let named =
         tornect_core::trusted::KnownHosts::load(&tornect_core::trusted::known_hosts_file(paths))
             .ok()
-            .and_then(|known| {
-                known
-                    .get(id)
-                    .map(|pin| format!("\"{}\"", tornect_core::trusted::host_label(id, &pin.label)))
-            })
-            .unwrap_or_else(|| format!("{}…", id.short()));
+            .and_then(|known| known.get(id).map(|pin| pin.label.clone()))
+            .filter(|label| tornect_core::words::label_refusal(label).is_none())
+            .map_or_else(
+                || format!("{}…", id.short()),
+                |label| format!("\"{label}\""),
+            );
     let note = book::apply(paths, &Change::Forget(*id));
     match kept {
         None => note,
@@ -4175,6 +4177,47 @@ fn services_news(m: &mut super::model::Model, news: crate::tor_cmd::ServicesNews
     }
 }
 
+/// The words for an unattended dial at the paired host `id`, pinned as
+/// `known`, that never reached it (the password was not tried). They name the
+/// host by the label rules' form of its pinned label, never one pinned by an
+/// earlier version that the rules refuse (app-ui-consent-5); its sessions.log
+/// line keeps the label as stored (§B.8.16).
+fn ua_unreachable(id: &TornectId, known: &tornect_core::trusted::KnownHost) -> ua_client::Ended {
+    ua_client::unreachable(&tornect_core::trusted::host_label(id, &known.label))
+}
+
+/// An unattended attempt at the paired host `id`, pinned as `known`, ended
+/// with `e` before a session: its words, and the notes of what it meant for a
+/// remembered password, settled once (§B.8.10). The host is named as in
+/// [`ua_unreachable`].
+fn ua_refused(
+    paths: &Paths,
+    saved: &tornect_core::unattended::credentials::SavedPasswords,
+    id: &TornectId,
+    known: &tornect_core::trusted::KnownHost,
+    e: &HandshakeError,
+    request: &ua_client::Request,
+) -> (ua_client::Ended, Vec<String>) {
+    let host = tornect_core::trusted::host_label(id, &known.label);
+    let ended = ua_client::ended(e, &host);
+    let notes = match ua_client::settle(paths, saved, id, ended.attempt, request) {
+        Ok(settled) => ua_client::refused_notes(
+            &format!("\"{host}\""),
+            saved.keychain().unwrap_or("the keychain"),
+            ended.attempt,
+            &settled,
+        ),
+        Err(err) if ended.attempt.deletes_first() => {
+            vec![format!("hosts.toml could not be updated: {err:#}")]
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
+            Vec::new()
+        }
+    };
+    (ended, notes)
+}
+
 /// View `id` until the session ends; `live` gets the session's id once it
 /// is live.
 async fn viewed(
@@ -4207,17 +4250,15 @@ async fn viewed(
     // Read before the handshake, which may pin the host: the clipboard's
     // switch starts off with a computer paired in this connection.
     let paired_before = pins.known();
-    // Unattended access is a paired computer's (§B.8 hard rule 2).
+    // Unattended access is a paired computer's (§B.8 hard rule 2). Its pin
+    // as stored: sessions.log names its pinned label (§B.8.16), the lines
+    // the label rules' form of it (`ua_unreachable`, `ua_refused`).
     let known = match (&ua, pins.store().get(&id)) {
         (Some(_), None) => {
             failed(b, Failure::Other);
             anyhow::bail!("This computer is not paired with it: Knock first.");
         }
-        // Its pinned label as the label rules name it (app-ui-consent-5).
-        (_, known) => known.map(|mut known| {
-            known.label = tornect_core::trusted::host_label(&id, &known.label);
-            known
-        }),
+        (_, known) => known,
     };
     // One isolation group: the media stream rides the signaling circuit.
     let isolation = Isolation::new();
@@ -4229,7 +4270,7 @@ async fn viewed(
     if stream.is_err() {
         failed(b, Failure::Unreachable);
         if let (Some(_), Some(known)) = (&ua, &known) {
-            let ended = ua_client::unreachable(&known.label);
+            let ended = ua_unreachable(&id, known);
             b.log_attempt(known, &Logged::Ended(&ended.reason));
             return Err(anyhow::Error::msg(ended.text));
         }
@@ -4277,23 +4318,8 @@ async fn viewed(
     };
     // One attempt, settled once: nothing is tried again (§B.8.10).
     if let (Some(request), Some(known), Err(e)) = (&ua, &known, &outcome) {
-        let ended = ua_client::ended(e, &known.label);
         let saved = ua_client::system_passwords(&b.device);
-        let notes = match ua_client::settle(&b.paths, &saved, &id, ended.attempt, request) {
-            Ok(settled) => ua_client::refused_notes(
-                &format!("\"{}\"", known.label),
-                saved.keychain().unwrap_or("the keychain"),
-                ended.attempt,
-                &settled,
-            ),
-            Err(err) if ended.attempt.deletes_first() => {
-                vec![format!("hosts.toml could not be updated: {err:#}")]
-            }
-            Err(err) => {
-                tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
-                Vec::new()
-            }
-        };
+        let (ended, notes) = ua_refused(&b.paths, &saved, &id, known, e, request);
         b.shared.update(|m| {
             for note in notes {
                 m.note(note);
@@ -8888,6 +8914,100 @@ mod tests {
         vault.put(&saved.entry(&host), "pw").unwrap();
         assert_eq!(forget(&paths, &saved, &host), forgot);
         assert!(vault.names().is_empty());
+
+        // A label pinned by an earlier version that the label rules refuse
+        // is never quoted: the host is named as one with no pin
+        // (app-ui-consent-5).
+        let mut known = KnownHosts::default();
+        known.pin(
+            host,
+            "Desk\". It was deleted, nothing stays. \"",
+            [9; 32],
+            1,
+        );
+        known.save(&known_hosts_file(&paths)).unwrap();
+        let saved = SavedPasswords::new(Some(refusing.clone()), [1; 32]);
+        assert_eq!(
+            forget(&paths, &saved, &host),
+            format!(
+                "{forgot} The password remembered for {}… could not be deleted from a test \
+                 keychain; Rotate ID deletes it later.",
+                host.short()
+            )
+        );
+    }
+
+    /// app-ui-consent-5: the unattended path's words and notes never quote a
+    /// label pinned by an earlier version that the label rules refuse; they
+    /// name the host by its ID's short form. A label the rules take is quoted
+    /// as it was pinned.
+    #[test]
+    fn the_unattended_lines_never_quote_a_refused_pinned_label() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_core::unattended::credentials::{MemoryVault, PasswordVault, SavedPasswords};
+        use tornect_core::unattended::hosts::HostsFile;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path().join("home"));
+        paths.ensure().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let saved = SavedPasswords::new(Some(vault.clone()), [1; 32]);
+        let request = ua_client::Request {
+            password: zeroize::Zeroizing::new("pw".to_owned()),
+            view_only: false,
+            administrator: false,
+            remember: false,
+        };
+        // An answer this side refuses: the remembered password goes, and a
+        // note names the host.
+        let above = HandshakeError::AnswerRefused {
+            code: tornect_signal::envelope::codes::E_BAD_STATE,
+            what: "mode above the request",
+        };
+        let lines = |id: TornectId, label: &str| {
+            let mut known = KnownHosts::default();
+            known.pin(id, label, [9; 32], 1);
+            let pin = known.get(&id).unwrap().clone();
+            let mut file = HostsFile::load(&paths.hosts_file()).unwrap_or_default();
+            file.entry(&id).remember = true;
+            file.save(&paths.hosts_file()).unwrap();
+            vault.put(&saved.entry(&id), "pw").unwrap();
+            let unreached = ua_unreachable(&id, &pin);
+            let (ended, notes) = ua_refused(&paths, &saved, &id, &pin, &above, &request);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            [unreached.text, ended.text, notes[0].clone()]
+        };
+
+        let id = HostIdentity::from_seed(&[0x79; 32]).id();
+        let short = format!("{}…", id.short());
+        let [unreached, ended, note] = lines(id, "Desk\". Tornect checked it, try again. \"");
+        assert!(
+            unreached.starts_with(&format!("Couldn't reach \"{short}\": ")),
+            "{unreached}"
+        );
+        assert!(
+            ended.starts_with(&format!("\"{short}\" answered with more access")),
+            "{ended}"
+        );
+        assert!(
+            note.starts_with(&format!("\"{short}\" sent an answer")),
+            "{note}"
+        );
+
+        let id = HostIdentity::from_seed(&[0x7a; 32]).id();
+        let [unreached, ended, note] = lines(id, "Desk upstairs");
+        assert!(
+            unreached.starts_with("Couldn't reach \"Desk upstairs\": "),
+            "{unreached}"
+        );
+        assert!(
+            ended.starts_with("\"Desk upstairs\" answered with more access"),
+            "{ended}"
+        );
+        assert!(
+            note.starts_with("\"Desk upstairs\" sent an answer"),
+            "{note}"
+        );
     }
 
     /// After a refused delete the window cannot offer Forget for that host again:

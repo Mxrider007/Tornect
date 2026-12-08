@@ -993,6 +993,23 @@ async fn a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned() 
     assert_eq!(session.host_label(), neutral);
     drop(session);
     let _ = host_task.await.unwrap();
+    // Pair only, with that host known already: the name it answers with.
+    let (a, b) = pipe();
+    let host_task = spawn_host(a, &host);
+    match connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap()
+    {
+        ClientOutcome::Paired { host_name } => assert_eq!(host_name, neutral),
+        ClientOutcome::Session(_) => panic!("expected pair only"),
+    }
+    let _ = host_task.await.unwrap();
 }
 
 /// r7, §B.2.1 / §B.8.4.1: an attended session's level is the person's
