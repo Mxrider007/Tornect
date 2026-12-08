@@ -17,7 +17,7 @@ use tor_rtcompat::tokio::TokioRustlsRuntime;
 use tornect_core::config::Tor;
 use tornect_core::{Config, HostIdentity, Paths, TornectId};
 
-use super::bridges::{self, Ladder, Rung, RungPolicy, Transport};
+use super::bridges::{Ladder, Rung, RungPolicy, Transport};
 use super::config::{CONNECT_TIMEOUT, onion_service_config, tor_client_config};
 use super::listener::{Admission, OnionListener, OnionStream, RendezvousLimits};
 use super::{SIGNALING_PORT, identity, map_arti_error};
@@ -189,8 +189,11 @@ impl TorNode {
     /// Reach the Tor network through the first rung of `ladder` that works
     /// (decision M1-38): each rung is a fresh client on its own runtime, given
     /// [`Ladder::policy`] to reach `ready_for_traffic`, and torn down
-    /// completely before the next is tried. The rung that works is remembered
-    /// and goes first next time ([`bridges::last_good`]).
+    /// completely before the next is tried. In `auto` mode the rung that works
+    /// is remembered with the run of starts on which direct Tor failed before
+    /// it, and the next start orders its rungs by that
+    /// ([`super::Remembered`]); in `off` mode reaching the network forgets
+    /// what `auto` remembered.
     ///
     /// `bootstrap()` returning `Ok` is not success: from a warm cache it does so
     /// while the network is blocked (bridges.md §3.2), so only
@@ -225,9 +228,7 @@ impl TorNode {
             match Self::try_rung(paths, config, transport, ladder.policy(rung), &mut on_event).await
             {
                 Ok(node) => {
-                    if ladder.learns() {
-                        bridges::remember(paths, rung);
-                    }
+                    ladder.reached(paths, rung);
                     on_event(&LadderEvent::Ready { rung });
                     tracing::info!(%rung, "connected to the Tor network");
                     return Ok(node);

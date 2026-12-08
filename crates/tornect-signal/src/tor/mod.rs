@@ -20,8 +20,9 @@ mod node;
 use arti_client::{ErrorKind, HasKind as _};
 
 pub use bridges::{
-    BUILTIN_OBFS4, BUILTIN_SNOWFLAKE, LYREBIRD, LYREBIRD_SHA256, Ladder, PT_DIR_ENV, PtSource,
-    Rung, RungPolicy, Transport, bundled_lyrebird, bundled_lyrebird_in, find_lyrebird, last_good,
+    BUILTIN_OBFS4, BUILTIN_SNOWFLAKE, DEMOTE_DIRECT_AFTER, FORGET_COMMAND, LYREBIRD,
+    LYREBIRD_SHA256, Ladder, PT_DIR_ENV, PtSource, Remembered, Rung, RungPolicy, Transport,
+    bundled_lyrebird, bundled_lyrebird_in, find_lyrebird, last_good, remembered,
 };
 pub use config::{
     CONNECT_TIMEOUT, INTRO_RATE_LIMIT, MAX_STREAMS_PER_CIRCUIT, NUM_INTRO_POINTS,
@@ -34,9 +35,10 @@ pub use crypto_provider::install_crypto_provider;
 pub(crate) use identity::expand_seed as identity_expand_seed;
 pub use identity::{ForgottenIdentity, forget_identity, onion_address_for};
 pub use listener::{
-    ACCEPT_QUEUE_LEN, ACCEPT_TIMEOUT, Admission, CIRCUIT_IDLE_TIMEOUT, MAX_CONCURRENT_HANDSHAKES,
-    MAX_LIVE_CIRCUITS, OnionListener, OnionPhase, OnionStatus, OnionStream, RENDEZVOUS_TIMEOUT,
-    RendezvousLimits, SHUTDOWN_DRAIN, STREAM_WRITE_TIMEOUT,
+    ACCEPT_QUEUE_LEN, ACCEPT_TIMEOUT, Admission, CIRCUIT_IDLE_TIMEOUT, MAX_BEGINS_PER_CIRCUIT,
+    MAX_CONCURRENT_HANDSHAKES, MAX_LIVE_CIRCUITS, MAX_SIGNALING_BEGINS_PER_CIRCUIT, OnionListener,
+    OnionPhase, OnionStatus, OnionStream, RENDEZVOUS_TIMEOUT, RendezvousLimits, SHUTDOWN_DRAIN,
+    STREAM_WRITE_TIMEOUT,
 };
 pub use node::{BootstrapProgress, Isolation, LadderEvent, TorNode, shutdown_runtime};
 

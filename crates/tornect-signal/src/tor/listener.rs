@@ -12,7 +12,18 @@
 //! * [`MAX_LIVE_CIRCUITS`] established rendezvous circuits. A circuit with no open
 //!   signaling stream for [`CIRCUIT_IDLE_TIMEOUT`] is dropped, which closes it:
 //!   the stream `RendRequest::accept` returns owns the rendezvous tunnel
-//!   (`tor-hsservice-0.49.0/src/req.rs` 233–241).
+//!   (`tor-hsservice-0.49.0/src/req.rs` 233–241). Only a signaling stream
+//!   pauses that idle clock (`pauses_idle_clock`): a media or services
+//!   stream proves nothing before its `Bind`, and an honest session's media
+//!   and services streams never live on a circuit whose signaling stream is
+//!   closed (the topology below), so they need no say in it.
+//! * A circuit's whole life, not only its concurrent streams, is bounded: it
+//!   may open at most [`MAX_SIGNALING_BEGINS_PER_CIRCUIT`] signaling streams
+//!   and [`MAX_BEGINS_PER_CIRCUIT`] streams on the served ports in all; the
+//!   `BEGIN` beyond either destroys it (audit tor-embedding-1: before, a
+//!   stranger who opened a stream on any served port every 30 s kept one
+//!   rendezvous' slot for the host's whole life, and 64 of them locked every
+//!   client out).
 //! * A request that is not `BEGIN` on one of the three served ports —
 //!   [`SIGNALING_PORT`], [`MEDIA_PORT`] (a session's media stream) and
 //!   [`SERVICES_PORT`] (its services stream) — destroys its circuit
@@ -78,23 +89,88 @@
 //!   (`queue_pow_disabled`, 864, 1204), so the loop drains it eagerly and drops
 //!   what finds no slot. Rejecting a `RendRequest` is free (arti.md §8.3).
 //!
-//! What these bounds do **not** do: an unauthenticated peer that keeps talking
-//! within every deadline keeps its slot for as long as the protocol on top lets
-//! it. The listener has no peer identity to account against before the
-//! envelope's signed `HELLO`, so the bound on a chatty peer is the application's
-//! job — `ping::serve` caps a session's length and ping count and the CLI caps
-//! concurrent sessions — until the envelope track promotes authenticated streams
-//! out of the unauthenticated budget and adds the per-device temp-ban list
-//! (`docs/PLAN.md` §B.3). A chatty attacker therefore costs one rendezvous per
-//! slot per session budget, not one rendezvous per host lifetime.
+//! Which streams an honest client opens, on which circuit (the reason for the
+//! two rules above). Every signaling stream is opened in a fresh isolation
+//! group (`TorNode::connect`, and every `connect_on(SIGNALING_PORT, ..)` of
+//! the app takes `Isolation::new()`), so it gets a rendezvous circuit of its
+//! own: a ping, a pairing, an admin command and a session each open exactly
+//! one `BEGIN` on [`SIGNALING_PORT`] there, and a reconnect is a new connect
+//! and so a new circuit. A session's later streams take its signaling
+//! stream's isolation group, and Arti's client hands every stream of a group
+//! to the group's open circuit to that service (`tor-hsclient-0.49.0/src/
+//! state.rs` 304–335) and keeps that circuit for new streams for 10 minutes
+//! after the last one opened (`RETAIN_CIRCUIT_AFTER_LAST_USE`, 104); a
+//! session opens all of them within its accept and bind waits. The longest
+//! gap is the first: the media stream is opened at the accept, after the
+//! client's handshake waits. A first pairing waits longest: `HELLO_ACK`
+//! (20 s) + `PAIR_ACCEPT` (90 s) + the viewer's check of the code, which the
+//! client does not bound but the host's `SESSION_REQUEST` (60 s from its
+//! `PAIR_ACCEPT`) cuts, + `SESSION_ACCEPT` (110 s) = 280 s after the
+//! signaling stream, well inside those 10 minutes (a stream opened past them
+//! would get a circuit of its own, with no signaling stream to keep it; the
+//! test `an_honest_sessions_streams_follow_one_another_within_arti_s_retention`
+//! holds that sum to half of them). An unattended session's `AUTH_CHALLENGE`
+//! (30 s) does not follow a pairing in the app, which sends an unattended
+//! request only to a paired host; the protocol would allow it, 310 s and the
+//! PAKE's own work, still inside them. On the Tor
+//! path these are up to two `BEGIN`s on [`MEDIA_PORT`] (the stream opened
+//! beside the path phase, decision M1-79, and a fresh one when that one
+//! failed or is older than 8 s) and one on [`SERVICES_PORT`] after the media
+//! stream's `BindOk`; neither is opened again later. On the direct path the
+//! media and services streams ride the direct connection and the circuit
+//! carries only the signaling stream (and a media stream opened beside the
+//! path phase, dropped unused when the direct path wins). Each of these
+//! streams lives no longer than its session, and the session no longer than
+//! its signaling stream: the host's state machine holds that stream from
+//! `HELLO` to `BYE`, and the media and services hosts close their streams at
+//! the session's end. So an honest circuit opens one signaling stream and at
+//! most four streams in all, and while one of its media or services streams
+//! is open, its signaling stream is open too: a session on the Tor path,
+//! however long, keeps its circuit through its signaling stream alone.
+//!
+//! What these bounds do **not** do: a signaling stream pauses the idle clock
+//! from the moment it is accepted, before its peer has proved anything (an
+//! honest pairing or consent question takes longer than the idle timeout),
+//! and the listener has no peer identity to account against before the
+//! envelope's signed `HELLO`. How long a stranger's signaling stream lives is
+//! the application's bound, which drops the stream when its handshake ends:
+//! one that never completes its first frame is dropped
+//! `dispatch::FIRST_FRAME_DEADLINE` (30 s) after the host took it, with
+//! nothing written, and one whose first frame is no valid `HELLO` gets an
+//! `ERROR` and is closed, one write the peer can stall for
+//! [`STREAM_WRITE_TIMEOUT`] (60 s in all); a ping session ends at most
+//! `ping::SESSION_TIMEOUT` (120 s) after its first byte; and a handshake from
+//! a key the host does not pin ends at most `HELLO` (30 s) + `PAIR_REQUEST`
+//! (20 s) + the pairing popup (60 s) after it began, plus
+//! [`STREAM_WRITE_TIMEOUT`] for each of its two writes the peer stalls
+//! (`HELLO_ACK`, `PAIR_REJECT`), 170 s in all (`fsm::timeouts`; a key the
+//! pairing limiter refuses gets its `PAIR_REJECT` in place of `HELLO_ACK`,
+//! sooner). The listener holds the stream's guard
+//! exactly as long as the stream exists. With [`MAX_SIGNALING_BEGINS_PER_CIRCUIT`]
+//! of them, and the idle clock running before, between and after them, one
+//! rendezvous keeps its circuit for at most 3 × [`CIRCUIT_IDLE_TIMEOUT`] +
+//! 2 × 170 s = 430 s once it is up, and its slot, which it takes before the
+//! rendezvous handshake ([`RENDEZVOUS_TIMEOUT`], 30 s, a wait a stranger
+//! that names a slow rendezvous point can fill), for at most 460 s, under 8
+//! minutes, whatever its peer does, where before it held it for the host's
+//! whole life (the test
+//! `a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most`
+//! plays that stranger). The idle deadline is checked between `BEGIN`s, not
+//! while one is answered; each answer goes out through the circuit
+//! reactor's control channel and is bounded by [`ACCEPT_TIMEOUT`] besides.
+//! A peer whose pairing or session the owner accepted is no stranger, and
+//! its session keeps its circuit for as long as the session lasts. Promoting authenticated streams out of the
+//! unauthenticated budget and the per-device temp-ban list remain the
+//! envelope track's (`docs/PLAN.md` §B.3).
 //!
 //! Residual exposure, stated. The handshake budget is the tighter choke point:
 //! a request whose rendezvous point is dead or slow holds a handshake permit
 //! until Arti's circuit-build attempts give up (`hs_service_rendezvous_failures_max`
 //! = 2) or [`RENDEZVOUS_TIMEOUT`] fires, so ≈ [`MAX_CONCURRENT_HANDSHAKES`] /
 //! [`RENDEZVOUS_TIMEOUT`] ≈ 1 such introduction per second keeps it full — far
-//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.5
-//! rendezvous per second (64 per 120 s session budget). Without proof-of-work
+//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.14
+//! rendezvous per second (64 per the ≈ 460 s one rendezvous can hold a slot,
+//! above). Without proof-of-work
 //! that is a lockout of every later client, which is why `tor.pow_defense` is
 //! on by default and refused rather than ignored when it cannot be honoured
 //! (decision M1-5). With it, the same flood only fills the slots: everything
@@ -142,8 +218,10 @@
 //! every per-request warning (the security review of 2026-12-06, finding C).
 //!
 //! Deviations from a stock Arti reverse-proxy service, accepted (decision M1-2):
-//! a rendezvous circuit with no stream is torn down after [`CIRCUIT_IDLE_TIMEOUT`]
-//! (Arti keeps it), a fifth concurrent stream tears the circuit down
+//! a rendezvous circuit with no open signaling stream is torn down after
+//! [`CIRCUIT_IDLE_TIMEOUT`] (Arti keeps it), so is one that opens more streams
+//! over its life than [`MAX_SIGNALING_BEGINS_PER_CIRCUIT`] and
+//! [`MAX_BEGINS_PER_CIRCUIT`] allow, a fifth concurrent stream tears the circuit down
 //! (`max_concurrent_streams_per_circuit` = 4 instead of 65535, Arti's
 //! `RequestFilter`, `rend_handshake.rs` 231), and `tornect host` closes its
 //! 65th session after `CONNECTED`. Anyone holding the address can identify a
@@ -201,9 +279,34 @@ pub const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_LIVE_CIRCUITS: usize = 64;
 
 /// How long a rendezvous circuit may exist with no open signaling stream —
-/// right after the handshake, or after the peer closed its last stream —
-/// before the host drops it.
+/// right after the handshake, or after its last signaling stream closed —
+/// before the host drops it. Media and services streams do not count
+/// (`pauses_idle_clock`): an honest session's ride a circuit whose
+/// signaling stream is open (module docs), and a stranger's would otherwise
+/// hold the circuit by being reopened every half minute (audit
+/// tor-embedding-1).
 pub const CIRCUIT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Signaling streams (`BEGIN` on [`SIGNALING_PORT`]) one rendezvous circuit
+/// may open over its whole life; the next destroys the circuit. An honest
+/// client opens one: every signaling stream of Tornect's client, ping,
+/// pairing, admin command or session, is opened in a fresh isolation group
+/// and so on a circuit of its own, and a reconnect is a new circuit (module
+/// docs); the three live tests open one per circuit too. The second is a
+/// margin, so that a client that ever opens one more on its circuit (a
+/// caller reusing an isolation group) is not cut together with a session it
+/// carries; it costs a stranger's circuit at most one more handshake's time.
+pub const MAX_SIGNALING_BEGINS_PER_CIRCUIT: u32 = 2;
+
+/// Streams on any served port one rendezvous circuit may open over its
+/// whole life; the next destroys the circuit. An honest session opens at
+/// most four on its circuit: its signaling stream, two media streams on the
+/// Tor path (the one opened beside the path phase and a fresh one when that
+/// one failed or aged, decision M1-79) and its services stream; the live
+/// test of the session ports opens three before the unserved fourth port
+/// that destroys its circuit anyway. Twice that leaves room without letting
+/// one rendezvous start more than a handful of host-side bind waits.
+pub const MAX_BEGINS_PER_CIRCUIT: u32 = 8;
 
 /// Accepted streams waiting for [`OnionListener::accept`]; beyond this, `BEGIN`
 /// requests are refused with `END(DONE)` and their circuit is kept.
@@ -269,7 +372,8 @@ pub struct RendezvousLimits {
     pub max_handshakes: usize,
     /// Established rendezvous circuits kept at once ([`MAX_LIVE_CIRCUITS`]).
     pub max_live_circuits: usize,
-    /// How long a circuit may have no open signaling stream ([`CIRCUIT_IDLE_TIMEOUT`]).
+    /// How long a circuit may have no open signaling stream
+    /// ([`CIRCUIT_IDLE_TIMEOUT`]; only signaling streams pause it).
     pub circuit_idle_timeout: Duration,
 }
 
@@ -574,15 +678,23 @@ where
 
 /// How often at most each kind of the listener's per-request lines is
 /// written (the security review of 2026-12-06, finding C): a peer causes one
-/// per rendezvous request or stream, and the log file keeps every warning.
-pub const WARN_EVERY: Duration = Duration::from_secs(60);
+/// per rendezvous request or stream, and the log file keeps every warning,
+/// past the day's cap too, in the part of `LOG_FILE_RESERVE` that Tornect's
+/// own warnings may use (1.5 MiB). Once a minute, the eight warning kinds
+/// firing all day took about 1.96 MB of it, all of it, and a session log
+/// that could not be appended to went unsaid for the rest of the day (the
+/// review of those throttles). Every ten minutes, the nine kinds (the
+/// `rendezvous budget full` line too) write at most 9 × 145 lines a day of
+/// at most 256 bytes, about 326 KiB, a fifth of that part.
+pub const WARN_EVERY: Duration = Duration::from_secs(600);
 
 /// One kind of the listener's per-request lines, written at most once per
 /// [`WARN_EVERY`], as Arti's own rate-limited logging does: the first at once,
 /// the others counted, and the count written with the next line of the kind
-/// after the minute (`left_out`). The lines name no peer (the listener knows
-/// none), so a count is all a line left out would have said, and each kind
-/// keeps its own minute, so a flood of one kind hides no line of another.
+/// once the interval has passed (`left_out`). The lines name no peer (the
+/// listener knows none), so a count is all a line left out would have said,
+/// and each kind keeps its own interval, so a flood of one kind hides no line
+/// of another.
 struct Throttle(std::sync::Mutex<Option<(tokio::time::Instant, u64)>>);
 
 impl Throttle {
@@ -688,9 +800,9 @@ where
                 Ok(slot) => Some(slot),
                 Err(budget) => {
                     // Up to once per admitted request while saturated (≈ 1/s,
-                    // the rate the handshake budget cycles), written once a
-                    // minute: the host's only load signal, since the overflow
-                    // is invisible from here.
+                    // the rate the handshake budget cycles), written once per
+                    // `WARN_EVERY`: the host's only load signal, since the
+                    // overflow is invisible from here.
                     if let Some(left_out) = BUDGET_FULL.now() {
                         tracing::info!(
                             budget,
@@ -751,15 +863,31 @@ async fn serve_rendezvous(
         handshake,
         circuit: _circuit,
     } = slot;
-    let accepted = tokio::time::timeout(RENDEZVOUS_TIMEOUT, request.accept()).await;
+    let accepted = complete_rendezvous(request.accept()).await;
     drop(handshake);
-    let stream_requests = match accepted {
-        Ok(Ok(stream_requests)) => stream_requests,
+    let Some(stream_requests) = accepted else {
+        return;
+    };
+    tracing::debug!("rendezvous established");
+    let end = serve_circuit(stream_requests, &incoming, idle, OnionStream::with_guard).await;
+    tracing::debug!(reason = ?end, "rendezvous circuit closed");
+}
+
+/// Wait for one rendezvous handshake (`accept`: `RendRequest::accept` on the
+/// host, a stand-in in the tests) for at most [`RENDEZVOUS_TIMEOUT`]: the
+/// circuit's stream requests, or `None` when it failed or timed out, each a
+/// per-request line of its own kind.
+async fn complete_rendezvous<S, E>(accept: impl Future<Output = Result<S, E>>) -> Option<S>
+where
+    E: fmt::Display,
+{
+    match tokio::time::timeout(RENDEZVOUS_TIMEOUT, accept).await {
+        Ok(Ok(stream_requests)) => Some(stream_requests),
         Ok(Err(e)) => {
             if let Some(left_out) = RENDEZVOUS_FAILED.now() {
                 tracing::warn!(error = %e, left_out, "rendezvous failed");
             }
-            return;
+            None
         }
         Err(_) => {
             if let Some(left_out) = RENDEZVOUS_TIMED_OUT.now() {
@@ -769,12 +897,9 @@ async fn serve_rendezvous(
                     "rendezvous handshake timed out"
                 );
             }
-            return;
+            None
         }
-    };
-    tracing::debug!("rendezvous established");
-    let end = serve_circuit(stream_requests, &incoming, idle).await;
-    tracing::debug!(reason = ?end, "rendezvous circuit closed");
+    }
 }
 
 /// Why a circuit's per-rendezvous loop ended.
@@ -788,90 +913,201 @@ enum CircuitEnd {
     /// A request that was not `BEGIN` on a served port ([`admitted_port`]);
     /// the circuit was destroyed.
     Rejected,
+    /// A `BEGIN` beyond the circuit's lifetime budget ([`BeginBudget`]); the
+    /// circuit was destroyed.
+    Exhausted,
 }
 
-/// What became of one stream request.
+/// What became of one admitted stream request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamOutcome {
     /// Accepted and handed to the listener.
     Accepted,
-    /// Not `BEGIN` on a served port; the circuit has been destroyed.
-    Rejected,
     /// Refused with `END(DONE)` (accept queue full), or accepting failed; the
     /// circuit stays.
     Failed,
 }
 
+/// One stream request on a rendezvous circuit, as the per-circuit loop
+/// answers it: Arti's [`StreamRequest`] on the host, a stand-in in the tests
+/// (nothing outside Arti can build a `StreamRequest`).
+trait PeerRequest: Send + Sized {
+    /// What accepting it yields.
+    type Stream;
+    /// Why answering it failed.
+    type Error: fmt::Display;
+
+    /// The served port it asks for ([`admitted_port`]); `None` destroys the
+    /// circuit.
+    fn served_port(&self) -> Option<u16>;
+
+    /// Destroy the circuit it came on.
+    fn destroy_circuit(self);
+
+    /// Refuse it with `END(DONE)`; the circuit stays.
+    fn refuse(self) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Accept it with an empty `CONNECTED`.
+    fn connect(self) -> impl Future<Output = Result<Self::Stream, Self::Error>> + Send;
+}
+
+impl PeerRequest for StreamRequest {
+    type Stream = DataStream;
+    type Error = tor_hsservice::ClientError;
+
+    fn served_port(&self) -> Option<u16> {
+        admitted_port(self.request())
+    }
+
+    fn destroy_circuit(self) {
+        if let Err(e) = self.shutdown_circuit() {
+            tracing::debug!(error = %e, "destroying circuit failed");
+        }
+    }
+
+    fn refuse(self) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.reject(End::new_with_reason(EndReason::DONE))
+    }
+
+    fn connect(self) -> impl Future<Output = Result<Self::Stream, Self::Error>> + Send {
+        self.accept(Connected::new_empty())
+    }
+}
+
+/// What is left of one circuit's lifetime budget of `BEGIN`s
+/// ([`MAX_SIGNALING_BEGINS_PER_CIRCUIT`], [`MAX_BEGINS_PER_CIRCUIT`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeginBudget {
+    signaling: u32,
+    all: u32,
+}
+
+impl BeginBudget {
+    /// A new circuit's budget.
+    const FULL: Self = Self {
+        signaling: MAX_SIGNALING_BEGINS_PER_CIRCUIT,
+        all: MAX_BEGINS_PER_CIRCUIT,
+    };
+
+    /// Spend one `BEGIN` on the served `port`; `false`, and nothing spent,
+    /// when the circuit has none left for it.
+    fn spend(&mut self, port: u16) -> bool {
+        let signaling = port == SIGNALING_PORT;
+        if self.all == 0 || (signaling && self.signaling == 0) {
+            return false;
+        }
+        self.all -= 1;
+        if signaling {
+            self.signaling -= 1;
+        }
+        true
+    }
+}
+
 /// Serve every stream request of one rendezvous circuit until it closes,
-/// idles out, or a foreign request destroys it.
-async fn serve_circuit<S>(
+/// idles out, a foreign request destroys it, or it has opened all the
+/// streams it may. `wrap` makes what [`OnionListener::accept`] hands out
+/// from an accepted stream, the guard on the circuit's idle clock it gets
+/// (if any) and its port.
+async fn serve_circuit<S, T>(
     stream_requests: S,
-    incoming: &mpsc::Sender<OnionStream>,
+    incoming: &mpsc::Sender<T>,
     idle: Duration,
+    wrap: fn(<S::Item as PeerRequest>::Stream, Option<StreamGuard>, u16) -> T,
 ) -> CircuitEnd
 where
-    S: Stream<Item = StreamRequest> + Unpin,
+    S: Stream + Unpin,
+    S::Item: PeerRequest,
 {
     let (live_tx, live_rx) = watch::channel(0usize);
     let live_tx = Arc::new(live_tx);
-    drive_circuit(stream_requests, idle, live_rx, |request| {
-        let incoming = incoming.clone();
-        let live_tx = Arc::clone(&live_tx);
-        async move { handle_stream_request(request, &incoming, &live_tx).await }
-    })
+    drive_circuit(
+        stream_requests,
+        idle,
+        live_rx,
+        BeginBudget::FULL,
+        |request, port| {
+            let incoming = incoming.clone();
+            let live_tx = Arc::clone(&live_tx);
+            async move { handle_stream_request(request, port, &incoming, &live_tx, wrap).await }
+        },
+    )
     .await
 }
 
-/// The per-circuit loop, generic so the deadline logic is testable without Arti:
-/// `live` counts the circuit's open accepted streams (see [`StreamGuard`]); the
-/// idle deadline runs only while that count is zero.
+/// The per-circuit loop: `live` counts the circuit's open signaling streams
+/// (see [`StreamGuard`]); the idle deadline runs only while that count is
+/// zero. A request that is not `BEGIN` on a served port, or one beyond
+/// `budget`, destroys the circuit before `handle` sees it.
 async fn drive_circuit<S, F, Fut>(
     mut requests: S,
     idle: Duration,
     live: watch::Receiver<usize>,
+    mut budget: BeginBudget,
     mut handle: F,
 ) -> CircuitEnd
 where
     S: Stream + Unpin,
-    F: FnMut(S::Item) -> Fut,
+    S::Item: PeerRequest,
+    F: FnMut(S::Item, u16) -> Fut,
     Fut: Future<Output = StreamOutcome>,
 {
     let idle = idle_expired(live, idle);
     tokio::pin!(idle);
     loop {
-        tokio::select! {
-            request = requests.next() => match request {
-                None => return CircuitEnd::Closed,
-                Some(request) => match handle(request).await {
-                    StreamOutcome::Accepted | StreamOutcome::Failed => {}
-                    StreamOutcome::Rejected => return CircuitEnd::Rejected,
-                },
-            },
+        let request = tokio::select! {
+            request = requests.next() => request,
             () = &mut idle => return CircuitEnd::Idle,
+        };
+        let Some(request) = request else {
+            return CircuitEnd::Closed;
+        };
+        let Some(port) = request.served_port() else {
+            tracing::debug!("stream request is not BEGIN on a served port; destroying circuit");
+            request.destroy_circuit();
+            return CircuitEnd::Rejected;
+        };
+        // Once per rendezvous at most, so debug: a peer causes it.
+        if !budget.spend(port) {
+            tracing::debug!(
+                port,
+                "the circuit has opened all the streams it may; destroying it"
+            );
+            request.destroy_circuit();
+            return CircuitEnd::Exhausted;
+        }
+        match handle(request, port).await {
+            StreamOutcome::Accepted | StreamOutcome::Failed => {}
         }
     }
 }
 
 /// Resolves once `live` has been zero for `idle` in a row (the clock restarts
-/// whenever the last open stream closes).
+/// whenever the last open signaling stream closes). An open stream is looked
+/// at before the deadline: the per-circuit loop polls this only between
+/// `BEGIN`s, so a signaling stream answered while the deadline passed is
+/// already open when the expired deadline is first seen, and keeps its
+/// circuit.
 async fn idle_expired(mut live: watch::Receiver<usize>, idle: Duration) {
     loop {
         if live.wait_for(|open| *open == 0).await.is_err() {
             return;
         }
         tokio::select! {
-            () = tokio::time::sleep(idle) => return,
+            biased;
             reopened = live.wait_for(|open| *open > 0) => {
                 if reopened.is_err() {
                     return;
                 }
             }
+            () = tokio::time::sleep(idle) => return,
         }
     }
 }
 
-/// Keeps its circuit's open-stream count raised for as long as the accepted
-/// [`OnionStream`] exists, so the idle deadline does not fire under a live session.
+/// Keeps its circuit's open-signaling-stream count raised for as long as the
+/// accepted [`OnionStream`] exists, so the idle deadline does not fire under
+/// a live session ([`pauses_idle_clock`]).
 struct StreamGuard(Arc<watch::Sender<usize>>);
 
 impl StreamGuard {
@@ -910,20 +1146,30 @@ fn admitted_port(request: &IncomingStreamRequest) -> Option<u16> {
     }
 }
 
-/// Accept `BEGIN` on a served port ([`admitted_port`]); anything else destroys
-/// the circuit.
-async fn handle_stream_request(
-    request: StreamRequest,
-    incoming: &mpsc::Sender<OnionStream>,
+/// Whether an accepted stream on the served `port` pauses its circuit's idle
+/// clock while it is open: a signaling stream only. A media or services
+/// stream has proved nothing until its `Bind`, and an honest session's never
+/// outlives the signaling stream open on the same circuit (module docs), so
+/// letting one count would only let a stranger keep a circuit by reopening
+/// it (audit tor-embedding-1).
+const fn pauses_idle_clock(port: u16) -> bool {
+    port == SIGNALING_PORT
+}
+
+/// Answer a `BEGIN` on the served `port`: accept it and queue `wrap`'s
+/// stream for [`OnionListener::accept`], or refuse it with `END(DONE)` when
+/// nobody can take it. Only a stream that [`pauses_idle_clock`] gets a guard
+/// on the circuit's idle clock (`live`).
+async fn handle_stream_request<R, T>(
+    request: R,
+    port: u16,
+    incoming: &mpsc::Sender<T>,
     live: &Arc<watch::Sender<usize>>,
-) -> StreamOutcome {
-    let Some(port) = admitted_port(request.request()) else {
-        tracing::debug!("stream request is not BEGIN on a served port; destroying circuit");
-        if let Err(e) = request.shutdown_circuit() {
-            tracing::debug!(error = %e, "destroying circuit failed");
-        }
-        return StreamOutcome::Rejected;
-    };
+    wrap: fn(R::Stream, Option<StreamGuard>, u16) -> T,
+) -> StreamOutcome
+where
+    R: PeerRequest,
+{
     // Refuse before accepting when nobody can take the stream: the peer then
     // sees END(DONE), as from Arti's reverse proxy with an unreachable target,
     // rather than CONNECTED followed by END(MISC). `try_send` below still
@@ -936,10 +1182,7 @@ async fn handle_stream_request(
                 "accept queue full or listener gone; refusing stream with END(DONE)"
             );
         }
-        let rejected = tokio::time::timeout(
-            ACCEPT_TIMEOUT,
-            request.reject(End::new_with_reason(EndReason::DONE)),
-        );
+        let rejected = tokio::time::timeout(ACCEPT_TIMEOUT, request.refuse());
         match rejected.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::debug!(error = %e, "refusing stream failed"),
@@ -955,11 +1198,11 @@ async fn handle_stream_request(
         }
         return StreamOutcome::Failed;
     }
-    let accepted = tokio::time::timeout(ACCEPT_TIMEOUT, request.accept(Connected::new_empty()));
+    let accepted = tokio::time::timeout(ACCEPT_TIMEOUT, request.connect());
     match accepted.await {
         Ok(Ok(stream)) => {
-            let stream = OnionStream::served(stream, StreamGuard::new(live), port);
-            match incoming.try_send(stream) {
+            let guard = pauses_idle_clock(port).then(|| StreamGuard::new(live));
+            match incoming.try_send(wrap(stream, guard, port)) {
                 Ok(()) => StreamOutcome::Accepted,
                 Err(_) => {
                     if let Some(left_out) = QUEUE_FILLED.now() {
@@ -1045,7 +1288,8 @@ impl StallTimer {
 /// cannot pin a client in `shutdown()` any more than the reverse.
 pub struct OnionStream {
     inner: DataStream,
-    /// Present on host-side streams: keeps the circuit's idle deadline paused.
+    /// Present on host-side signaling streams: keeps the circuit's idle
+    /// deadline paused ([`pauses_idle_clock`]).
     _guard: Option<StreamGuard>,
     /// The write deadline.
     stall: StallTimer,
@@ -1059,11 +1303,8 @@ impl OnionStream {
         Self::with_guard(inner, None, port)
     }
 
-    /// A host-side stream: `guard` ties it to its circuit's idle deadline.
-    fn served(inner: DataStream, guard: StreamGuard, port: u16) -> Self {
-        Self::with_guard(inner, Some(guard), port)
-    }
-
+    /// A stream to `port`; a host-side one's `guard`, if any, ties it to its
+    /// circuit's idle deadline.
     fn with_guard(inner: DataStream, guard: Option<StreamGuard>, port: u16) -> Self {
         Self {
             inner,
@@ -1248,6 +1489,87 @@ mod tests {
         assert!(timer.stalled.is_none());
     }
 
+    /// How a stand-in stream request is answered.
+    #[derive(Debug, Clone, Copy)]
+    enum Answer {
+        /// `CONNECTED` (or `END(DONE)` when refused).
+        Connect,
+        /// Answering fails.
+        Fail,
+        /// Answering never ends.
+        Hang,
+        /// `CONNECTED` (or `END(DONE)`) after a while.
+        After(Duration),
+    }
+
+    impl Answer {
+        async fn give(self) -> Result<(), &'static str> {
+            match self {
+                Self::Connect => Ok(()),
+                Self::Fail => Err("the stand-in's answer failed"),
+                Self::Hang => std::future::pending().await,
+                Self::After(wait) => {
+                    tokio::time::sleep(wait).await;
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// A stand-in for Arti's `StreamRequest`: a `BEGIN` on `port` (judged
+    /// by [`admitted_port`]), answered as `answer` says.
+    #[derive(Debug)]
+    struct Fake {
+        port: u16,
+        answer: Answer,
+    }
+
+    impl Fake {
+        fn begin(port: u16) -> Self {
+            Self {
+                port,
+                answer: Answer::Connect,
+            }
+        }
+    }
+
+    impl PeerRequest for Fake {
+        type Stream = ();
+        type Error = &'static str;
+
+        fn served_port(&self) -> Option<u16> {
+            admitted_port(&begin(self.port))
+        }
+
+        fn destroy_circuit(self) {}
+
+        async fn refuse(self) -> Result<(), Self::Error> {
+            self.answer.give().await
+        }
+
+        async fn connect(self) -> Result<(), Self::Error> {
+            self.answer.give().await
+        }
+    }
+
+    /// What a stand-in circuit hands out: the port, and the guard on the
+    /// idle clock a real `OnionStream` would hold.
+    #[derive(Debug)]
+    struct Served {
+        port: u16,
+        guard: Option<StreamGuard>,
+    }
+
+    fn served((): (), guard: Option<StreamGuard>, port: u16) -> Served {
+        Served { port, guard }
+    }
+
+    impl fmt::Debug for StreamGuard {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("StreamGuard")
+        }
+    }
+
     #[tokio::test]
     async fn silent_circuit_is_dropped_after_the_idle_deadline() {
         // A peer that completes the rendezvous and never sends BEGIN.
@@ -1255,9 +1577,13 @@ mod tests {
         let started = Instant::now();
         let end = tokio::time::timeout(
             PATIENCE,
-            drive_circuit(stream::pending::<()>(), SHORT, live_rx, |()| async {
-                StreamOutcome::Accepted
-            }),
+            drive_circuit(
+                stream::pending::<Fake>(),
+                SHORT,
+                live_rx,
+                BeginBudget::FULL,
+                |_, _| async { StreamOutcome::Accepted },
+            ),
         )
         .await
         .expect("idle deadline must fire");
@@ -1269,15 +1595,15 @@ mod tests {
     async fn open_stream_pauses_the_idle_deadline_until_it_closes() {
         let (live_tx, live_rx) = watch::channel(0usize);
         let live_tx = Arc::new(live_tx);
-        let (tx, rx) = unbounded::<()>();
+        let (tx, rx) = unbounded::<Fake>();
         let guards: Mutex<Vec<StreamGuard>> = Mutex::new(Vec::new());
-        let drive = drive_circuit(rx, SHORT, live_rx, |()| {
+        let drive = drive_circuit(rx, SHORT, live_rx, BeginBudget::FULL, |_, _| {
             guards.lock().unwrap().push(StreamGuard::new(&live_tx));
             async { StreamOutcome::Accepted }
         });
         tokio::pin!(drive);
 
-        tx.unbounded_send(()).unwrap();
+        tx.unbounded_send(Fake::begin(SIGNALING_PORT)).unwrap();
         // With a stream open, several idle periods pass without the loop ending.
         assert!(
             tokio::time::timeout(SHORT * 4, &mut drive).await.is_err(),
@@ -1297,21 +1623,347 @@ mod tests {
     #[tokio::test]
     async fn foreign_request_ends_the_circuit_immediately() {
         let (_live_tx, live_rx) = watch::channel(0usize);
-        let (tx, rx) = unbounded::<u16>();
-        tx.unbounded_send(80).unwrap();
+        let (tx, rx) = unbounded::<Fake>();
+        tx.unbounded_send(Fake::begin(80)).unwrap();
         let end = tokio::time::timeout(
             PATIENCE,
-            drive_circuit(rx, Duration::from_secs(3600), live_rx, |port| async move {
-                if port == SIGNALING_PORT {
-                    StreamOutcome::Accepted
-                } else {
-                    StreamOutcome::Rejected
-                }
-            }),
+            drive_circuit(
+                rx,
+                Duration::from_secs(3600),
+                live_rx,
+                BeginBudget::FULL,
+                |_, _| async { StreamOutcome::Accepted },
+            ),
         )
         .await
         .unwrap();
         assert_eq!(end, CircuitEnd::Rejected);
+    }
+
+    /// The idle timeout the circuit tests run with, on tokio's paused clock.
+    const IDLE: Duration = CIRCUIT_IDLE_TIMEOUT;
+
+    /// A stand-in circuit served by the host's own loop ([`serve_circuit`],
+    /// so [`handle_stream_request`] and its guards): `BEGIN`s go in through
+    /// `requests`, the streams it hands out come out of `incoming`.
+    struct Circuit {
+        requests: futures::channel::mpsc::UnboundedSender<Fake>,
+        incoming: Option<mpsc::Receiver<Served>>,
+        end: JoinHandle<(CircuitEnd, tokio::time::Instant)>,
+        started: tokio::time::Instant,
+        /// How it ended, and how long after it opened, once it has.
+        ended: Option<(CircuitEnd, Duration)>,
+    }
+
+    impl Circuit {
+        fn start(idle: Duration) -> Self {
+            let (requests, rx) = unbounded::<Fake>();
+            let (tx, incoming) = mpsc::channel(ACCEPT_QUEUE_LEN);
+            let started = tokio::time::Instant::now();
+            let end = tokio::spawn(async move {
+                let end = serve_circuit(rx, &tx, idle, served).await;
+                (end, tokio::time::Instant::now())
+            });
+            Self {
+                requests,
+                incoming: Some(incoming),
+                end,
+                started,
+                ended: None,
+            }
+        }
+
+        /// Send a `BEGIN` on `port`; nothing happens once the circuit is gone.
+        fn begin(&self, port: u16) {
+            let _ = self.requests.unbounded_send(Fake::begin(port));
+        }
+
+        /// Open a stream on `port` and take what the host hands out for it.
+        async fn open(&mut self, port: u16) -> Served {
+            self.begin(port);
+            let incoming = self.incoming.as_mut().expect("streams are taken here");
+            tokio::time::timeout(PATIENCE, incoming.recv())
+                .await
+                .expect("the stream is handed out in time")
+                .expect("the circuit is still served")
+        }
+
+        /// Hand every stream from now on to a task that closes it `after`
+        /// it was accepted, as the host does with one that binds nothing.
+        fn close_each_after(&mut self, after: Duration) {
+            let mut incoming = self.incoming.take().expect("streams are taken here");
+            tokio::spawn(async move {
+                while let Some(stream) = incoming.recv().await {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(after).await;
+                        drop(stream);
+                    });
+                }
+            });
+        }
+
+        /// How the circuit ended and how long after it opened, if it ends
+        /// within `within`.
+        async fn ended_within(&mut self, within: Duration) -> Option<(CircuitEnd, Duration)> {
+            if self.ended.is_none() {
+                let (end, at) = tokio::time::timeout(within, &mut self.end)
+                    .await
+                    .ok()?
+                    .expect("the circuit task does not panic");
+                self.ended = Some((end, at.duration_since(self.started)));
+            }
+            self.ended
+        }
+    }
+
+    /// Audit tor-embedding-1: a stranger who opens a signaling stream every
+    /// half idle period, each closed soon after, no longer keeps its circuit
+    /// for ever: the `BEGIN` beyond the circuit's lifetime budget destroys
+    /// it.
+    #[tokio::test(start_paused = true)]
+    async fn a_stranger_reopening_signaling_streams_is_ended_by_the_circuit_budget() {
+        let mut circuit = Circuit::start(IDLE);
+        circuit.close_each_after(Duration::from_millis(5));
+        // Ten times what the budget lets through: the stranger keeps going.
+        let tries = 20;
+        for sent in 1..=tries {
+            circuit.begin(SIGNALING_PORT);
+            if let Some((end, after)) = circuit.ended_within(IDLE / 2).await {
+                assert_eq!(end, CircuitEnd::Exhausted);
+                assert_eq!(sent, MAX_SIGNALING_BEGINS_PER_CIRCUIT + 1);
+                assert_eq!(after, IDLE / 2 * MAX_SIGNALING_BEGINS_PER_CIRCUIT);
+                return;
+            }
+        }
+        panic!(
+            "{tries} signaling streams, one every {:?}, and the circuit is still served",
+            IDLE / 2
+        );
+    }
+
+    /// The security review of the tor group (info): a signaling `BEGIN`
+    /// that came in before the idle deadline and was answered just after it
+    /// keeps its circuit, since the idle clock sees the open stream before
+    /// its own expired deadline. When the two were polled in random order,
+    /// the circuit ended under the new stream in about half the trials.
+    #[tokio::test(start_paused = true)]
+    async fn a_signaling_stream_answered_across_the_idle_deadline_keeps_its_circuit() {
+        let tick = Duration::from_millis(1);
+        for trial in 0..32 {
+            let mut circuit = Circuit::start(IDLE);
+            assert_eq!(circuit.ended_within(IDLE - tick).await, None);
+            circuit
+                .requests
+                .unbounded_send(Fake {
+                    port: SIGNALING_PORT,
+                    answer: Answer::After(tick * 2),
+                })
+                .unwrap();
+            let incoming = circuit.incoming.as_mut().expect("streams are taken here");
+            let stream = tokio::time::timeout(PATIENCE, incoming.recv())
+                .await
+                .expect("the stream is handed out in time")
+                .expect("the circuit is still served");
+            assert!(stream.guard.is_some());
+            assert_eq!(circuit.ended_within(IDLE * 2).await, None, "trial {trial}");
+            drop(stream);
+            let (end, _) = circuit
+                .ended_within(IDLE * 2)
+                .await
+                .expect("the circuit idles out once the stream closes");
+            assert_eq!(end, CircuitEnd::Idle);
+        }
+    }
+
+    /// Audit tor-embedding-1, the media port: media and services streams
+    /// that bind nothing, each held open for an idle period and a new one
+    /// opened every half period, do not keep the circuit: it ends idle one
+    /// idle period after it opened, as a circuit with no stream does.
+    #[tokio::test(start_paused = true)]
+    async fn media_and_services_streams_do_not_pause_the_idle_clock() {
+        let mut circuit = Circuit::start(IDLE);
+        circuit.close_each_after(IDLE);
+        for port in [
+            MEDIA_PORT,
+            SERVICES_PORT,
+            MEDIA_PORT,
+            SERVICES_PORT,
+            MEDIA_PORT,
+        ] {
+            circuit.begin(port);
+            if circuit.ended_within(IDLE / 2).await.is_some() {
+                break;
+            }
+        }
+        let (end, after) = circuit
+            .ended_within(PATIENCE * 100)
+            .await
+            .expect("the circuit ends");
+        assert_eq!(end, CircuitEnd::Idle);
+        assert!(after >= IDLE && after < IDLE + IDLE / 2, "{after:?}");
+    }
+
+    /// Audit tor-embedding-1: a session on the Tor path keeps its circuit
+    /// through its signaling stream, for hours, with the streams an honest
+    /// viewer opens on it (the signaling stream, the media stream opened
+    /// beside the path phase and left for a fresh one, the fresh one, the
+    /// services stream) all within the circuit's budget; once the
+    /// signaling stream closes, the circuit idles out with the media and
+    /// services streams still open.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_tor_session_keeps_its_circuit_through_its_signaling_stream() {
+        let mut circuit = Circuit::start(IDLE);
+        let signaling = circuit.open(SIGNALING_PORT).await;
+        // The pairing and consent questions take longer than the idle timeout.
+        tokio::time::sleep(IDLE * 4).await;
+        let early = circuit.open(MEDIA_PORT).await;
+        tokio::time::sleep(IDLE).await;
+        drop(early);
+        let media = circuit.open(MEDIA_PORT).await;
+        let services = circuit.open(SERVICES_PORT).await;
+        assert_eq!(
+            [signaling.port, media.port, services.port],
+            [SIGNALING_PORT, MEDIA_PORT, SERVICES_PORT]
+        );
+        assert!(signaling.guard.is_some());
+        assert!(media.guard.is_none() && services.guard.is_none());
+        // Hours of media and services later the circuit is still served.
+        assert_eq!(
+            circuit.ended_within(Duration::from_secs(8 * 3600)).await,
+            None
+        );
+        // The session ends with its signaling stream: the circuit idles out
+        // one idle period later, whatever else is still open on it.
+        drop(signaling);
+        let closed = tokio::time::Instant::now();
+        let (end, _) = circuit
+            .ended_within(IDLE * 2)
+            .await
+            .expect("the circuit idles out once its signaling stream is closed");
+        assert_eq!(end, CircuitEnd::Idle);
+        assert_eq!(closed.elapsed(), IDLE);
+        drop((media, services));
+    }
+
+    /// How long the host's application keeps a stranger's signaling stream
+    /// at most (module docs): a handshake from a key the host does not pin,
+    /// both of its writes stalled. A ping session (its first frame, then
+    /// `ping::SESSION_TIMEOUT`) and a stream with no valid first frame end
+    /// sooner.
+    fn strangers_signaling_stream() -> Duration {
+        use crate::fsm::timeouts::{HELLO, PAIR_REQUEST, POPUP};
+        let handshake = HELLO + PAIR_REQUEST + POPUP + STREAM_WRITE_TIMEOUT * 2;
+        let ping = crate::dispatch::FIRST_FRAME_DEADLINE + crate::ping::SESSION_TIMEOUT;
+        let no_hello = crate::dispatch::FIRST_FRAME_DEADLINE + STREAM_WRITE_TIMEOUT;
+        assert!(ping < handshake && no_hello < handshake);
+        handshake
+    }
+
+    /// Audit tor-embedding-1, the bound the module docs state: a stranger
+    /// that does all it can (each signaling stream opened a millisecond
+    /// before the idle clock runs out and kept as long as a stranger's
+    /// handshake can last, a media stream opened just before each one
+    /// closes, and round after round of that) holds its rendezvous circuit
+    /// for three idle periods and two such handshakes at most, 430 s; its
+    /// slot, which it takes before the rendezvous handshake, at most
+    /// [`RENDEZVOUS_TIMEOUT`] longer, 460 s (the module docs' figures).
+    #[tokio::test(start_paused = true)]
+    async fn a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most() {
+        let hold = strangers_signaling_stream();
+        assert_eq!(hold, Duration::from_secs(170));
+        let bound = IDLE * 3 + hold * MAX_SIGNALING_BEGINS_PER_CIRCUIT;
+        assert_eq!(
+            (bound, bound + RENDEZVOUS_TIMEOUT),
+            (Duration::from_secs(430), Duration::from_secs(460))
+        );
+        let tick = Duration::from_millis(1);
+        let mut circuit = Circuit::start(IDLE);
+        circuit.close_each_after(hold);
+        for _round in 0..6 {
+            if circuit.ended_within(IDLE - tick).await.is_some() {
+                break;
+            }
+            circuit.begin(SIGNALING_PORT);
+            if circuit.ended_within(hold - tick).await.is_some() {
+                break;
+            }
+            circuit.begin(MEDIA_PORT);
+            // The signaling stream closes now.
+            if circuit.ended_within(tick).await.is_some() {
+                break;
+            }
+        }
+        let (end, after) = circuit
+            .ended_within(bound * 4)
+            .await
+            .expect("the circuit ends");
+        assert!(after <= bound, "held for {after:?}, more than {bound:?}");
+        // The stranger did hold it that long: the bound is the real one.
+        assert!(after + Duration::from_secs(1) >= bound, "{after:?}");
+        assert_eq!(end, CircuitEnd::Exhausted);
+    }
+
+    /// What the module docs' topology rests on: Arti's client hands a
+    /// session's media stream to its signaling stream's circuit only while
+    /// it opens within `RETAIN_CIRCUIT_AFTER_LAST_USE` of the stream before
+    /// (`tor-hsclient-0.49.0/src/state.rs` 104, 304–335); one opened later
+    /// would get a circuit with no signaling stream, which the idle clock
+    /// would end under a live session. The media stream is opened at the
+    /// accept, after every wait of the client's handshake: a first
+    /// pairing's waits, the longest (the viewer's check of the code, which
+    /// the client does not bound, is cut by the host's `SESSION_REQUEST`),
+    /// stay within half of that retention; an unattended session's
+    /// `AUTH_CHALLENGE`, which the app never sends after a pairing, would
+    /// still fit within it.
+    #[test]
+    fn an_honest_sessions_streams_follow_one_another_within_arti_s_retention() {
+        use crate::fsm::timeouts::{
+            AUTH_CHALLENGE, HELLO_ACK, PAIR_ACCEPT, SESSION_ACCEPT, SESSION_REQUEST,
+        };
+        const RETAIN_CIRCUIT_AFTER_LAST_USE: Duration = Duration::from_secs(10 * 60);
+        let first_pairing = HELLO_ACK + PAIR_ACCEPT + SESSION_REQUEST + SESSION_ACCEPT;
+        assert_eq!(first_pairing, Duration::from_secs(280));
+        assert!(
+            first_pairing * 2 <= RETAIN_CIRCUIT_AFTER_LAST_USE,
+            "{first_pairing:?}"
+        );
+        let unattended = HELLO_ACK + AUTH_CHALLENGE + SESSION_ACCEPT;
+        assert!(unattended < first_pairing, "{unattended:?}");
+        assert!(
+            first_pairing + AUTH_CHALLENGE < RETAIN_CIRCUIT_AFTER_LAST_USE,
+            "{first_pairing:?}"
+        );
+    }
+
+    /// The lifetime budget holds what an honest viewer opens on its circuit
+    /// (one signaling stream, up to two media streams, one services stream:
+    /// the module docs) with room to spare, and refuses, spending nothing,
+    /// the `BEGIN` beyond it.
+    #[test]
+    fn the_circuit_budget_holds_an_honest_session_and_ends_a_longer_one() {
+        let mut budget = BeginBudget::FULL;
+        for port in [SIGNALING_PORT, MEDIA_PORT, MEDIA_PORT, SERVICES_PORT] {
+            assert!(budget.spend(port), "{port}");
+        }
+        // The margin: one more signaling stream, then no more.
+        assert!(budget.spend(SIGNALING_PORT));
+        assert!(!budget.spend(SIGNALING_PORT));
+        for _ in 5..MAX_BEGINS_PER_CIRCUIT {
+            assert!(budget.spend(MEDIA_PORT));
+        }
+        assert!(!budget.spend(MEDIA_PORT));
+        assert!(!budget.spend(SERVICES_PORT));
+        assert_eq!(
+            budget,
+            BeginBudget {
+                signaling: 0,
+                all: 0
+            }
+        );
+        assert_eq!(
+            (MAX_SIGNALING_BEGINS_PER_CIRCUIT, MAX_BEGINS_PER_CIRCUIT),
+            (2, 8)
+        );
     }
 
     fn begin(port: u16) -> IncomingStreamRequest {
@@ -1395,11 +2047,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_sessions_three_streams_keep_the_circuit_and_a_fourth_port_ends_it() {
-        // The decision `handle_stream_request` takes, over one circuit's requests:
-        // signaling, media and services are accepted; a BEGIN on 4003 then
+        // The decision the circuit loop takes, over one circuit's requests:
+        // signaling, media and services are handled; a BEGIN on 4003 then
         // destroys the circuit, and nothing after it is looked at.
         let (_live_tx, live_rx) = watch::channel(0usize);
-        let (tx, rx) = unbounded::<IncomingStreamRequest>();
+        let (tx, rx) = unbounded::<Fake>();
         for port in [
             SIGNALING_PORT,
             MEDIA_PORT,
@@ -1407,30 +2059,26 @@ mod tests {
             4003,
             SIGNALING_PORT,
         ] {
-            tx.unbounded_send(begin(port)).unwrap();
+            tx.unbounded_send(Fake::begin(port)).unwrap();
         }
         let seen = Mutex::new(Vec::new());
         let end = tokio::time::timeout(
             PATIENCE,
-            drive_circuit(rx, Duration::from_secs(3600), live_rx, |request| {
-                let admitted = admitted_port(&request);
-                seen.lock().unwrap().push(admitted);
-                async move {
-                    if admitted.is_some() {
-                        StreamOutcome::Accepted
-                    } else {
-                        StreamOutcome::Rejected
-                    }
-                }
-            }),
+            drive_circuit(
+                rx,
+                Duration::from_secs(3600),
+                live_rx,
+                BeginBudget::FULL,
+                |_, port| {
+                    seen.lock().unwrap().push(port);
+                    async { StreamOutcome::Accepted }
+                },
+            ),
         )
         .await
         .unwrap();
         assert_eq!(end, CircuitEnd::Rejected);
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [Some(4000), Some(4001), Some(4002), None]
-        );
+        assert_eq!(*seen.lock().unwrap(), [4000, 4001, 4002]);
         drop(tx);
     }
 
@@ -1438,10 +2086,11 @@ mod tests {
     async fn closed_request_stream_ends_the_circuit() {
         let (_live_tx, live_rx) = watch::channel(0usize);
         let end = drive_circuit(
-            stream::empty::<()>(),
+            stream::empty::<Fake>(),
             Duration::from_secs(3600),
             live_rx,
-            |()| async { StreamOutcome::Accepted },
+            BeginBudget::FULL,
+            |_, _| async { StreamOutcome::Accepted },
         )
         .await;
         assert_eq!(end, CircuitEnd::Closed);
@@ -1741,10 +2390,10 @@ mod tests {
     }
 
     /// The security review of 2026-12-06, finding C: a kind of per-request
-    /// line is written once a minute at most, and the next one written says
-    /// how many were left out since.
+    /// line is written once per [`WARN_EVERY`] at most, the first at once,
+    /// and the next one written says how many were left out since.
     #[test]
-    fn a_throttle_writes_once_a_minute_with_the_count_left_out() {
+    fn a_throttle_writes_once_per_interval_with_the_count_left_out() {
         let throttle = Throttle::new();
         let t0 = tokio::time::Instant::now();
         assert_eq!(throttle.admit(t0), Some(0));
@@ -1755,14 +2404,15 @@ mod tests {
         assert_eq!(throttle.admit(t0 + WARN_EVERY), Some(59));
         assert_eq!(throttle.admit(t0 + WARN_EVERY), None);
         assert_eq!(throttle.admit(t0 + WARN_EVERY * 3), Some(1));
-        // Another kind keeps its own minute.
+        // Another kind keeps its own interval.
         let other = Throttle::new();
         assert_eq!(other.admit(t0 + WARN_EVERY * 3), Some(0));
     }
 
     /// Finding C: without proof-of-work every request that finds no slot is
     /// dropped, one warning each before; a flood of them is now counted by
-    /// its kind's throttle, at most one line a minute reaching the log.
+    /// its kind's throttle, at most one line per [`WARN_EVERY`] reaching the
+    /// log.
     #[tokio::test]
     async fn a_flood_of_dropped_requests_is_counted_not_written_each() {
         let h = Harness::start(Admission::Drop);
@@ -1773,8 +2423,8 @@ mod tests {
         }
         wait_until(&h.dropped, 20).await;
         // The first of the flood may be written (when the last line of the
-        // kind is a minute old); every one after it within the minute is
-        // counted, whatever other tests drop meanwhile.
+        // kind is older than `WARN_EVERY`); every one after it within that
+        // interval is counted, whatever other tests drop meanwhile.
         assert!(
             REQUEST_DROPPED.left_out() >= 19,
             "{} left out",
@@ -1782,6 +2432,183 @@ mod tests {
         );
         h.release.notify_one();
         h.finish().await;
+    }
+
+    /// After `n` lines of `kind` within its interval, at least `n - 1` were
+    /// counted, not written: the first may be written (when the kind's last
+    /// line is older than [`WARN_EVERY`]), and other tests' lines of the kind
+    /// only add to the count. A site that wrote each line would count none.
+    fn assert_counted(kind: &Throttle, n: u64, what: &str) {
+        let left_out = kind.left_out();
+        assert!(left_out >= n - 1, "{what}: {left_out} of {n} left out");
+    }
+
+    /// The host's handler answering one stand-in `BEGIN` on the media port
+    /// (no guard on the idle clock) as `answer` says, `incoming` its accept
+    /// queue.
+    async fn answer_one(answer: Answer, incoming: &mpsc::Sender<Served>) -> StreamOutcome {
+        let (live, _) = watch::channel(0usize);
+        let request = Fake {
+            port: MEDIA_PORT,
+            answer,
+        };
+        handle_stream_request(request, MEDIA_PORT, incoming, &Arc::new(live), served).await
+    }
+
+    /// Finding C's review, the throttle of `rendezvous budget full`: a
+    /// rendezvous circuit that ends while the budget is full, and the next
+    /// request that takes its slot, are written once per [`WARN_EVERY`].
+    #[tokio::test]
+    async fn a_budget_full_again_and_again_is_counted_not_written_each_time() {
+        let h = Harness::start(Admission::Backpressure);
+        let n = 10;
+        h.request();
+        wait_until(&h.started, 1).await;
+        for started in 2..=n {
+            // The circuit ends, the next request takes its slot, and the
+            // loop finds the budget full again.
+            h.request();
+            h.release.notify_one();
+            wait_until(&h.started, started).await;
+        }
+        assert_counted(&BUDGET_FULL, n as u64, "rendezvous budget full");
+        h.release.notify_one();
+        h.finish().await;
+    }
+
+    /// Finding C's review, `rendezvous failed`.
+    #[tokio::test]
+    async fn failed_rendezvous_are_counted_not_written_each() {
+        let n = 20;
+        for _ in 0..n {
+            let failed = async { Err::<(), _>("the stand-in's rendezvous failed") };
+            assert_eq!(complete_rendezvous(failed).await, None);
+        }
+        assert_counted(&RENDEZVOUS_FAILED, n, "rendezvous failed");
+    }
+
+    /// Finding C's review, `rendezvous handshake timed out`.
+    #[tokio::test(start_paused = true)]
+    async fn rendezvous_that_time_out_are_counted_not_written_each() {
+        let n = 5;
+        for _ in 0..n {
+            let hangs = std::future::pending::<Result<(), &str>>();
+            assert_eq!(complete_rendezvous(hangs).await, None);
+        }
+        assert_counted(&RENDEZVOUS_TIMED_OUT, n, "rendezvous handshake timed out");
+    }
+
+    /// Finding C's review, `refusing stream with END(DONE)`: a full accept
+    /// queue refuses every `BEGIN`.
+    #[tokio::test]
+    async fn streams_refused_on_a_full_queue_are_counted_not_written_each() {
+        let (incoming, queue) = mpsc::channel(1);
+        incoming.try_send(served((), None, MEDIA_PORT)).unwrap();
+        let n = 20;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Connect, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&STREAM_REFUSED, n, "refusing stream with END(DONE)");
+        drop(queue);
+    }
+
+    /// Finding C's review, `refusing stream timed out`: the listener is
+    /// gone, and answering `END(DONE)` never ends.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_that_time_out_are_counted_not_written_each() {
+        let (incoming, queue) = mpsc::channel::<Served>(1);
+        drop(queue);
+        let n = 5;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Hang, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&REFUSING_TIMED_OUT, n, "refusing stream timed out");
+    }
+
+    /// Finding C's review, `accept queue filled up meanwhile`: the queue has
+    /// room when the `BEGIN` is looked at and none once it is accepted.
+    #[tokio::test(start_paused = true)]
+    async fn streams_the_queue_filled_up_under_are_counted_not_written_each() {
+        let (incoming, mut queue) = mpsc::channel(1);
+        let n = 10;
+        for _ in 0..n {
+            let accepting = tokio::spawn({
+                let incoming = incoming.clone();
+                async move { answer_one(Answer::After(SHORT), &incoming).await }
+            });
+            // It looks at the queue and starts accepting; the queue fills.
+            tokio::task::yield_now().await;
+            incoming.try_send(served((), None, MEDIA_PORT)).unwrap();
+            assert_eq!(accepting.await.unwrap(), StreamOutcome::Failed);
+            queue.recv().await.unwrap();
+        }
+        assert_counted(&QUEUE_FILLED, n, "accept queue filled up meanwhile");
+    }
+
+    /// Finding C's review, `accepting stream failed`.
+    #[tokio::test]
+    async fn streams_whose_accept_fails_are_counted_not_written_each() {
+        let (incoming, _queue) = mpsc::channel(1);
+        let n = 20;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Fail, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&ACCEPT_FAILED, n, "accepting stream failed");
+    }
+
+    /// Finding C's review, `accepting stream timed out`.
+    #[tokio::test(start_paused = true)]
+    async fn streams_whose_accept_times_out_are_counted_not_written_each() {
+        let (incoming, _queue) = mpsc::channel(1);
+        let n = 5;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Hang, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&ACCEPT_TIMED_OUT, n, "accepting stream timed out");
+    }
+
+    /// Finding C's review: the nine kinds of per-request line, every one
+    /// firing all day, stay well under half of what Tornect's own warnings
+    /// may write past a day's log cap (the reserve less its errors' part),
+    /// so that a flood leaves the warnings that matter their room. A line
+    /// is at most 256 bytes: the longest, `rendezvous budget full` with
+    /// `budget` and the widest `left_out`, is 221 with its timestamp, level
+    /// and target; the errors in two of them are Arti's fixed texts.
+    #[test]
+    fn the_nine_kinds_firing_all_day_take_under_a_quarter_of_the_warnings_reserve() {
+        use tornect_core::telemetry::{LOG_FILE_ERROR_RESERVE, LOG_FILE_RESERVE};
+        const LINE: u64 = 256;
+        let kinds = [
+            &BUDGET_FULL,
+            &REQUEST_DROPPED,
+            &RENDEZVOUS_FAILED,
+            &RENDEZVOUS_TIMED_OUT,
+            &STREAM_REFUSED,
+            &REFUSING_TIMED_OUT,
+            &QUEUE_FILLED,
+            &ACCEPT_FAILED,
+            &ACCEPT_TIMED_OUT,
+        ];
+        // The first line of a kind at once, then one per interval.
+        let per_kind = 24 * 3600 / WARN_EVERY.as_secs() + 1;
+        let day = kinds.len() as u64 * per_kind * LINE;
+        let warnings = LOG_FILE_RESERVE - LOG_FILE_ERROR_RESERVE;
+        assert!(
+            day * 4 <= warnings,
+            "{day} bytes a day, more than a quarter of {warnings}"
+        );
     }
 
     #[test]

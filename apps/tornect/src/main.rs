@@ -1400,6 +1400,43 @@ fn unknown_key_lines(cfg_path: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `doctor`'s note under its `direct connections:` line (audit
+/// tor-embedding-2): when the bridge `auto` remembered alone turns direct
+/// connections off (`cfg` names no bridge itself, and a bridge changes that
+/// line), how many starts needed it and how to reset it.
+fn remembered_bridge_note(
+    cfg: &Config,
+    remembered: Option<tornect_signal::tor::Remembered>,
+) -> Option<String> {
+    let remembered = remembered.filter(|_| cfg.tor.bridges == BridgeMode::Auto)?;
+    let by_the_memory = !direct::bridged_expected(&cfg.tor, None)
+        && direct::direct_line(&cfg.network, true) != direct::direct_line(&cfg.network, false);
+    by_the_memory.then(|| remembered.bridge_note()).flatten()
+}
+
+/// `doctor`'s lines of the direct path (design `direct` §3.5) for `cfg`,
+/// with what `auto` remembers (audit tor-embedding-2): the direct
+/// connections state follows the rung the next start tries first, not the
+/// one that worked last, and [`remembered_bridge_note`] goes right under the
+/// `direct connections:` line.
+fn doctor_direct_lines(
+    cfg: &Config,
+    remembered: Option<tornect_signal::tor::Remembered>,
+    router_dir: &std::path::Path,
+) -> Vec<String> {
+    let remembered = remembered.filter(|_| cfg.tor.bridges == BridgeMode::Auto);
+    let leading = remembered.and_then(|r| r.leading());
+    let mut lines = direct::doctor_lines(cfg, leading, router_dir);
+    if let Some(note) = remembered_bridge_note(cfg, remembered)
+        && let Some(at) = lines
+            .iter()
+            .position(|line| line.starts_with("direct connections:"))
+    {
+        lines.insert(at + 1, format!("  {note}"));
+    }
+    lines
+}
+
 fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
     println!(
         "tornect {} ({} {})",
@@ -1472,11 +1509,11 @@ fn cmd_doctor(paths: &Paths) -> anyhow::Result<()> {
     // configuration, the STUN servers and the router, the router ports an
     // earlier run left, and the kinds of address this computer has; nothing
     // is sent, and no address is printed.
-    for line in direct::doctor_lines(
-        &loaded,
-        tornect_signal::tor::last_good(paths),
-        &paths.router_ports_dir(),
-    ) {
+    // What `auto` remembers (audit tor-embedding-2): the rung the next start
+    // tries first, and, when that bridge alone turns direct connections
+    // off, how many starts needed it and how to reset it.
+    let remembered = tornect_signal::tor::remembered(paths);
+    for line in doctor_direct_lines(&loaded, remembered, &paths.router_ports_dir()) {
         println!("{line}");
     }
     let store = FileSecretStore::open(paths.keys_dir())?;
@@ -1733,6 +1770,114 @@ mod tests {
         let again = home.path().join("shown.toml");
         std::fs::write(&again, &shown).unwrap();
         assert!(!tornect_core::Config::load(&again).unwrap().network.paranoid);
+    }
+
+    /// Audit tor-embedding-2: `doctor` says how many starts needed the
+    /// bridge `auto` remembered and how to reset it, only where that bridge
+    /// alone turns direct connections off: not after one slow start (direct
+    /// Tor still goes first), not when the configuration names a bridge or
+    /// keeps sessions on Tor anyway, and not outside `auto`.
+    #[test]
+    fn doctor_explains_a_remembered_bridge_only_where_it_turns_direct_off() {
+        use tornect_core::Config;
+        use tornect_signal::tor::{FORGET_COMMAND, Remembered, Rung};
+        let memory = |rung, direct_failures| {
+            Some(Remembered {
+                rung,
+                direct_failures,
+            })
+        };
+        let defaults = Config::default();
+        let note = super::remembered_bridge_note(&defaults, memory(Rung::Obfs4, Some(2)))
+            .expect("two slow starts in a row");
+        assert!(
+            note.starts_with("2 starts in a row needed a bridge"),
+            "{note}"
+        );
+        assert!(note.contains(FORGET_COMMAND), "{note}");
+        let old = super::remembered_bridge_note(&defaults, memory(Rung::Snowflake, None))
+            .expect("a file an earlier version wrote");
+        assert!(old.contains("Snowflake first"), "{old}");
+        for nothing in [
+            None,
+            memory(Rung::Obfs4, Some(1)),
+            memory(Rung::Direct, Some(0)),
+        ] {
+            assert_eq!(super::remembered_bridge_note(&defaults, nothing), None);
+        }
+        let mut forced = Config::default();
+        forced.tor.bridges = BridgeMode::Off;
+        let mut private = Config::default();
+        private.tor.bridge_lines = vec!["obfs4 198.51.100.7:443 cert=x iat-mode=0".to_owned()];
+        let mut overridden = Config::default();
+        overridden.network.direct_with_bridges = true;
+        let mut paranoid = Config::default();
+        paranoid.network.paranoid = true;
+        for cfg in [forced, private, overridden, paranoid] {
+            assert_eq!(
+                super::remembered_bridge_note(&cfg, memory(Rung::Obfs4, Some(2))),
+                None,
+                "{:?} {:?}",
+                cfg.tor,
+                cfg.network
+            );
+        }
+    }
+
+    /// Audit tor-embedding-2, `doctor`'s wiring: its direct connections line
+    /// follows the rung the next `auto` start tries first, not the one that
+    /// worked last (after one slow start direct Tor still goes first, so
+    /// direct connections stay on), the note goes right under that line, and
+    /// outside `auto` the memory changes neither.
+    #[test]
+    fn doctor_predicts_direct_connections_from_the_rung_tried_first() {
+        use crate::direct::direct_line;
+        use tornect_core::Config;
+        use tornect_signal::tor::{FORGET_COMMAND, Remembered, Rung};
+        let memory = |rung, direct_failures| {
+            Some(Remembered {
+                rung,
+                direct_failures,
+            })
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let router = tmp.path().join("router-ports");
+        let notes = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|line| line.contains(FORGET_COMMAND))
+                .count()
+        };
+        let defaults = Config::default();
+        let on = direct_line(&defaults.network, false);
+        let off = direct_line(&defaults.network, true);
+        assert_ne!(on, off);
+        for direct_first in [
+            None,
+            memory(Rung::Direct, Some(0)),
+            memory(Rung::Obfs4, Some(1)),
+        ] {
+            let lines = super::doctor_direct_lines(&defaults, direct_first, &router);
+            assert_eq!(lines[0], on, "{direct_first:?}");
+            assert_eq!(notes(&lines), 0, "{direct_first:?} {lines:?}");
+        }
+        for (bridge_first, why) in [
+            (memory(Rung::Obfs4, Some(2)), "  2 starts in a row"),
+            (
+                memory(Rung::Snowflake, None),
+                "  an earlier start needed a bridge",
+            ),
+        ] {
+            let lines = super::doctor_direct_lines(&defaults, bridge_first, &router);
+            assert_eq!(lines[0], off, "{bridge_first:?}");
+            assert!(lines[1].starts_with(why), "{bridge_first:?} {lines:?}");
+            assert_eq!(notes(&lines), 1, "{bridge_first:?} {lines:?}");
+        }
+        let mut forced = Config::default();
+        forced.tor.bridges = BridgeMode::Off;
+        let lines = super::doctor_direct_lines(&forced, memory(Rung::Obfs4, Some(2)), &router);
+        assert_eq!(lines[0], direct_line(&forced.network, false));
+        assert_eq!(notes(&lines), 0, "{lines:?}");
     }
 
     /// The monitors design §2: `tornect connect <id> --screen N` takes a

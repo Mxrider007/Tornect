@@ -7,7 +7,9 @@
 //! before the next starts, because a bridged client that cannot take the state
 //! lock a lingering direct client still holds fails for good with
 //! `NoLock("bridges configured")` (bridges.md §1.11). The rung that reached
-//! `ready_for_traffic` is remembered and tried first next time.
+//! `ready_for_traffic` is remembered and tried first next time, a bridge
+//! before direct Tor only once direct Tor has failed on
+//! [`DEMOTE_DIRECT_AFTER`] starts in a row ([`Remembered`]).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -312,8 +314,15 @@ pub struct Ladder {
     /// has nowhere to fall back to and so is not cut short by the stall timer.
     single_rung_timeout: Duration,
     /// Whether the rung that works is remembered: only in `auto` mode. A forced
-    /// run (`--bridges off tor-check`) must not rewrite what `auto` starts from.
+    /// run (`--bridges obfs4 tor-check`) must not rewrite what `auto` starts from.
     learns: bool,
+    /// What `auto` remembered when this ladder was built (`None` in the
+    /// forced modes): the order came from it, and the next record follows it.
+    remembered: Option<Remembered>,
+    /// Whether reaching the network forgets what `auto` remembered: in
+    /// `off` mode, which tries direct Tor alone, so that it working is the
+    /// reset (`tornect --bridges off tor-check`, [`FORGET_COMMAND`]).
+    forgets: bool,
 }
 
 impl Ladder {
@@ -397,11 +406,14 @@ impl Ladder {
                 user_obfs4.push(line.to_owned());
             }
         }
+        let remembered = (mode == BridgeMode::Auto)
+            .then(|| remembered(paths))
+            .flatten();
         let order: Vec<Rung> = match mode {
             BridgeMode::Off => vec![Rung::Direct],
             BridgeMode::Obfs4 => vec![Rung::Obfs4],
             BridgeMode::Snowflake => vec![Rung::Snowflake],
-            BridgeMode::Auto => auto_order(private_obfs4 || private_snowflake, last_good(paths)),
+            BridgeMode::Auto => auto_order(private_obfs4 || private_snowflake, remembered),
         };
         let mut rungs = Vec::new();
         let mut skipped = Vec::new();
@@ -444,6 +456,8 @@ impl Ladder {
             rejected_lines,
             single_rung_timeout: Duration::from_secs(u64::from(tor.bootstrap_timeout_secs)),
             learns: mode == BridgeMode::Auto,
+            remembered,
+            forgets: mode == BridgeMode::Off,
         }
     }
 
@@ -451,6 +465,29 @@ impl Ladder {
     #[must_use]
     pub fn learns(&self) -> bool {
         self.learns
+    }
+
+    /// Settle the memory after a start of this ladder reached the network
+    /// through `rung`, every rung before it having failed (the rungs are
+    /// tried in order, `TorNode::start_auto`): `auto` remembers the rung
+    /// and the run of starts on which direct Tor failed
+    /// ([`Remembered::after`]), `off` forgets what `auto` remembered (direct
+    /// Tor works from here), a forced bridge leaves it.
+    pub(crate) fn reached(&self, paths: &Paths, rung: Rung) {
+        if self.learns {
+            let direct_failed = self
+                .rungs
+                .iter()
+                .map(|t| t.rung)
+                .take_while(|r| *r != rung)
+                .any(|r| r == Rung::Direct);
+            remember(
+                paths,
+                Remembered::after(self.remembered, rung, direct_failed),
+            );
+        } else if self.forgets {
+            forget(paths);
+        }
     }
 
     /// The time limits for `rung` in this ladder.
@@ -472,21 +509,32 @@ impl Ladder {
 /// - with private bridge lines configured, direct Tor is not tried at all: the
 ///   owner has said Tor is blocked here, and a direct attempt would show the
 ///   network Tor handshakes from this address;
-/// - the rung that worked last goes first, and once a bridge was needed, direct
-///   Tor goes last, so a newly blocked bridge falls back to the other bridge
-///   before revealing Tor use.
-fn auto_order(private_lines: bool, last: Option<Rung>) -> Vec<Rung> {
+/// - the rung that worked last goes first, and once direct Tor has failed on
+///   [`DEMOTE_DIRECT_AFTER`] starts in a row that a bridge then completed
+///   ([`Remembered::demotes_direct`]), direct Tor goes last, so a newly
+///   blocked bridge falls back to the other bridge before revealing Tor use;
+/// - after fewer such failures direct Tor stays first and the bridge that
+///   worked comes right after it (audit tor-embedding-2): one failure is no
+///   evidence of censorship (a start before the network is up looks the
+///   same), and a bridged start turns direct connections off (decision
+///   M1-86), so one slow start must not turn them off for good.
+fn auto_order(private_lines: bool, last: Option<Remembered>) -> Vec<Rung> {
     let mut order: Vec<Rung> = Rung::ALL
         .iter()
         .copied()
         .filter(|r| !(private_lines && *r == Rung::Direct))
         .collect();
     if let Some(last) = last
-        && order.contains(&last)
+        && order.contains(&last.rung)
     {
-        order.retain(|r| *r != last);
-        order.insert(0, last);
-        if last != Rung::Direct
+        order.retain(|r| *r != last.rung);
+        let direct_first = order.first() == Some(&Rung::Direct);
+        if direct_first && !last.demotes_direct() {
+            order.insert(1, last.rung);
+        } else {
+            order.insert(0, last.rung);
+        }
+        if last.demotes_direct()
             && let Some(i) = order.iter().position(|r| *r == Rung::Direct)
         {
             let direct = order.remove(i);
@@ -494,6 +542,106 @@ fn auto_order(private_lines: bool, last: Option<Rung>) -> Vec<Rung> {
         }
     }
     order
+}
+
+/// From how many starts in a row on which direct Tor failed and a bridge
+/// then reached the network the `auto` ladder tries that bridge first and
+/// direct Tor last (audit tor-embedding-2). Arti cannot tell a censored
+/// network from one that is not up yet (bridges.md §3), so one failure, a
+/// start right after boot or on a link that came back a minute later, only
+/// moves the bridge to second place; a second in a row, on another start,
+/// is what a censored network looks like.
+pub const DEMOTE_DIRECT_AFTER: u32 = 2;
+
+/// The command that checks direct Tor and, when it reaches the network,
+/// forgets the bridge `auto` remembered: a start in `off` mode that reaches
+/// the network does (`Ladder::reached`).
+pub const FORGET_COMMAND: &str = "tornect --bridges off tor-check";
+
+/// What the `auto` ladder remembers of its last start that reached the
+/// network: `<state>/tor-transport` holds the rung, one word as every
+/// version wrote it, and `<state>/tor-transport-failures` the run of direct
+/// failures with the rung it belongs to (`obfs4 1`), a file of its own so
+/// that v0.1.0-slice.2 and earlier, which read the first file whole, still
+/// read the rung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remembered {
+    /// The rung that reached the network.
+    pub rung: Rung,
+    /// For a bridge rung: on how many starts in a row direct Tor was tried,
+    /// failed, and a bridge then reached the network. `None` when no count
+    /// belongs to the rung: a file an earlier version wrote (or one whose
+    /// rung an earlier version has rewritten since), or a bridge reached
+    /// with private bridge lines, which never try direct Tor. `None` counts
+    /// as [`DEMOTE_DIRECT_AFTER`]: such a file can be a censored user's,
+    /// whose bridge order must hold.
+    pub direct_failures: Option<u32>,
+}
+
+impl Remembered {
+    /// Whether the next `auto` start tries this rung first and direct Tor
+    /// last.
+    #[must_use]
+    pub fn demotes_direct(&self) -> bool {
+        self.rung != Rung::Direct
+            && self
+                .direct_failures
+                .is_none_or(|n| n >= DEMOTE_DIRECT_AFTER)
+    }
+
+    /// The rung the next `auto` start without private bridge lines tries
+    /// first because of this memory: this rung when it is direct Tor or
+    /// demotes it, `None` when direct Tor goes first anyway.
+    #[must_use]
+    pub fn leading(&self) -> Option<Rung> {
+        (self.rung == Rung::Direct || self.demotes_direct()).then_some(self.rung)
+    }
+
+    /// What a start leaves after it reached the network through `rung`,
+    /// remembering `prev` before it; `direct_failed`: direct Tor was tried
+    /// on this start and failed. Direct Tor resets the run; a bridge after
+    /// a direct failure extends the run of the bridge before it (any
+    /// bridge: the failures are direct Tor's), or starts one; a bridge with
+    /// direct Tor not tried (it went last, or private lines leave it out)
+    /// keeps what was counted.
+    #[must_use]
+    pub fn after(prev: Option<Self>, rung: Rung, direct_failed: bool) -> Self {
+        let counted = prev
+            .filter(|prev| prev.rung != Rung::Direct)
+            .map(|prev| prev.direct_failures);
+        let direct_failures = match (rung, direct_failed, counted) {
+            (Rung::Direct, ..) => Some(0),
+            (_, true, Some(n)) => Some(n.unwrap_or(DEMOTE_DIRECT_AFTER).saturating_add(1)),
+            (_, true, None) => Some(1),
+            (_, false, Some(n)) => n,
+            (_, false, None) => None,
+        };
+        Self {
+            rung,
+            direct_failures,
+        }
+    }
+
+    /// For `doctor`, when the next `auto` start tries a bridge first: why,
+    /// and how to undo it. The reset tries direct Tor, a Tor handshake a
+    /// censoring network sees (decision M1-40), so the note says that before
+    /// it recommends it to someone who may be censored.
+    #[must_use]
+    pub fn bridge_note(&self) -> Option<String> {
+        if !self.demotes_direct() {
+            return None;
+        }
+        let bridge = self.rung.describe();
+        let why = match self.direct_failures {
+            Some(n) => format!("{n} starts in a row needed a bridge (direct Tor failed)"),
+            None => "an earlier start needed a bridge".to_owned(),
+        };
+        Some(format!(
+            "{why}, so Tor tries {bridge} first and direct Tor last; if this network \
+             does not block Tor, `{FORGET_COMMAND}` checks direct Tor (the network can \
+             see that attempt) and, if it works, forgets the bridge"
+        ))
+    }
 }
 
 /// Find and check the `lyrebird` binary (decision M1-38; SLICE-A1 A1-3/A1-4).
@@ -767,14 +915,77 @@ pub fn last_good(paths: &Paths) -> Option<Rung> {
         .and_then(|s| s.parse().ok())
 }
 
-/// Record `rung` as the one to try first next time. Best effort: failing to
-/// write only costs the next start its shortcut.
-pub(crate) fn remember(paths: &Paths, rung: Rung) {
+/// The file beside `<state>/tor-transport` that holds the run of direct
+/// failures with its rung ([`Remembered`]).
+fn failures_file(paths: &Paths) -> PathBuf {
     let file = paths.tor_transport_file();
+    file.with_file_name("tor-transport-failures")
+}
+
+/// What the `auto` ladder remembers, if anything: [`last_good`] with the run
+/// of direct failures that belongs to it.
+#[must_use]
+pub fn remembered(paths: &Paths) -> Option<Remembered> {
+    let rung = last_good(paths)?;
+    let direct_failures = match rung {
+        Rung::Direct => Some(0),
+        _ => std::fs::read_to_string(failures_file(paths))
+            .ok()
+            .and_then(|text| {
+                let mut words = text.split_whitespace();
+                let of: Rung = words.next()?.parse().ok()?;
+                let n: u32 = words.next()?.parse().ok()?;
+                (of == rung && words.next().is_none()).then_some(n)
+            }),
+    };
+    Some(Remembered {
+        rung,
+        direct_failures,
+    })
+}
+
+/// Write `contents` to `file` through a temporary file beside it.
+fn write_replacing(file: &Path, contents: &str) -> std::io::Result<()> {
     let tmp = file.with_extension("tmp");
-    let written = std::fs::write(&tmp, rung.as_str()).and_then(|()| std::fs::rename(&tmp, &file));
+    std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, file))
+}
+
+/// Remove `file`; one that is not there is removed.
+fn remove_if_present(file: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Record `memory` for the next `auto` start. The count first, the rung
+/// last: a write cut short between the two leaves the old rung with a count
+/// of another rung, which reads as no count, the side that keeps a bridge
+/// order. Best effort: failing to write only costs the next start its
+/// shortcut.
+pub(crate) fn remember(paths: &Paths, memory: Remembered) {
+    let count = failures_file(paths);
+    let counted = match memory.direct_failures {
+        Some(n) if memory.rung != Rung::Direct => {
+            write_replacing(&count, &format!("{} {n}\n", memory.rung))
+        }
+        _ => remove_if_present(&count),
+    };
+    let written =
+        counted.and_then(|()| write_replacing(&paths.tor_transport_file(), memory.rung.as_str()));
     if let Err(e) = written {
         tracing::debug!(error = %e, "could not record the Tor transport that worked");
+    }
+}
+
+/// Forget what the `auto` ladder remembered, the rung first: the next `auto`
+/// start tries direct Tor first (the reset, [`FORGET_COMMAND`]).
+pub(crate) fn forget(paths: &Paths) {
+    let forgotten = remove_if_present(&paths.tor_transport_file())
+        .and_then(|()| remove_if_present(&failures_file(paths)));
+    match forgotten {
+        Ok(()) => tracing::debug!("forgot the Tor transport that worked last"),
+        Err(e) => tracing::warn!(error = %e, "could not forget the Tor transport that worked last"),
     }
 }
 
@@ -843,30 +1054,270 @@ mod tests {
         assert!(ladder.learns());
     }
 
-    /// SLICE-A1 A1-2: the rung that worked goes first, and once a bridge was
-    /// needed, direct Tor goes last rather than second.
+    fn order_of(ladder: &Ladder) -> Vec<Rung> {
+        ladder.rungs.iter().map(|t| t.rung).collect()
+    }
+
+    fn memory(rung: Rung, direct_failures: Option<u32>) -> Remembered {
+        Remembered {
+            rung,
+            direct_failures,
+        }
+    }
+
+    /// SLICE-A1 A1-2: the rung that worked goes first, and once direct Tor
+    /// failed on two starts in a row (audit tor-embedding-2), direct Tor
+    /// goes last rather than second.
     #[test]
     fn the_last_rung_that_worked_goes_first_and_direct_goes_last() {
         let (tmp, paths) = paths();
         let lyrebird = fake_lyrebird(tmp.path());
-        remember(&paths, Rung::Snowflake);
+        remember(&paths, memory(Rung::Snowflake, Some(2)));
         assert_eq!(last_good(&paths), Some(Rung::Snowflake));
         let ladder = Ladder::build(&paths, &Tor::default(), BridgeMode::Auto, Ok(lyrebird));
-        let order: Vec<Rung> = ladder.rungs.iter().map(|t| t.rung).collect();
-        assert_eq!(order, vec![Rung::Snowflake, Rung::Obfs4, Rung::Direct]);
+        assert_eq!(
+            order_of(&ladder),
+            vec![Rung::Snowflake, Rung::Obfs4, Rung::Direct]
+        );
     }
 
-    /// SLICE-A1 A1-2: the `auto` order rules in one place.
+    /// SLICE-A1 A1-2 and audit tor-embedding-2: the `auto` order rules in
+    /// one place, for each count of direct failures and for a file an
+    /// earlier version wrote (no count: as many as demote direct Tor).
     #[test]
     fn auto_order_rules() {
         use Rung::{Direct as D, Obfs4 as O, Snowflake as S};
         assert_eq!(auto_order(false, None), vec![D, O, S]);
-        assert_eq!(auto_order(false, Some(D)), vec![D, O, S]);
-        assert_eq!(auto_order(false, Some(O)), vec![O, S, D]);
-        // Private lines: the owner said Tor is blocked, so no direct probe at all.
+        assert_eq!(auto_order(false, Some(memory(D, Some(0)))), vec![D, O, S]);
+        // One failure: direct Tor stays first, the bridge that worked second.
+        assert_eq!(auto_order(false, Some(memory(O, Some(1)))), vec![D, O, S]);
+        assert_eq!(auto_order(false, Some(memory(S, Some(1)))), vec![D, S, O]);
+        assert_eq!(auto_order(false, Some(memory(O, Some(0)))), vec![D, O, S]);
+        // From the second in a row on, and for an old file: direct Tor last.
+        for n in [Some(DEMOTE_DIRECT_AFTER), Some(3), Some(u32::MAX), None] {
+            assert_eq!(
+                auto_order(false, Some(memory(O, n))),
+                vec![O, S, D],
+                "{n:?}"
+            );
+            assert_eq!(
+                auto_order(false, Some(memory(S, n))),
+                vec![S, O, D],
+                "{n:?}"
+            );
+        }
+        // Private lines: the owner said Tor is blocked, so no direct probe at
+        // all, whatever the count.
         assert_eq!(auto_order(true, None), vec![O, S]);
-        assert_eq!(auto_order(true, Some(D)), vec![O, S]);
-        assert_eq!(auto_order(true, Some(S)), vec![S, O]);
+        assert_eq!(auto_order(true, Some(memory(D, Some(0)))), vec![O, S]);
+        for n in [Some(0), Some(1), Some(2), None] {
+            assert_eq!(auto_order(true, Some(memory(S, n))), vec![S, O], "{n:?}");
+            assert_eq!(auto_order(true, Some(memory(O, n))), vec![O, S], "{n:?}");
+        }
+        assert_eq!(DEMOTE_DIRECT_AFTER, 2);
+    }
+
+    /// Audit tor-embedding-2: what a start leaves for the next. A direct
+    /// failure before a bridge extends the run, a direct success resets
+    /// it, and a bridged start that did not try direct Tor keeps it.
+    #[test]
+    fn the_run_of_direct_failures_grows_resets_and_carries() {
+        use Rung::{Direct as D, Obfs4 as O, Snowflake as S};
+        // A first transient failure: one, so direct Tor stays first.
+        let one = Remembered::after(None, O, true);
+        assert_eq!(one, memory(O, Some(1)));
+        assert!(!one.demotes_direct());
+        assert_eq!(one.leading(), None);
+        // A second in a row, through either bridge: direct Tor goes last.
+        let two = Remembered::after(Some(one), S, true);
+        assert_eq!(two, memory(S, Some(2)));
+        assert!(two.demotes_direct());
+        assert_eq!(two.leading(), Some(S));
+        // Bridged starts that left direct Tor last keep the run.
+        assert_eq!(Remembered::after(Some(two), O, false), memory(O, Some(2)));
+        // Direct Tor working ends it.
+        let direct = Remembered::after(Some(two), D, false);
+        assert_eq!(direct, memory(D, Some(0)));
+        assert_eq!(direct.leading(), Some(D));
+        assert_eq!(Remembered::after(Some(two), D, true), memory(D, Some(0)));
+        // A failure after a direct success starts again at one.
+        assert_eq!(Remembered::after(Some(direct), O, true), memory(O, Some(1)));
+        // An old file's bridge with no count stays demoting, and one more
+        // failure gives it a count above the threshold.
+        assert_eq!(
+            Remembered::after(Some(memory(O, None)), O, false),
+            memory(O, None)
+        );
+        assert_eq!(
+            Remembered::after(Some(memory(O, None)), S, true),
+            memory(S, Some(DEMOTE_DIRECT_AFTER + 1))
+        );
+        // A bridge reached without trying direct Tor (private lines) after a
+        // direct start or none: no count, which keeps a bridge order.
+        assert_eq!(Remembered::after(Some(direct), O, false), memory(O, None));
+        assert_eq!(Remembered::after(None, S, false), memory(S, None));
+    }
+
+    /// Audit tor-embedding-2: the count is persisted with its rung, in a
+    /// file of its own; the one-word file an earlier version wrote still
+    /// reads, as a bridge whose order holds.
+    #[test]
+    fn the_memory_round_trips_and_an_old_file_still_reads() {
+        let (_tmp, paths) = paths();
+        assert_eq!(remembered(&paths), None);
+        for written in [
+            memory(Rung::Obfs4, Some(1)),
+            memory(Rung::Snowflake, Some(7)),
+            memory(Rung::Obfs4, None),
+            memory(Rung::Direct, Some(0)),
+        ] {
+            remember(&paths, written);
+            assert_eq!(remembered(&paths), Some(written));
+        }
+        // The rung's file keeps the one word every version reads.
+        remember(&paths, memory(Rung::Obfs4, Some(1)));
+        assert_eq!(
+            std::fs::read_to_string(paths.tor_transport_file()).unwrap(),
+            "obfs4"
+        );
+        assert_eq!(
+            std::fs::read_to_string(failures_file(&paths)).unwrap(),
+            "obfs4 1\n"
+        );
+        // A file v0.1.0-slice.2 wrote: the word alone.
+        std::fs::remove_file(failures_file(&paths)).unwrap();
+        for old in ["obfs4", "snowflake\n", "direct"] {
+            std::fs::write(paths.tor_transport_file(), old).unwrap();
+            let read = remembered(&paths).unwrap();
+            assert_eq!(read.rung.as_str(), old.trim());
+            assert_eq!(read.demotes_direct(), read.rung != Rung::Direct, "{old:?}");
+        }
+        // An earlier version rewrote the rung since: the count is not its.
+        remember(&paths, memory(Rung::Obfs4, Some(1)));
+        std::fs::write(paths.tor_transport_file(), "snowflake").unwrap();
+        assert_eq!(remembered(&paths), Some(memory(Rung::Snowflake, None)));
+        // A count that does not parse is no count.
+        for bad in [
+            "snowflake",
+            "snowflake x",
+            "snowflake 1 2",
+            "",
+            "snowflake -1",
+        ] {
+            std::fs::write(failures_file(&paths), bad).unwrap();
+            assert_eq!(
+                remembered(&paths),
+                Some(memory(Rung::Snowflake, None)),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Audit tor-embedding-2: a ladder that reaches the network settles the
+    /// memory: `auto` counts the starts on which direct Tor, tried before
+    /// the rung that worked, failed, `off` forgets (the documented reset,
+    /// after which `auto` starts with direct Tor again), a forced bridge
+    /// leaves it as it was.
+    #[test]
+    fn auto_counts_off_forgets_and_a_forced_bridge_keeps_the_memory() {
+        use Rung::{Direct as D, Obfs4 as O, Snowflake as S};
+        let (tmp, paths) = paths();
+        let lyrebird = fake_lyrebird(tmp.path());
+        let ladder = |mode| Ladder::build(&paths, &Tor::default(), mode, Ok(lyrebird.clone()));
+        // A slow start: direct Tor failed, obfs4 worked. Direct Tor stays
+        // first, obfs4 next.
+        ladder(BridgeMode::Auto).reached(&paths, O);
+        assert_eq!(remembered(&paths), Some(memory(O, Some(1))));
+        assert_eq!(order_of(&ladder(BridgeMode::Auto)), [D, O, S]);
+        // A second in a row (direct Tor and obfs4 failed, Snowflake worked):
+        // now the bridge goes first and direct Tor last.
+        ladder(BridgeMode::Auto).reached(&paths, S);
+        assert_eq!(remembered(&paths), Some(memory(S, Some(2))));
+        assert_eq!(order_of(&ladder(BridgeMode::Auto)), [S, O, D]);
+        // Bridged starts that do not reach direct Tor keep the run.
+        ladder(BridgeMode::Auto).reached(&paths, S);
+        assert_eq!(remembered(&paths), Some(memory(S, Some(2))));
+        ladder(BridgeMode::Auto).reached(&paths, O);
+        assert_eq!(remembered(&paths), Some(memory(O, Some(2))));
+        // A forced bridge changes nothing.
+        ladder(BridgeMode::Snowflake).reached(&paths, S);
+        ladder(BridgeMode::Obfs4).reached(&paths, O);
+        assert_eq!(remembered(&paths), Some(memory(O, Some(2))));
+        // `--bridges off` reaching the network forgets it.
+        ladder(BridgeMode::Off).reached(&paths, D);
+        assert_eq!(remembered(&paths), None);
+        assert!(!paths.tor_transport_file().exists());
+        assert!(!failures_file(&paths).exists());
+        assert_eq!(order_of(&ladder(BridgeMode::Auto)), [D, O, S]);
+        // Forgetting nothing is no error.
+        ladder(BridgeMode::Off).reached(&paths, D);
+        assert_eq!(remembered(&paths), None);
+        // An old file's bridge holds its order until direct Tor works.
+        std::fs::write(paths.tor_transport_file(), "obfs4").unwrap();
+        assert_eq!(order_of(&ladder(BridgeMode::Auto)), [O, S, D]);
+        ladder(BridgeMode::Auto).reached(&paths, O);
+        assert_eq!(remembered(&paths), Some(memory(O, None)));
+        ladder(BridgeMode::Auto).reached(&paths, D);
+        assert_eq!(remembered(&paths), Some(memory(D, Some(0))));
+        assert_eq!(order_of(&ladder(BridgeMode::Auto)), [D, O, S]);
+    }
+
+    /// Audit tor-embedding-2: private bridge lines keep direct Tor out of
+    /// the ladder whatever the memory says, and their bridged starts never
+    /// make a count that would let direct Tor go first once they are gone.
+    #[test]
+    fn private_lines_skip_direct_tor_whatever_the_memory() {
+        let (tmp, paths) = paths();
+        let lyrebird = fake_lyrebird(tmp.path());
+        let tor = Tor {
+            bridge_lines: vec![PRIVATE_OBFS4.to_owned()],
+            ..Tor::default()
+        };
+        for memo in [
+            memory(Rung::Direct, Some(0)),
+            memory(Rung::Obfs4, Some(1)),
+            memory(Rung::Snowflake, None),
+        ] {
+            remember(&paths, memo);
+            let ladder = Ladder::build(&paths, &tor, BridgeMode::Auto, Ok(lyrebird.clone()));
+            assert!(!order_of(&ladder).contains(&Rung::Direct), "{memo:?}");
+        }
+        remember(&paths, memory(Rung::Direct, Some(0)));
+        Ladder::build(&paths, &tor, BridgeMode::Auto, Ok(lyrebird.clone()))
+            .reached(&paths, Rung::Obfs4);
+        let left = remembered(&paths).unwrap();
+        assert!(left.demotes_direct(), "{left:?}");
+    }
+
+    /// Audit tor-embedding-2: `doctor`'s note says how many starts needed a
+    /// bridge and how to reset it, only while the bridge goes first.
+    #[test]
+    fn the_bridge_note_counts_the_starts_and_names_the_reset() {
+        let note = memory(Rung::Obfs4, Some(3)).bridge_note().unwrap();
+        assert!(
+            note.starts_with("3 starts in a row needed a bridge"),
+            "{note}"
+        );
+        assert!(note.contains("obfs4 bridges first"), "{note}");
+        assert!(note.contains("`tornect --bridges off tor-check`"), "{note}");
+        let old = memory(Rung::Snowflake, None).bridge_note().unwrap();
+        assert!(old.starts_with("an earlier start needed a bridge"), "{old}");
+        assert!(old.contains(FORGET_COMMAND), "{old}");
+        // The reset tries direct Tor, which a censoring network sees (decision
+        // M1-40): the note says so before it recommends it.
+        for note in [note, old] {
+            let reset = note.find(FORGET_COMMAND).unwrap();
+            assert!(
+                note[..reset].ends_with("if this network does not block Tor, `"),
+                "{note}"
+            );
+            assert!(
+                note[reset..].contains("(the network can see that attempt)"),
+                "{note}"
+            );
+        }
+        assert_eq!(memory(Rung::Obfs4, Some(1)).bridge_note(), None);
+        assert_eq!(memory(Rung::Direct, Some(0)).bridge_note(), None);
     }
 
     #[test]
