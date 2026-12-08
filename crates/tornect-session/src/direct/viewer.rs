@@ -105,7 +105,7 @@ pub struct PunchTiming {
     pub srflx_in: bool,
     /// The attempt ran out its punch window without a path while the
     /// host's server-reflexive candidate (or, without one, its first
-    /// candidates) came within [`LATE_MARGIN`] of the window's end: too
+    /// candidates) came within `LATE_MARGIN` (1.5 s) of the window's end: too
     /// late to be tried in it.
     pub late_candidates: bool,
 }
