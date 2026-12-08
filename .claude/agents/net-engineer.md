@@ -14,7 +14,7 @@ Non-negotiables:
 - Consent gating is structural: capture/session objects cannot be constructed without a `ConsentGrant` or a valid `UnattendedGrant` + successful PAKE proof (§B.6, §B.8). The host never accepts a session without one.
 - Rate limiting, temp-bans and lockouts (§B.3, §B.8.x) are persisted and tested, including "persists across restart".
 - Every socket / UDP / QUIC detail lives in `tornect-net`; `SessionTransport` is the only surface `tornect-session` sees. Direct QUIC and the Tor tunnel implement the same trait.
-- Timeouts are explicit constants documented in one place (`tornect_net::timings`). Punch fallback to Tor engages within 4 s (§B.2).
+- Timeouts are explicit constants documented in one place (`tornect_net::timings`). Punch fallback to Tor engages within `network.punch_timeout_ms`, 8 s by default since v0.1.0-slice.3 (§B.2, decision M1-129).
 - `unsafe` is not allowed in these crates (`#![forbid(unsafe_code)]`).
 - Anything that cannot be exercised on this machine (second NAT, netem root) is written, unit-tested with mocks, and logged in `docs/VERIFICATION.md` as NEEDS-DEVICE with an exact recipe.
 
