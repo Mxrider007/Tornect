@@ -7,7 +7,8 @@
      reviews in time); not started, after the beta: r2-host-cli-2 and linux-host-2. The pending groups are not in this
      tree: each sentence that one of them would
      change, in this file and in the zipped README-release.md, carries right after it an HTML comment that opens with
-     the marker TODO-GROUPS between double at-signs, then "<group>, item <n>: <what changes>"; the documentation pass
+     the marker TODO-GROUPS between double at-signs, then "<group>, item <n>: <what changes>" (followups-b4's two
+     name "the keystore's window" in place of an item number, which this tree does not know); the documentation pass
      that follows their merge removes every one of them (a group not merged in time is left out of the beta, and its
      comments go with the sentences unchanged). The places are found with the grep that docs/RELEASING.md step 2
      names; each comment says what changes there.
@@ -27,8 +28,12 @@
        GitHub is still at b0116371 until the next push; if the release commit fails it, the notes say so where @@CI_RUN@@
        stands, and in *Known limitations*;
      - the integration security review over the merged whole, its verdict and the commits it read (whether it read
-       the documentation commits feb2b9b7 and ae6a03f8 among them), and the code commits after it that no review read;
-       drop from *Security reviews*' "Not reviewed" list every commit that review read;
+       the documentation commits feb2b9b7 and ae6a03f8 among them, and d5b32d7a, the plan's §B.3 amendment, and
+       9be65b7d, decisions M1-124 to M1-127, of the documentation pass on branch docs/slice3-p3), and the code commits
+       after it that no review read; drop from *Security reviews*' "Not reviewed" list every commit that review read;
+       add the commits of docs/slice3-p3 and of the later documentation passes, once merged, to its documentation-only
+       list, and name d5b32d7a and 9be65b7d beside feb2b9b7 and ae6a03f8 as documentation commits that need a review
+       if that review did not read them;
      - `cargo xtask dist` at that commit, both platforms, clean tree, with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
      - the live checks with the release's own Linux binary before the tag: the live STUN check, the parts of step B12
@@ -60,9 +65,10 @@
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
        @@INTEGRATION_REVIEW@@ (the integration security review: its date, the range it read and its verdict, and
-       whether it read feb2b9b7 and ae6a03f8 and ran the plan's §B.8.16 checklist against them),
+       whether it read feb2b9b7, ae6a03f8, d5b32d7a and 9be65b7d and ran the plan's §B.8.16 checklist against them),
        @@NOT_REVIEWED_LATER@@ (the code commits after 5b863474 up to the release commit that no security review read,
-       by hash, or "none"; documentation-only commits named as such),
+       by hash, beyond ee887049 and 1143d994, which the text before it names, or "none"; documentation-only commits
+       named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
        its number and per job what it printed, put in with gh release edit --notes-file, as was done for slice.2);
        grep '@@' <notes.md> prints nothing before the copy is published;
@@ -163,7 +169,7 @@ Windows has run on Windows at most in CI's tests (*What works live*).
 | **Tor:** Arti 0.49.0 (congestion control always on); lyrebird 0.10.0 from Tor Browser 16.0.3, and a lyrebird 0.8.1 found beside the program is now refused; a host that stops gives Tor at most 500 ms to deliver what it already wrote; the Tor listener's per-request warnings appear at most once per 10 minutes per kind, with a count of those left out (decisions M1-97, M1-103, M1-114, M1-127) | Arti and lyrebird VERIFIED 2026-12-05 live on the build VM (*What works live*); the 500 ms drain VERIFIED (unit, and pings) 2026-12-05, a session ended by the host with it NOT RUN; the warnings' limit VERIFIED (unit) 2026-12-08, each of the nine kinds by a test of its own |
 | **A stranger and the host's rendezvous slots.** A Tor circuit to the host is now kept only by its signaling stream: one with no open signaling stream is closed 30 s later, even while a picture or services stream is open on it, and one is closed at its third signaling stream or its ninth stream in all. A session from this version or from slice.2 opens one signaling stream and at most four streams, and keeps its circuit for as long as it lasts (tor-embedding-1; decision M1-125) | VERIFIED (unit) 2026-12-08; the three live Tor tests passed on the group's own branch (*What works live*); a long session on Tor's path over real Tor NOT RUN |
 | **The remembered bridge.** With "Automatic", one start of Tor that needed a bridge no longer turns direct connections off: the next start still tries Tor directly first and that bridge second. Only after two starts in a row that needed a bridge (or with a bridge an earlier version remembered) does the bridge go first and direct connections stay off; `tornect doctor` then says so under its `direct connections:` line, with the count and the reset, `tornect --bridges off tor-check` (tor-embedding-2 fixed, premortem-e2e-2 partly; decision M1-126) | VERIFIED (unit) 2026-12-08; the reset and a start with Tor directly blocked once, live, NOT RUN |
-| **The log file and the keystore, after their review.** A day's log file that could not be opened at midnight UTC is tried again at most once a minute, instead of staying closed for the day. A Tornect process stopped while it held the log file's lock (a terminal host suspended with Ctrl+Z) no longer stops the other processes' logging or Rotate ID: they wait at most 100 ms, then go on (on Windows those lines are dropped while the stopped process holds the lock). Rotate ID now deletes the daily log files when the log folder is a link to another folder, and `tornect rotate-id` says how many it could not delete. The keystore now lets its temporary file's lock go before it renames or links that file into place, so that on Windows a second Tornect started at the same moment as the first on a new home does not fail with "another process has locked a portion of the file" (os error 33) (decision M1-124) | VERIFIED (unit, Linux) 2026-12-08; CI's native Windows tests, that race's among them, passed in run 48044083470 (*CI*); on a Windows machine NEEDS-DEVICE(windows) |
+| **The log file and the keystore, after their review.** A day's log file that could not be opened at midnight UTC is tried again at most once a minute, instead of staying closed for the day. A Tornect process stopped while it held the log file's lock (a terminal host suspended with Ctrl+Z) no longer stops the other processes' logging or Rotate ID: they wait at most 100 ms, then go on (on Windows those lines are dropped while the stopped process holds the lock). Rotate ID now deletes the daily log files when the log folder is a link to another folder, and `tornect rotate-id` says how many it could not delete. The keystore now lets its temporary file's lock go before it renames or links that file into place, so that on Windows a second Tornect started at the same moment as the first on a new home does not fail with "another process has locked a portion of the file" (os error 33) (decision M1-124) <!-- @@TODO-GROUPS@@ followups-b4, the keystore's window: if merged, say what it changes in the window between the temporary file's unlock and its rename or link, and name the group --> | VERIFIED (unit, Linux) 2026-12-08; CI's native Windows tests, that race's among them, passed in run 48044083470 (*CI*); on a Windows machine NEEDS-DEVICE(windows) |
 
 ### Dependency updates and the advisories they answer
 
@@ -289,7 +295,7 @@ desktop.
 | What | Evidence |
 |---|---|
 | Tor directly, through obfs4 bridges and through Snowflake; pairing, an attended session and `tornect panic` from the command line; the test card and the real Wayland desktop over Tor (2.7–3.1 pictures a second for 3538×1918); Wayland capture and pointer injection through the RemoteDesktop portal; a pairing request from one window to another, accepted by the host (the requesting window's code check ran out unanswered, so it pinned nothing; a pairing completed on both sides and a session between the windows: not yet performed) | live, 2026-09-21 to 2026-09-24 |
-| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`: checkpoint A22's demo on a debug build of `ef4ea16a`, part (1) of the release rules' third blocker, run again with this release's binary below, decision M1-123); each of the four default STUN servers answering (`srflx`, at `3bad7b18`) | live, 2026-10-31 |
+| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`: checkpoint A22's demo on a debug build of `ef4ea16a`, part (1) of the release rules' third blocker; its four one-VM parts are to be run again with this release's binary, and the row *The live checks of step B12, of the review of step B11 and checkpoint A22's four one-VM parts* below says whether they were (decision M1-123)); each of the four default STUN servers answering (`srflx`, at `3bad7b18`) | live, 2026-10-31 |
 | With slice.2's own Linux binary: the host's `NOTICE` line, the question's `note:` line and `ROUTE direct internet` through the VM's router; through obfs4 bridges no `NOTICE`, `ROUTE tor policy`; no STUN name looked up before Tor was ready, none through obfs4, none from the window at its first-run question | live, 2026-12-01 (`docs/VERIFICATION.md`, *The release `v0.1.0-slice.2`*) |
 
 **Linux (x86_64), this work**
@@ -606,9 +612,10 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   periodic retry; while Tor uses a bridge, direct connections are off, so every session stays on Tor
   (premortem-e2e-2, partly fixed). Only `tornect doctor` says so, not the terminal host or the window. After the
   first start, run `tornect doctor`. If its `direct connections:` line says off while Tor uses a bridge, the line
-  under it says how many starts in a row needed a bridge. If your network does not block Tor, `tornect --bridges off
+  under it says how many starts in a row needed a bridge, or, for a bridge an earlier version remembered, that an
+  earlier start did. If your network does not block Tor, `tornect --bridges off
   tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge; it prints
-  only `TOR OK via direct` and does not say that it forgot it (the reset has run in tests only).
+  only `TOR OK via direct in … s` and does not say that it forgot it (the reset has run in tests only).
 - **A failed first lookup of the STUN servers' names** counts as done, so for about 10 minutes no session learns
   this computer's public address from a STUN server, and a session across the internet falls back to Tor, with no
   log line (premortem-e2e-8, planned).
@@ -710,8 +717,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - A Tornect process of the same home that stops while it holds the log file's lock costs the others one wait of at
   most 100 ms: on Linux they then write without the lock, and the day's cap can be passed by a line per race; on
   Windows their lines are dropped while it holds the lock, and so are lines that meet a slow but live holder (an I/O
-  stall, an antivirus filter) for more than 100 ms, and after one such wait, until the writer takes the lock again
-  (not run on Windows). On Windows, a link swapped into the daily log file's place between Tornect's check and its
+  stall, an antivirus filter) for more than 100 ms, and, after one such wait, also a line that meets another
+  process's ordinary short hold, until this writer takes the lock once more (not run on Windows). On Windows, a link swapped into the daily log file's place between Tornect's check and its
   open would be followed; only the account that owns the log folder can do that.
 - Lines still waiting to be written when Rotate ID purges the log files are written after it; a leftover temporary
   secret file younger than a minute survives Rotate ID until the next start. A window that was already open when
@@ -725,6 +732,7 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   another Tornect's cleanup of leftover temporary files off the file: a writer stopped there for longer, a clock that
   jumps forward, or a home on a network drive whose clock lags can lose its temporary file, and on a first start two
   processes could then end with two identities (reasoned by the review, not run; a follow-up group is in work).
+  <!-- @@TODO-GROUPS@@ followups-b4, the keystore's window: the window between the unlock and the rename or link is closed or narrowed; say what stays, and drop "a follow-up group is in work" -->
 - The log file's limits and locks, and the keystore's sweep, have run on Windows at most as CI's tests (*CI*). The
   window's start-up error can still name your Windows account's folder in the log line, through the path of a file
   error.
@@ -980,14 +988,16 @@ groups ran the tests):
 - **Group followups-b3** (`20630ae9..df314d3f`, merged by `7a81c31a`): the review (static, at `df314d3f`) found no
   blocking finding: each item closes its case on Linux and nothing is reachable by a remote peer; its lows are under
   *Known limitations*; the second check found nothing blocking, saw every fix's test fail without it, and noted that
-  nothing of the group ran on Windows outside CI.
+  nothing of the group had run on Windows (CI's native Windows job passed later, in run 48044083470 of a trial
+  branch).
 - **Group tor** (`dae4d00b..ca9f6302`, its follow-ups `ca9f6302..7e75ced5`, merged by `73857aed`): the review
   passed with no blocking finding (lows: the decision on the accepted differences from a stock Arti service was not
-  amended, the slot bound left out the rendezvous handshake, premortem-e2e-2 only partly closed, the reset's advice
-  had no caveat for a censored user; the documents and the follow-ups answer them, the partial closing stays); the
-  second check blocked on one item, `doctor`'s use of the remembered bridge, which had no test, closed by the
-  follow-ups; the second reading of the follow-ups passed, with one low on the stated bound (it assumes prompt
-  answers).
+  amended, the slot bound left out the rendezvous handshake, the reset's advice had no caveat for a censored user;
+  and one rated low-medium, not blocking: premortem-e2e-2 only partly closed; the documents and the follow-ups
+  answer the lows, the partial closing stays); the second check blocked on one item, `doctor`'s use of the
+  remembered bridge, which had no test, closed by the follow-ups; the second reading of the follow-ups passed, with
+  two lows: the stated bound assumes prompt answers, and a pre-existing one on the idle clock (a signaling stream
+  opened and closed between two looks at it does not restart it, which only shortens a circuit's life).
 - **The serde_json update** (`62f1e1ba`, `c6f18435`, merged by `5f39ce7b`): the supply-chain review found nothing
   blocking (the lock's one changed entry, its checksum, the crate against its tag, the source diff, the feature
   tree); the second reader could not refute it (a side-by-side run of both versions over 68,679 inputs). Neither

@@ -80,9 +80,9 @@ say in your report which program you used.
 
    `last-worked=obfs4` or `last-worked=snowflake` means that a start needed a
    bridge. If it also says `direct connections: off while Tor uses a
-   bridge`, every session will stay on Tor: the line under it says how many
-   starts in a row needed a bridge (or that an earlier start did) and names
-   the reset, `tornect --bridges off tor-check`: see *Where Tor is blocked*.
+   bridge`, every session will stay on Tor; with Automatic and no private
+   bridge lines, the line under it says how many starts in a row needed a
+   bridge (or that an earlier start did) and names the reset, `tornect --bridges off tor-check`: see *Where Tor is blocked*.
    Keep both outputs for your report: `./tornect doctor > doctor.txt`, and on
    Windows `tornect.exe doctor > doctor.txt` (`cmd` can give its prompt back
    before such a file is complete: wait a few seconds before you open it; not
@@ -629,7 +629,8 @@ warning of a library Tornect uses (Tor's, for one) can name your Tornect folder
 and the first characters of this computer's Tornect ID, and with `--log debug`
 or `TORNECT_LOG` every library adds its own debug lines, in its own words.
 Rotate ID deletes the log files (today's is emptied), also when the `logs`
-folder is a link to another folder; a file it cannot delete (one that another
+folder is a link to another folder (a link whose target cannot be reached, an
+unplugged disk for one, is passed over without a word); a file it cannot delete (one that another
 program holds open, for one) stays, and `tornect rotate-id` says how many
 stayed (Rotate ID in the window writes that count only to a terminal it was
 started from, so on Windows it is not seen). To make it detailed, run `./tornect --log debug` (or
@@ -770,7 +771,7 @@ shows `direct connections: off while Tor uses a bridge`, and under it how many
 starts in a row needed a bridge. If this network does not block Tor, `tornect
 --bridges off tor-check` checks Tor directly (the network can see that attempt)
 and, if it works, forgets the bridge, so the next start tries Tor directly
-first; it prints only `TOR OK via direct` and does not say that it forgot the
+first; it prints only `TOR OK via direct in … s` and does not say that it forgot the
 bridge (this reset has run in tests only).
 The built-in bridges have reached Tor on the build machine, each one forced,
 but not yet on a network that really blocks Tor; on 2026-12-05 a computer
