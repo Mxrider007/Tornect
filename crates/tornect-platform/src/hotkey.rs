@@ -26,7 +26,7 @@
 //! §B.8.6.2): this module only reads it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// One press of the panic key, told on the watcher's own thread.
@@ -402,17 +402,29 @@ pub(crate) mod win {
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-        VK_CONTROL, VK_DELETE, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-        VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+        UnregisterHotKey, VK_CONTROL, VK_DELETE, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL,
+        VK_LMENU, VK_LSHIFT, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, EVENT_SYSTEM_DESKTOPSWITCH, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT,
-        LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, SetWindowsHookExW, WH_KEYBOARD_LL,
-        WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, SetWindowsHookExW, UnhookWindowsHookEx,
+        WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+        WM_SYSKEYUP,
     };
 
-    use super::{Chord, HotKey, Key, Modifiers, Pressed, Source};
+    use super::{Chord, HotKey, Key, Modifiers, Pressed, Source, hot_key_mods};
+
+    // The registrations, built and tested on every system, use Windows' own
+    // values.
+    const _: () = assert!(
+        hot_key_mods::ALT == MOD_ALT
+            && hot_key_mods::CONTROL == MOD_CONTROL
+            && hot_key_mods::SHIFT == MOD_SHIFT
+            && hot_key_mods::WIN == MOD_WIN
+            && hot_key_mods::NOREPEAT == MOD_NOREPEAT
+            && super::HOT_KEY_TAKEN == ERROR_HOTKEY_ALREADY_REGISTERED
+    );
 
     thread_local! {
         /// The chord's modifiers as this thread's hook saw them: the panic
@@ -428,9 +440,6 @@ pub(crate) mod win {
     /// thread outside the hook and the message loop acts on it
     /// ([`super::deliver`]).
     static PRESSES: Mutex<Option<mpsc::Sender<(Source, Instant)>>> = Mutex::new(None);
-    /// The system hot key's id on the hook thread (any value of
-    /// 0x0000..=0xBFFF; the thread registers no other).
-    const HOT_KEY_ID: i32 = 1;
 
     fn vk(key: Key) -> u16 {
         match key {
@@ -566,34 +575,25 @@ pub(crate) mod win {
         }
     }
 
-    /// Register `chord` as a system hot key of the calling thread
-    /// (`RegisterHotKey` with no window: `WM_HOTKEY` comes to this thread's
-    /// queue), without auto-repeat. It must be unregistered, if ever, from
-    /// this same thread; it lives as long as the thread, which ends with the
-    /// process.
-    fn register_hot_key(chord: Chord) -> HotKey {
-        let modifiers = MOD_NOREPEAT
-            | if chord.ctrl { MOD_CONTROL } else { 0 }
-            | if chord.alt { MOD_ALT } else { 0 }
-            | if chord.shift { MOD_SHIFT } else { 0 };
-        // SAFETY: plain call: no window (the hot key belongs to this
-        // thread), an id in the documented range, a virtual-key code.
-        if unsafe { RegisterHotKey(null_mut(), HOT_KEY_ID, modifiers, u32::from(vk(chord.key))) }
-            != 0
-        {
-            return HotKey::Registered;
-        }
-        // SAFETY: plain call, right after the failed one on this thread.
-        let error = unsafe { GetLastError() };
-        tracing::warn!(
-            error = %std::io::Error::from_raw_os_error(error as i32),
-            "the panic key is not a system hot key: it relies on the keyboard hook alone"
-        );
-        if error == ERROR_HOTKEY_ALREADY_REGISTERED {
-            HotKey::Taken
-        } else {
-            HotKey::Failed
-        }
+    /// Register `chord`'s system hot keys ([`super::register_all`]) on the
+    /// calling thread (`RegisterHotKey` with no window: `WM_HOTKEY` comes to
+    /// this thread's queue): what the hot key became, and the ids that
+    /// live, which only this same thread can unregister.
+    fn register_hot_keys(chord: Chord) -> (HotKey, Vec<i32>) {
+        let vk = u32::from(vk(chord.key));
+        super::register_all(chord, |id, modifiers| {
+            // SAFETY: plain call: no window (the hot key belongs to this
+            // thread), an id in the documented range 0x0000..=0xBFFF
+            // (`super::hot_key_registrations` counts from 1), a
+            // virtual-key code.
+            if unsafe { RegisterHotKey(null_mut(), id, modifiers, vk) } != 0 {
+                Ok(())
+            } else {
+                // SAFETY: plain call, right after the failed one on this
+                // thread.
+                Err(unsafe { GetLastError() })
+            }
+        })
     }
 
     /// Watch for `chord`: the low-level keyboard hook, and, where something
@@ -627,24 +627,34 @@ pub(crate) mod win {
                     return;
                 }
                 forget_on_desktop_switch();
-                let hot_key = if wanted {
-                    register_hot_key(chord)
+                let (hot_key, ids) = if wanted {
+                    register_hot_keys(chord)
                 } else {
-                    HotKey::NotUsed
+                    (HotKey::NotUsed, Vec::new())
                 };
                 let _ = set.send(Ok(hot_key));
                 // SAFETY: all-zero is a valid MSG to fill.
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
-                // The hook runs inside this loop, and the hot key's
-                // `WM_HOTKEY` (a thread message) arrives in it; it ends with
-                // the process.
+                // The hook runs inside this loop, and the hot keys'
+                // `WM_HOTKEY` (a thread message) arrives in it, each of
+                // them an end-only report; it is meant to end with the
+                // process.
                 // SAFETY: `msg` is writable; any window of this thread and its
                 // thread messages.
                 while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
-                    if msg.message == WM_HOTKEY && msg.wParam == HOT_KEY_ID as usize {
+                    if msg.message == WM_HOTKEY && super::is_ours(msg.wParam, &ids) {
                         let _ = tx.send((Source::HotKey, Instant::now()));
                     }
                 }
+                // The loop ended early (a `WM_QUIT` posted to this thread,
+                // or an error): what this thread set goes with it.
+                for id in ids {
+                    // SAFETY: plain call on the thread that registered `id`
+                    // with no window.
+                    unsafe { UnregisterHotKey(null_mut(), id) };
+                }
+                // SAFETY: the hook this thread set above, removed once.
+                unsafe { UnhookWindowsHookEx(hook) };
             })?;
         hooked
             .recv()
@@ -841,16 +851,23 @@ pub enum HotKey {
     NotApplicable,
     /// Not registered: nothing ends sessions for it in this host.
     NotUsed,
-    /// Registered: a second path.
+    /// Registered: a second path, the chord and the chord with each set of
+    /// the modifiers it lacks held as well ([`hot_key_registrations`]).
     Registered,
+    /// Registered, but Windows refused the chord with some of the modifiers
+    /// it lacks held as well, so holding those keeps the hot key from
+    /// firing: bit `m` set for the extra modifiers `m` (as `RegisterHotKey`
+    /// names them: Alt 1, Ctrl 2, Shift 4, Win 8).
+    Partly(u16),
     /// Another program holds the chord as its own hot key.
     Taken,
     /// Windows refused it for another reason.
     Failed,
 }
 
-/// This process's system hot key.
-static HOT_KEY: AtomicU8 = AtomicU8::new(0);
+/// This process's system hot key: its kind in the low byte, the refused
+/// modifiers of [`HotKey::Partly`] above it.
+static HOT_KEY: AtomicU32 = AtomicU32::new(0);
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn set_hot_key(hot_key: HotKey) {
@@ -861,6 +878,7 @@ fn set_hot_key(hot_key: HotKey) {
             HotKey::Registered => 2,
             HotKey::Taken => 3,
             HotKey::Failed => 4,
+            HotKey::Partly(refused) => 5 | (u32::from(refused) << 8),
         },
         Ordering::SeqCst,
     );
@@ -869,13 +887,149 @@ fn set_hot_key(hot_key: HotKey) {
 /// What became of this process's system hot key.
 #[must_use]
 pub fn hot_key() -> HotKey {
-    match HOT_KEY.load(Ordering::SeqCst) {
+    let value = HOT_KEY.load(Ordering::SeqCst);
+    match value & 0xff {
         1 => HotKey::NotUsed,
         2 => HotKey::Registered,
         3 => HotKey::Taken,
         4 => HotKey::Failed,
+        5 => HotKey::Partly(u16::try_from(value >> 8).unwrap_or(u16::MAX)),
         _ => HotKey::NotApplicable,
     }
+}
+
+/// `RegisterHotKey`'s modifier flags (`fsModifiers`; windows-sys 0.61.2
+/// `MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT`, `MOD_WIN`, `MOD_NOREPEAT`, and the
+/// Windows module checks that they agree), here so that the registrations
+/// are built and tested on every system.
+pub(crate) mod hot_key_mods {
+    /// Alt, either side.
+    pub(crate) const ALT: u32 = 0x0001;
+    /// Ctrl, either side.
+    pub(crate) const CONTROL: u32 = 0x0002;
+    /// Shift, either side.
+    pub(crate) const SHIFT: u32 = 0x0004;
+    /// The Windows key, either side.
+    pub(crate) const WIN: u32 = 0x0008;
+    /// Each modifier with its name, in the order a row names them.
+    pub(crate) const NAMED: [(u32, &str); 4] = [
+        (CONTROL, "Ctrl"),
+        (ALT, "Alt"),
+        (SHIFT, "Shift"),
+        (WIN, "Win"),
+    ];
+    /// Auto-repeat yields no further `WM_HOTKEY`.
+    #[cfg(any(windows, test))]
+    pub(crate) const NOREPEAT: u32 = 0x4000;
+}
+
+/// The system hot keys that stand for `chord`, as `(id, fsModifiers)`: the
+/// chord itself first, then the chord with each set of the modifiers it
+/// lacks held as well (Shift, Win and Shift+Win for Ctrl+Alt+End; Ctrl or
+/// Alt too where the chord lacks them). Windows posts `WM_HOTKEY` only for
+/// a hot key whose modifiers are exactly those down, and a key a Control
+/// session's viewer injects stays down for as long as the viewer sends no
+/// key-up (`tornect_input::Tracked`): with the chord alone, a viewer that
+/// held an injected Shift or Windows key made the owner's Ctrl+Alt+End
+/// another chord to Windows, and the hot key, the only path left behind a
+/// window that runs as administrator, never fired (integration review,
+/// hot-key-jammed-by-held-injected-key; that Windows matches exactly, and
+/// that injected keys move the state it matches against, is
+/// NEEDS-DEVICE(windows)). Each is reported as [`Source::HotKey`], so each
+/// only ends sessions. None lacks one of the chord's own modifiers, so the
+/// owner's Ctrl+End or bare End never matches. The cost: while it hosts,
+/// Tornect holds every one of them from other programs, four for a chord
+/// of two modifiers (Ctrl+Alt+End and its kind), eight for one of one, two
+/// for one of three. Ids count from 1, inside the documented
+/// 0x0000..=0xBFFF.
+#[cfg(any(windows, test))]
+pub(crate) fn hot_key_registrations(chord: Chord) -> Vec<(i32, u32)> {
+    use hot_key_mods::{ALT, CONTROL, NOREPEAT, SHIFT, WIN};
+    let own = (if chord.ctrl { CONTROL } else { 0 })
+        | (if chord.alt { ALT } else { 0 })
+        | (if chord.shift { SHIFT } else { 0 });
+    let lacking = (CONTROL | ALT | SHIFT | WIN) & !own;
+    std::iter::once(0)
+        .chain((1..=lacking).filter(|extra| extra & !lacking == 0))
+        .zip(1..)
+        .map(|(extra, id)| (id, NOREPEAT | own | extra))
+        .collect()
+}
+
+/// Whether a `WM_HOTKEY` whose id (its `wParam`) is `id` is one of the
+/// panic key's live registrations `ids` (Windows' own have negative ids).
+#[cfg(any(windows, test))]
+fn is_ours(id: usize, ids: &[i32]) -> bool {
+    ids.iter()
+        .any(|&ours| usize::try_from(ours).is_ok_and(|ours| ours == id))
+}
+
+/// Windows' error for a hot key another program holds
+/// (`ERROR_HOTKEY_ALREADY_REGISTERED`).
+#[cfg(any(windows, test))]
+const HOT_KEY_TAKEN: u32 = 1409;
+
+/// Register `chord`'s hot keys ([`hot_key_registrations`]) with `register`
+/// (`RegisterHotKey` on the hook's thread: `Ok`, or Windows' error code):
+/// what the hot key became, and the ids that live. The chord itself comes
+/// first; where Windows refuses it the hot key is not used at all
+/// ([`HotKey::Taken`], [`HotKey::Failed`]) and nothing more is registered,
+/// as the others only stand in for it while a key is held. Any other one
+/// refused takes nothing from the rest ([`HotKey::Partly`]).
+#[cfg(any(windows, test))]
+fn register_all(
+    chord: Chord,
+    mut register: impl FnMut(i32, u32) -> Result<(), u32>,
+) -> (HotKey, Vec<i32>) {
+    let mut wanted = hot_key_registrations(chord).into_iter();
+    let Some((id, own)) = wanted.next() else {
+        return (HotKey::Failed, Vec::new());
+    };
+    if let Err(error) = register(id, own) {
+        tracing::warn!(
+            error = %std::io::Error::from_raw_os_error(error as i32),
+            "the panic key is not a system hot key: it relies on the keyboard hook alone"
+        );
+        let hot_key = if error == HOT_KEY_TAKEN {
+            HotKey::Taken
+        } else {
+            HotKey::Failed
+        };
+        return (hot_key, Vec::new());
+    }
+    let mut ids = vec![id];
+    let mut refused = 0u16;
+    for (id, modifiers) in wanted {
+        match register(id, modifiers) {
+            Ok(()) => ids.push(id),
+            Err(_) => refused |= 1 << ((modifiers & !own) & 0xf),
+        }
+    }
+    if refused == 0 {
+        return (HotKey::Registered, ids);
+    }
+    tracing::warn!(
+        held = %refused_names(refused),
+        "the panic key's system hot key is not registered with these keys held as well"
+    );
+    (HotKey::Partly(refused), ids)
+}
+
+/// The extra modifiers of each refused registration ([`HotKey::Partly`]),
+/// as a row names them: "Win, Shift+Win".
+fn refused_names(refused: u16) -> String {
+    (1..16u32)
+        .filter(|extra| refused & (1 << extra) != 0)
+        .map(|extra| {
+            hot_key_mods::NAMED
+                .iter()
+                .filter(|(bit, _)| extra & bit != 0)
+                .map(|(_, name)| *name)
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The readiness row "Panic key" (§B.8.7.4) from the key's `state` and its
@@ -900,6 +1054,12 @@ pub fn probe(state: KeyState, hot_key: HotKey) -> tornect_core::unattended::read
         )),
         (KeyState::Bound, HotKey::Failed) => Probe::Warn(format!(
             "bound to the keyboard hook only: Windows refused it as a system hot key, {MISSES}"
+        )),
+        (KeyState::Bound, HotKey::Partly(refused)) => Probe::Warn(format!(
+            "bound; its system shortcut, which only ends sessions (not yet tried on Windows), was \
+             refused with {} held, so holding one of those can stop it behind a window that runs \
+             as administrator",
+            refused_names(refused)
         )),
         (KeyState::NotTried | KeyState::Unavailable, _) => Probe::Fail(state.row().to_owned()),
     }
@@ -1053,6 +1213,183 @@ mod hot_key_tests {
                 probe(state, HotKey::Registered),
                 Probe::Fail("Panic key: unavailable".to_owned())
             );
+        }
+    }
+
+    /// What Windows does at a key-down of the chord's key, as these tests
+    /// model it (NEEDS-DEVICE(windows)): it posts `WM_HOTKEY` for the
+    /// registration whose modifiers are exactly those the system's key
+    /// state has `down`, physical and injected alike, unless that
+    /// registration has `MOD_NOREPEAT` and the key was down already
+    /// (`repeat`: auto-repeat, or the owner's key-down over the same key a
+    /// viewer injected and still holds). The id it posts.
+    fn windows_posts(registrations: &[(i32, u32)], down: u32, repeat: bool) -> Option<i32> {
+        use super::hot_key_mods::NOREPEAT;
+        registrations
+            .iter()
+            .find(|(_, mods)| mods & !NOREPEAT == down && !(repeat && mods & NOREPEAT != 0))
+            .map(|(id, _)| *id)
+    }
+
+    /// The chords a setting can name: two modifiers (the default), one,
+    /// three, and one with Shift.
+    const CHORDS: [&str; 5] = [
+        "Ctrl+Alt+End",
+        "Ctrl+End",
+        "Alt+F4",
+        "Ctrl+Shift+F12",
+        "Ctrl+Alt+Shift+Pause",
+    ];
+
+    /// The chord's own modifiers, as `RegisterHotKey` names them.
+    fn own_mods(chord: &Chord) -> u32 {
+        use super::hot_key_mods::{ALT, CONTROL, SHIFT};
+        (if chord.ctrl { CONTROL } else { 0 })
+            | (if chord.alt { ALT } else { 0 })
+            | (if chord.shift { SHIFT } else { 0 })
+    }
+
+    /// hot-key-jammed-by-held-injected-key (a): a Control session's viewer
+    /// holds an injected modifier (Shift, Win, or Ctrl or Alt where the
+    /// chord lacks it; either side, and AltGr, are the same flags to
+    /// Windows) and never lets go. The owner's physical chord must still
+    /// reach a registration, end-only; with nothing held, the chord's own.
+    /// A key-down missing one of the chord's modifiers reaches none.
+    #[test]
+    fn a_held_injected_modifier_cannot_keep_the_hot_key_from_firing() {
+        use super::hot_key_mods::{ALT, CONTROL, SHIFT, WIN};
+        for text in CHORDS {
+            let chord = Chord::parse(text).unwrap();
+            let registrations = hot_key_registrations(chord);
+            let ids: Vec<i32> = registrations.iter().map(|(id, _)| *id).collect();
+            let own = own_mods(&chord);
+            for held in 0..=(CONTROL | ALT | SHIFT | WIN) {
+                let posted = windows_posts(&registrations, own | held, false);
+                assert!(
+                    posted.is_some_and(|id| is_ours(usize::try_from(id).unwrap(), &ids)),
+                    "{text} with {held:#x} held as well: no WM_HOTKEY ({registrations:?})"
+                );
+                if held & !own == 0 {
+                    assert_eq!(posted, Some(1), "{text}: the chord's own registration");
+                }
+            }
+            for missing in [CONTROL, ALT, SHIFT] {
+                if own & missing != 0 {
+                    assert_eq!(
+                        windows_posts(&registrations, own & !missing, false),
+                        None,
+                        "{text} without {missing:#x} matched"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The registrations: the chord first, under id 1, then each superset
+    /// of it by the modifiers it lacks, once, with distinct ids in
+    /// Windows' range: four for Ctrl+Alt+End, eight for a chord of one
+    /// modifier, two for one of three.
+    #[test]
+    fn the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks() {
+        use super::hot_key_mods::{ALT, CONTROL, NOREPEAT, SHIFT, WIN};
+        let default = hot_key_registrations(Chord::parse("Ctrl+Alt+End").unwrap());
+        let mods: Vec<u32> = default.iter().map(|(_, m)| m & !NOREPEAT).collect();
+        assert_eq!(
+            mods,
+            [
+                CONTROL | ALT,
+                CONTROL | ALT | SHIFT,
+                CONTROL | ALT | WIN,
+                CONTROL | ALT | SHIFT | WIN
+            ]
+        );
+        for (text, count) in CHORDS.iter().zip([4, 8, 8, 4, 2]) {
+            let chord = Chord::parse(text).unwrap();
+            let registrations = hot_key_registrations(chord);
+            assert_eq!(registrations.len(), count, "{text}");
+            let own = own_mods(&chord);
+            let mut seen = std::collections::BTreeSet::new();
+            for (i, (id, mods)) in registrations.iter().enumerate() {
+                assert_eq!(*id, i32::try_from(i + 1).unwrap(), "{text}");
+                assert!((0..=0xBFFF).contains(id));
+                assert_eq!(mods & own, own, "{text}: {mods:#x} lacks its own");
+                assert!(seen.insert(mods & !NOREPEAT), "{text}: {mods:#x} twice");
+            }
+        }
+    }
+
+    /// A `WM_HOTKEY` counts when its id is one of the live registrations;
+    /// one Windows refused, Windows' own (negative ids) and any other do
+    /// not. A refused registration takes nothing from the others; the
+    /// chord itself refused registers nothing more.
+    #[test]
+    fn a_refused_registration_takes_nothing_from_the_others() {
+        use super::hot_key_mods::WIN;
+        let chord = Chord::parse("Ctrl+Alt+End").unwrap();
+        let mut asked = Vec::new();
+        let (hot_key, ids) = register_all(chord, |id, mods| {
+            asked.push(id);
+            if mods & WIN != 0 { Err(1408) } else { Ok(()) }
+        });
+        assert_eq!(asked, [1, 2, 3, 4]);
+        assert_eq!(ids, [1, 2]);
+        let HotKey::Partly(refused) = hot_key else {
+            panic!("{hot_key:?}");
+        };
+        assert_eq!(refused_names(refused), "Win, Shift+Win");
+        for id in [1, 2] {
+            assert!(is_ours(id, &ids));
+        }
+        for id in [0, 3, 4, 5, usize::MAX, usize::MAX - 1] {
+            assert!(!is_ours(id, &ids), "{id}");
+        }
+
+        let (hot_key, ids) = register_all(chord, |_, _| Ok(()));
+        assert_eq!((hot_key, ids), (HotKey::Registered, vec![1, 2, 3, 4]));
+
+        for (error, want) in [(HOT_KEY_TAKEN, HotKey::Taken), (5, HotKey::Failed)] {
+            let mut asked = 0;
+            let (hot_key, ids) = register_all(chord, |id, _| {
+                asked += 1;
+                if id == 1 { Err(error) } else { Ok(()) }
+            });
+            assert_eq!((hot_key, ids, asked), (want, Vec::new(), 1));
+        }
+
+        // The state keeps which ones were refused.
+        set_hot_key(HotKey::Partly(refused));
+        assert_eq!(super::hot_key(), HotKey::Partly(refused));
+        set_hot_key(HotKey::NotApplicable);
+    }
+
+    /// The row of a hot key registered only in part warns and names what
+    /// Windows refused, for every chord and every set refused, within what
+    /// IPC keeps.
+    #[test]
+    fn the_row_names_the_keys_the_hot_key_was_refused_with() {
+        for text in CHORDS {
+            let chord = Chord::parse(text).unwrap();
+            let count = hot_key_registrations(chord).len() - 1;
+            for failing in 1..(1u32 << count) {
+                let (hot_key, _) = register_all(chord, |id, _| {
+                    // The chord itself (id 1) registers; the others by `failing`.
+                    let nth = u32::try_from(id).unwrap().saturating_sub(2);
+                    if id > 1 && failing & (1 << nth) != 0 {
+                        Err(1408)
+                    } else {
+                        Ok(())
+                    }
+                });
+                let HotKey::Partly(refused) = hot_key else {
+                    panic!("{text} {failing:#b}: {hot_key:?}");
+                };
+                let Probe::Warn(row) = probe(KeyState::Bound, hot_key) else {
+                    panic!("{text} {failing:#b}: no warning");
+                };
+                assert!(row.contains(&refused_names(refused)), "{row}");
+                assert!(row.contains("only ends sessions"), "{row}");
+                assert!(row.chars().count() <= MAX_PROBE_MESSAGE, "{row}");
+            }
         }
     }
 
