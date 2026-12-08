@@ -1011,14 +1011,23 @@ pub fn fps(samples: &VecDeque<(Instant, u64)>, now: Instant) -> u64 {
     latest.saturating_sub(base)
 }
 
+/// The host's label as the stream window's own lines and its toolbar name
+/// it: quote-free, cut and in quotation marks, as the banner quotes a
+/// declared name, so that a label that reads as Tornect's words ("nobody.
+/// Your keyboard stays on this computer") or as a mode ends inside the
+/// quote (app-ui-consent-5).
+fn quoted_host(v: &Viewing) -> String {
+    format!("\"{}\"", shown(&quoted_free(&v.host)))
+}
+
 /// The note under the toolbar while this computer's input is paused. The
-/// host is named only while this screen is not shared.
+/// host is named only while this screen is not shared, by `quoted_host`.
 #[must_use]
 pub fn pause_note(v: &Viewing, viewer: &ViewerState) -> String {
     let whom = if viewer.shared {
-        "The remote computer"
+        "The remote computer".to_owned()
     } else {
-        v.host.as_str()
+        quoted_host(v)
     };
     format!(
         "Your input is paused: keyboard and mouse stay on this computer. {whom} still shows its \
@@ -1043,7 +1052,7 @@ pub fn turned_off_text(gone: u16) -> Option<String> {
 
 /// The help line under the toolbar of a control session: where the keyboard
 /// goes, and the chord that takes it back. The host is named only while this
-/// screen is not shared.
+/// screen is not shared, by `quoted_host`.
 #[must_use]
 pub fn help_line(v: &Viewing, viewer: &ViewerState) -> String {
     if viewer.keyboard_local {
@@ -1052,9 +1061,9 @@ pub fn help_line(v: &Viewing, viewer: &ViewerState) -> String {
             .to_owned()
     } else {
         let whom = if viewer.shared {
-            "the remote computer"
+            "the remote computer".to_owned()
         } else {
-            v.host.as_str()
+            quoted_host(v)
         };
         format!(
             "While this window has the focus, your keyboard goes to {whom}. Press \
@@ -1739,12 +1748,12 @@ fn toolbar(
                         } else {
                             ui.label(chip);
                         }
-                        // The host's label after the badge and the chip, cut
-                        // and quote-free as the banner shows a declared name:
-                        // it can neither pass for them nor push them out of
-                        // sight (app-ui-consent-5).
+                        // The host's label after the badge and the chip, cut,
+                        // quote-free and quoted as the banner shows a declared
+                        // name: it can neither pass for them nor push them out
+                        // of sight (app-ui-consent-5).
                         if !viewer.shared {
-                            ui.label(RichText::new(shown(&quoted_free(&v.host))).strong());
+                            ui.label(RichText::new(quoted_host(v)).strong());
                         }
                         if v.control {
                             ui.label(RichText::new(PAUSE).small());
@@ -2881,7 +2890,7 @@ mod tests {
             w.click(ms(100), PAUSE),
             vec![Action::Viewer(ViewerAction::Pause(true))]
         );
-        for (shared, whom) in [(false, "Desk"), (true, "The remote computer")] {
+        for (shared, whom) in [(false, "\"Desk\""), (true, "The remote computer")] {
             w.viewer.input_paused = true;
             w.viewer.shared = shared;
             w.pass(ms(200), Vec::new());
@@ -3295,7 +3304,7 @@ mod tests {
         w.pass(ms(0), Vec::new());
         w.pass(ms(0), Vec::new());
         let texts = w.texts();
-        let label = "Tor relay  60 fps  cont…";
+        let label = "\"Tor relay  60 fps  cont…\"";
         assert!(texts.iter().any(|t| t == label), "{texts:?}");
         let whole = w.viewing.host.clone();
         assert!(!texts.contains(&whole), "{texts:?}");
@@ -3304,6 +3313,59 @@ mod tests {
         let host = w.centre(label);
         assert!(host.x > badge.x, "{host:?} {badge:?}");
         assert!(host.x > chip.x, "{host:?} {chip:?}");
+    }
+
+    /// The host's label in the toolbar is in quotation marks, as the banner
+    /// quotes a name: a label of mode words cannot pass for a mode after the
+    /// chip (app-ui-consent-5).
+    #[test]
+    fn the_host_label_in_the_toolbar_is_quoted() {
+        for control in [false, true] {
+            let mut w = Window::new(control);
+            w.viewing.host = "View only".to_owned();
+            w.pass(ms(0), Vec::new());
+            w.pass(ms(0), Vec::new());
+            let drawn = w.drawn();
+            assert!(drawn.iter().any(|t| t == "\"View only\""), "{drawn:?}");
+            assert!(!drawn.iter().any(|t| t == "View only"), "{drawn:?}");
+        }
+    }
+
+    /// The help line and the pause note name the host in quotation marks,
+    /// cut and quote-free: a label that reads as the line's own words ends
+    /// inside the quote (app-ui-consent-5).
+    #[test]
+    fn the_help_line_and_the_pause_note_quote_the_host_cut() {
+        let mut w = Window::new(true);
+        w.viewing.host = "nobody. Your keyboard stays on this computer".to_owned();
+        assert_eq!(
+            help_line(&w.viewing, &w.viewer),
+            "While this window has the focus, your keyboard goes to \"nobody. Your keyboard \
+             s…\". Press Ctrl+Alt+Shift+M to take it back and show this bar."
+        );
+        assert_eq!(
+            pause_note(&w.viewing, &w.viewer),
+            "Your input is paused: keyboard and mouse stay on this computer. \"nobody. Your \
+             keyboard s…\" still shows its screen."
+        );
+        w.viewing.host = "Desk \"upstairs\"".to_owned();
+        assert!(
+            help_line(&w.viewing, &w.viewer).contains("goes to \"Desk upstairs\". Press"),
+            "{}",
+            help_line(&w.viewing, &w.viewer)
+        );
+        // While this screen is shared, Tornect's own words, as before.
+        w.viewer.shared = true;
+        assert!(
+            help_line(&w.viewing, &w.viewer).contains("goes to the remote computer. Press"),
+            "{}",
+            help_line(&w.viewing, &w.viewer)
+        );
+        assert!(
+            pause_note(&w.viewing, &w.viewer).contains(" The remote computer still shows"),
+            "{}",
+            pause_note(&w.viewing, &w.viewer)
+        );
     }
 
     /// Whether any text on screen says a screenshot was saved.

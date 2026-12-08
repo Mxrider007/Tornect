@@ -3823,7 +3823,7 @@ mod tests {
             let whom = if shared {
                 "the remote computer"
             } else {
-                "Desk"
+                "\"Desk\""
             };
             let help = format!("your keyboard goes to {whom}.");
             assert!(texts.iter().any(|t| t.contains(&help)), "{texts:?}");

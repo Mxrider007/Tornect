@@ -3608,7 +3608,7 @@ mod tests {
             "Keep this bar shown",
             "control",
             "Tor relay",
-            "Desk",
+            "\"Desk\"",
         ] {
             let at = w.centre(name);
             assert!(picture.contains(at), "{name} is over the picture");
@@ -3677,7 +3677,7 @@ mod tests {
         let mut forwarder = Forwarder::new(true);
         hand_areas(&w, &mut forwarder);
         for name in [
-            "While this window has the focus, your keyboard goes to Desk.",
+            "While this window has the focus, your keyboard goes to \"Desk\".",
             "Route",
             "Print Screen",
             "The screenshot could not be saved.",
