@@ -6,11 +6,14 @@
      (merged by 7bd8af2f, whose one conflict was resolved by hand) and the first two parts of the integration security
      review, and then for group integration-1 (merged by 751f1e1f, without a conflict), the third part of the integration
      security review (on a snapshot of main at ff91ed42) and the trial runs of 2026-12-08 of the release tooling and of
-     the upgrade check on the build VM (not the release's evidence). Pending when this was written: group integration-2,
-     which answers the integration review's other medium finding in code, was in its corrections, and the beta waits for
-     it (a later documentation pass adds it); group followups-b4 was in its corrections and enters the beta only if it is
-     merged in time (until a pass says otherwise, these notes describe the beta without it); the integration review's last
-     part had not run; groups r2-host-cli-2 and linux-host-2 were not started and come after the beta.
+     the upgrade check on the build VM (not the release's evidence), and then for groups followups-b4 and integration-2
+     (merged by a8cf6428 and a9d37af9, without a conflict) and the last part of the integration security review (on a
+     snapshot of main at a9d37af9). Every fix group of the beta is in, except group integration-3. Pending when this was
+     written: group integration-3, which rewords three sentences of the program that the review's last part found
+     misleading (the help text of `tornect panic`, the unattended wizard's tick, the note for an end by the Windows hot key
+     alone), was in work, and the beta waits for it; the last documentation pass records it (its result, its reviews, the
+     final words, README-release.md's step 12 and the plan's §B.8.7.1); groups r2-host-cli-2 and linux-host-2 were not
+     started and come after the beta.
      Before publishing (each is a row of docs/VERIFICATION.md, docs/notes/m2-state.md or docs/notes/decisions.md):
      - the greps of docs/RELEASING.md step 2 print nothing on the release commit: no @@ in README-release.md, which
        the zips carry as committed, no TODO-GROUPS comment in this file, and no @@ in
@@ -29,22 +32,21 @@
        the runs of main since (48057413884 at 560f4666, 48075253815 at 9a2aa8cb, 48082158417 at 8715d8d9); the
        trial run 48093573633 on 7bd8af2f (main with group linux-host-1) failed at clippy in the Linux gate and the
        Windows lint (the merged hotkey.rs; corrected by 4c74489c, whose trial run 48104177602 succeeded), with the
-       native Windows tests passing; no CI run had read a tree with group integration-1 when this was written (the
-       ledger's row "The trial CI run on main with the last groups merged"); if the release commit fails a job, the
-       notes say so where @@CI_RUN@@ stands, and in *Known limitations*;
-     - the integration security review: its first three parts (four themes on a snapshot of main at 41caaaf8, two at
-       9a2aa8cb, two at ff91ed42) are recorded in *Security reviews* and *Known limitations*; of its three medium
-       findings, the store-less host's untagged lines is closed by the merge 751f1e1f of group integration-1 (recorded),
-       the zipped README's sentence on `tornect panic` pressed twice is corrected in the documents (recorded), and the
-       Windows hot key that a viewer can keep from firing must be closed by the merge of group integration-2, which a
-       later documentation pass records; its last part, before the tag, reads the merges of groups integration-1 and
-       integration-2 (and followups-b4, if merged) against the themes files-locks and windows-host, runs the plan's
-       §B.8.16 checklist item by item on the final merged tree, and reads the lines of the two release documents that
-       the third part did not read, on their final text; that part fills @@INTEGRATION_REVIEW@@ and
+       native Windows tests passing; the trial runs 48134192871 on a8cf6428 and 48135284754 on a9d37af9 (main with
+       groups integration-1, followups-b4 and integration-2) succeeded, the Windows tests the three groups' authors named
+       among them (the ledger's row "The trial CI run on main with the last groups merged"); CI's push run of main at
+       a9d37af9 is not recorded here; if the release commit fails a job, the notes say so where @@CI_RUN@@ stands, and in
+       *Known limitations*;
+     - the integration security review: its four parts (four themes on a snapshot of main at 41caaaf8, two at
+       9a2aa8cb, two at ff91ed42, four at a9d37af9) are recorded in *Security reviews* and *Known limitations*; of its
+       six medium findings, the two in the code are closed by the merges 751f1e1f (group integration-1) and a9d37af9
+       (group integration-2), the one in the documents is corrected, and the three in the program's words wait for group
+       integration-3, which the last documentation pass records; the release run fills @@INTEGRATION_REVIEW@@ and
        @@NOT_REVIEWED_LATER@@ (below); add every later documentation-only commit, once merged, to the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md (the list that *Security reviews*' paragraph "Not reviewed"
-       refers to), and name in that paragraph any that changes the plan or the decisions beside 5a4c3a5b, 9934d574,
-       685e8211, 4da8bb1e, 84d854af and 21b940e6 (if a merge changed these hashes, name the new ones);
+       refers to), and name in that paragraph any that changes the plan or the decisions beside 685e8211, 4da8bb1e,
+       84d854af, 21b940e6, 5943d9f4, 21fc2752, 9dce2f7f and 76a03cc5 (if a merge changed these hashes, name the new
+       ones);
      - `cargo xtask dist` at that commit, both platforms, clean tree (the trial run of 2026-12-08 at 759c023e does not
        count), with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
@@ -76,15 +78,13 @@
        dev VM", parts (1) to (4), with the release's Linux binary: the lines they ask for, or what did not run),
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
-       @@INTEGRATION_REVIEW@@ (the integration security review's last part: its date, the merges and commits it read,
-       its verdict, whether it ran the plan's §B.8.16 checklist item by item on the final tree, which lines of the two
-       release documents it read, and whether it read the documentation commits after ff91ed42 that change the plan or
-       the decisions (5a4c3a5b, 9934d574, 685e8211, 4da8bb1e, 84d854af, 21b940e6 and any later one)),
+       @@INTEGRATION_REVIEW@@ (what the text before it does not hold of the integration review after its last part:
+       group integration-3's answer to the last part's three findings of medium severity, its merge and its reviews'
+       verdicts, and any review of that merge; or "none"),
        @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit and the text before it does not
        name: the code commits by hash,
-       a merge resolved by hand, and the documentation commits that change the plan or the decisions; and, if the last
-       part did not read them, bf7d9f44, 7b451860, 6154ce8d, f8409463, 0bc9b117, the merge 751f1e1f and the plan's and the
-       decisions' commits the text before it names; or "none"; documentation-only commits that the appendix of
+       a merge resolved by hand, and the documentation commits that change the plan or the decisions, group
+       integration-3's among them; or "none"; documentation-only commits that the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md does not list named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
        its number and per job what it printed, put in with gh release edit --notes-file, as was done for slice.2);
@@ -148,8 +148,8 @@ with both keys pinned, on the same local network or across the internet), and ot
 - **Unattended access**, opt-in per device, with a password the host never stores (OPAQUE) and an emergency stop
   code.
 - **Where Tor is blocked**, obfs4 bridges, then Snowflake, through the bundled lyrebird 0.10.0 (unmodified from
-  Tor Browser 16.0.3), or private bridge lines pasted in Settings › Connection; Tornect runs only the lyrebird
-  whose SHA-256 it has compiled in.
+  Tor Browser 16.0.3), or private bridge lines pasted in Settings › Connection; Tornect checks lyrebird against a
+  compiled-in SHA-256 before Tor starts, not on its restarts.
 - **Rotate ID** (Settings › Security, or `tornect rotate-id`) makes a new Tornect ID, ending every pairing and
   unattended grant.
 - **A daily log file** for bug reports (new): the window, `tornect host`, `tornect connect` and `tornect open-link`
@@ -182,8 +182,10 @@ Unmarked items have not necessarily run live: the full text gives each one's sta
   (stop the host first).
 - On Windows, if Tornect stops before its window opens and no console shows it, a box titled "Tornect could not
   start" appears once.
-- On Windows, the window and `tornect host` also register Ctrl+Alt+End (or your `panic_key`) as a system hot key,
-  and while Tornect hosts it holds those keys for itself.
+- On Windows, the window and `tornect host` also register Ctrl+Alt+End (or your `panic_key`), and the same keys with
+  Shift, the Windows key or both, as a system hot key, held while Tornect hosts (with a `panic_key` of one modifier up
+  to eight, such as Ctrl+Shift+End for Ctrl+End); a press only it sees ends sessions as Stop does and never suspends unattended
+  access. The readiness row "Panic key" there is a yellow warning whenever the key is bound.
 - On Windows, `tornect doctor`'s `windows session:` line says whether this is the console or a Remote Desktop
   session.
 - On Linux, `tornect host` says at start that it asks the desktop to let Tornect watch the panic key; each answer
@@ -334,17 +336,17 @@ failed, 11 ignored. `main` on GitHub was not moved to that commit. `4c74489c` co
 change of behaviour; its trial run 48104177602 succeeded (Linux gate 3228 passed, 0 failed, 26 ignored; native
 Windows 2990 passed, 0 failed, 12 ignored), and so did the runs of `main` at `759c023e` (48111646663) and `b8b278dc`
 (48121236941; Linux gate 3229 passed, 0 failed, 26 ignored; native Windows 2991 passed, 0 failed, 12 ignored); macOS
-failed 45 or 46 tests in each. Group integration-1 (`751f1e1f`) is in none of these. CI's run of this release's
-commit:
+failed 45 or 46 tests in each. The trial runs 48134192871 on `a8cf6428` (with groups integration-1 and followups-b4)
+and 48135284754 on `a9d37af9` (with group integration-2 too) succeeded: the Linux gate green (3255 and 3268 passed, 0
+failed, 26 ignored), the Windows lint passed, the native Windows tests passed (3011 and 3024 passed, 0 failed, 12
+ignored), with the Windows tests the three groups named; macOS failed 45 and 46.
+CI's run of this release's commit:
 @@CI_RUN@@
 
-**The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08), its first whole run there
-since the merge `20630ae9` of 2026-12-07: 3209 passed, 0 failed, 26 ignored, `verify: all gates green`
-(`docs/VERIFICATION.md`). Between those two runs it ran on the build VM only in parts, and each group's lane ran its own
-suite on its own head. When these notes were brought up to date it had **not run on the build VM on a later commit**:
-not on `7bd8af2f`, the merge of group linux-host-1, whose lane ran its own suite on `cc73a2a8`, a tree without groups
-r2-host-cli-1 and r2-ui (3100 passed, 0 failed, 24 ignored), nor on `751f1e1f`, the merge of group integration-1, whose
-lane ran the workspace's tests, not the gate, on `7459a32c`, from `9a2aa8cb` (3223 passed, 0 failed, 26 ignored). On this release's commit: @@GATE_RESULT@@
+**The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08; 3209 passed, 0 failed, 26
+ignored) and on `a9d37af9` (2026-12-08), which holds every fix group of the beta but integration-3: 3268 passed, 0 failed, 26 ignored, `verify: all gates green` (`docs/VERIFICATION.md`). It did not run
+on any commit between them; each group's lane ran its own suite on its own head. On this release's commit:
+@@GATE_RESULT@@
 
 ## Not verified
 
@@ -365,7 +367,7 @@ lane ran the workspace's tests, not the gate, on `7459a32c`, from `9a2aa8cb` (32
 - **Anything on a Windows desktop** (Windows 10 or 11, at a person's screen), and any session between a Linux and a
   Windows machine. Everything this work changed for Windows has run at most as CI's tests on GitHub's Windows
   Server runner (*CI*, this release's run included), never on a Windows desktop: the start-up box, the Remote Desktop readings and the
-  viewer's line, the panic key's system hot key, the square indicator, the log file and its lock (a lock held
+  viewer's line, the panic key's system hot key (also with keys a viewer holds), the square indicator, the log file and its lock (a lock held
   by another process, the purge through a junction), the keystore's lock (whose native test passed in CI run
   48044083470, *CI* above; two first starts on a Windows machine not run), `sessions.log.lock` through `LockFileEx`, the dual-stack socket's IPv4 source, Arti 0.49
   and `lyrebird.exe` 0.10.0, netdev 0.48.1's interface list, arboard 3.7.0, wgpu 30.0.2 on DX12, keyring-core 1.1.0
@@ -406,10 +408,10 @@ lane ran the workspace's tests, not the gate, on `7459a32c`, from `9a2aa8cb` (32
 - **The log file's lock live:** a host and `tornect rotate-id --yes` of one home while another process holds the
   day's file (Linux and Windows), and on Windows Rotate ID's count in a window started from the Start menu: not run.
 - **A build with a compiler newer than 1.96.1** (the review of the compiler pin asked for one with 1.100.1).
-- **The plan's §B.8.16 checklist** against the amended text of the panic key and `PONG` bit 0x20 (asked for by the
-  second reading of group r2-windows): not run; the integration review's third part did not run it as such either.
-- **Group integration-1 beyond its tests:** a window opened while `tornect install` holds the unattended store, live,
-  and its tests on Windows (no CI run had read a tree with it; its two host tests of an unreadable key are Unix-only): NOT RUN.
+- **The plan's §B.8.16 checklist:** settled clause by clause by reading, not by a run (*Security reviews*).
+- **Group integration-1 beyond its tests:** a window opened while `tornect install` holds the unattended store, live:
+  NOT RUN; its tests passed in CI's native Windows job (trial run 48134192871), except its two host tests of an
+  unreadable key, which are Unix-only.
 - **The daily Advisories workflow** has run once on GitHub, dispatched by hand (run 48057427608 on `main` at
   `560f4666`, 2026-12-08: "advisories ok"); no scheduled run has happened yet. Of the CI changes of `4cdc1ff9` (each
   job prints its toolchain, the jobs without the gate compare it with the pin, the gate runs the fake-portal tests
@@ -582,8 +584,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   After the global-shortcuts dialog has gone 60 s unanswered, the panic key stays unbound for the host's lifetime
   (no retry): the readiness row says "Panic key: unavailable" and the terminal host warns; restart the host to be
   asked again. Stop and `tornect panic` still work (platform-linux-ipc-3, fixed: the wait is bounded and told). On a
-  desktop whose portal binds it (not GNOME today), the key counts as bound whatever key the desktop bound (a low of
-  the integration security review).
+  desktop whose portal binds it (not GNOME today), the key counts as bound whatever key the desktop bound, and the
+  portal cannot tell a Control viewer's keys from yours (lows of the integration security review).
 - **`tornect panic` never turns unattended access off.** The README in the `v0.1.0-slice.2` zip says that `tornect
   panic` pressed twice within 2 s does; it never did. It ends every session and suspends the grant of each device
   whose unattended session it ended; `tornect unattended off` (or Turn off in Settings › Security) turns access off,
@@ -740,6 +742,7 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   while the log cannot be written, is recorded later without its log lines; when the start found a line it had to
   hold back, the readiness row "Session log intact" says "could not be checked" until the host restarts; a session
   request answered "busy" because an unlock settled its attempt has no outcome line in `sessions.log`.
+- Lines the unattended store held back (its key unreadable) are lost if Rotate ID runs before it loads (a low).
 - Someone who can write to `sessions.log` can copy a broken line together with the line that followed it to the
   file's end: an unattended attempt cut short by a crash then gets no "abandoned" line, and the log's check still
   reads the file as intact (note 3 of the review of finding B, partly fixed; reasoned by the reviewer, not run).
@@ -752,7 +755,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   ends without closing its log; the turn-off and Remove-device lines are warned of one by one); the window does not
   show it. A window
   opened during `tornect install`'s question now tags its lines (a medium finding of the integration security review,
-  fixed by group integration-1; not run on Windows). Left open: `--clear-refusals` can log a clearing that did not
+  fixed by group integration-1; not run on Windows); a log that already holds such an untagged line
+  (from slice.2) still reads as modified at every start until Rotate ID (read, not run). Left open: `--clear-refusals` can log a clearing that did not
   happen if the key becomes unreadable between two lines, and a line whose key an offline reset and `unattended on`
   replace during its append reads as a bad tag.
 - A `sessions.log` rotation that Windows refuses fails the append itself, and every line is lost while the refusal
@@ -779,9 +783,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   have room). Within one kind, the error text of a left-out line is lost.
 - Rotate ID deletes the log files also through a log folder that is a link, and `tornect rotate-id` says how many it
   could not delete; the window's Rotate ID writes that count only to standard output, which a window started from
-  Explorer or the Start menu on Windows does not have, so there it is never seen. A file another process removed
-  during the purge is counted as one to delete by hand, and a folder link whose target cannot be reached (an
-  unplugged disk) is passed over without a word.
+  Explorer or the Start menu on Windows does not have, so there it is never seen. A folder link whose target cannot be
+  reached when the purge starts (an unplugged disk) is passed over without a word.
 - A day's log file that cannot be opened at midnight UTC is tried again at most once a minute; one that cannot be
   opened when Tornect starts is not tried again during that run.
 - A Tornect process of the same home that stops while it holds the log file's lock costs the others one wait of at
@@ -798,10 +801,10 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **Two Tornect starts at the same moment on a new home:** on Windows they could fail with "another process has
   locked a portion of the file" (os error 33) until the keystore let its temporary file's lock go before the rename
   or link (group followups-b3); CI's native Windows test of that race passed since (*CI*), and the case itself has
-  not been run on a Windows machine. Between that unlock and the rename, on every system, only a 60 s age rule keeps
-  another Tornect's cleanup of leftover temporary files off the file: a writer stopped there for longer, a clock that
-  jumps forward, or a home on a network drive whose clock lags can lose its temporary file, and on a first start two
-  processes could then end with two identities (reasoned by the review, not run; a follow-up group is in work).
+  not been run on a Windows machine. Between that unlock and the rename only a 60 s age rule keeps another Tornect's
+  cleanup off the file: a writer or sync stopped longer, a clock jump or a network drive's lagging clock can still
+  lose it; a first start then tries once more (reasoned, not run).
+- Windows: the store's and host's locks go only when their files close; a window reopened at once may lack its store.
 - The log file's limits and locks, and the keystore's sweep, have run on Windows at most as CI's tests (*CI*). The
   window's start-up error can still name your Windows account's folder in the log line, through the path of a file
   error.
@@ -836,21 +839,19 @@ By the identifiers of the security reviews and the audit that found them:
   to the computer's own screen is `tscon <session id> /dest:console` (as administrator); Microsoft's page for tscon
   does not describe this use, and says "You can't connect to the console session." This project has not tried it.
 - **premortem-windows-4 (partly fixed):** while a window that runs as administrator is in front, Ctrl+Alt+End may
-  only end the session as Stop does, through the system hot key; use `tornect panic` to also suspend the device's
-  unattended access. Whether the hot key fires then, and for keys injected with `SendInput`, no source confirms
-  (NEEDS-DEVICE(windows)). **A viewer with control can keep the hot key from firing** by holding an injected Shift,
-  Win or End: the hot key matches its keys exactly, so the owner's Ctrl+Alt+End is then another chord to it (the
-  keyboard hook is not affected). A medium finding of the integration security review of 2026-12-08, reasoned from
-  the code and confirmed by its second reader, never run on Windows, and open: fix group integration-2 was in work
-  when these notes were written, and the beta is not built before it is merged.
-- On Windows the readiness row "Panic key" stays green when the panic key's thread has ended; a session the hot key
-  ends is logged and shown as a Stop; a second host on the same desktop never gets the hot key, and its row calls
-  the first "another program" (lows of the integration security review; not run on Windows).
+  only end the session as Stop does, through the system hot key; that suspends nothing, nor does a `tornect panic`
+  after it: keep the device out with `tornect unattended suspend <device>` or `off`. Whether the hot key fires then,
+  and for keys injected with `SendInput`, no source confirms (NEEDS-DEVICE(windows)). Until tried on Windows, a
+  Control viewer may keep the hot key from firing (keys held, or Ctrl or Alt released over and over); Stop and
+  `tornect panic` always end sessions. Use the dedicated End key, not the keypad's.
+- A second host on one Windows desktop gets no hot key if its chord is one the first holds (a low; not run).
+- After an end by the system hot key alone, text selected in a Windows terminal host's console holds up later panic
+  presses, which may then count as a double press and turn unattended access off (a low; reasoned, not run).
 - **platform-windows-elevation-2 (partly fixed):** a keyboard hook that Windows removes silently is not set again
   (only the hot key remains then).
-- While Tornect hosts on Windows it holds Ctrl+Alt+End for itself: programs that use these keys (Hyper-V's Virtual
-  Machine Connection, a Remote Desktop client started on that computer) may no longer receive them; set another
-  `panic_key` under `[security]` if you need them there.
+- The keys the Windows hot key holds while Tornect hosts (*What is new since slice.2*), such as Ctrl+Shift+Home or
+  Win+Ctrl+F4 for a one-modifier `panic_key`, may no longer reach programs that use them (Hyper-V's Virtual Machine Connection, a Remote
+  Desktop client started on that computer); set another `panic_key` under `[security]` if you need them there.
 - A start without a console whose command line Tornect rejects (a broken shortcut argument, for one) still ends
   without a box.
 - **platform-windows-elevation-1, -4, -5, -6, -7 (put off):** findings in the separate administrator helper, which
@@ -1072,8 +1073,7 @@ groups ran the tests):
   that the plan and the decisions did not record the panic key's end-only hot key and `PONG` bit 0x20, is answered
   by documentation commits (`feb2b9b7`, `ae6a03f8`: decisions M1-119 and M1-120 and the plan's amendments). The
   integration security review's theme of the Windows host read those texts as they stand at `9a2aa8cb` and found
-  them in the tree; its medium finding is about the hot key they describe (below). It does not say that it ran the
-  plan's §B.8.16 checklist against them.
+  them in the tree; its medium finding is about the hot key they describe (below).
 - **Group portal-token** (`52c6644c..25da0e76`, merged by `f695fc93`): the review blocked on one medium finding (a
   restored start that timed out kept a token the portal no longer held), closed by the follow-ups; the second
   reading passed.
@@ -1131,7 +1131,13 @@ groups ran the tests):
   the author had named: a host whose store failed closed on an unreadable key still wrote untagged lines beside it.
   The second check (each fix's test failed without it) blocked on the same case, shown by a test. The follow-ups
   (`3ddea14b`, `7459a32c`) fixed it; the second reading (static, `7459a32c`) found nothing at medium or above, with
-  lows (*Known limitations*). No review has read the merged tree.
+  lows (*Known limitations*). The integration review's last part read the merged tree (below).
+- **Group followups-b4** (`7a81c31a..ff187349`, merged by `a8cf6428`): the review (static, `10aaad27`) found nothing
+  blocking; the second check blocked on a sweep that removed a writer's fresh file through an old handle; the
+  follow-ups fixed it and three of the review's lows; the second reading (static) found it closed, with lows.
+- **Group integration-2** (`9a2aa8cb..b4c95ec3`, merged by `a9d37af9`): the review (static, `df703ac7`) found the code
+  sound and blocked only on the documents, which described the old hot key; the second check found nothing blocking;
+  the second reading (static) accepted the new texts, which decision M1-144, the ledger and the second file carry.
 - **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
   groups together, theme by theme, for defects where separately reviewed groups meet, one security reviewer per
   theme and a second reader for each finding of medium severity or higher. Its first part read four themes on a
@@ -1142,34 +1148,30 @@ groups ran the tests):
   the plan's §B.8.16 checklist as such, reading parts of these notes and of the zipped README, and taking some plan
   claims from the groups' own reviews. No critical and no high finding. Three of medium severity, each confirmed by
   its second reader: a host without its unattended store wrote untagged `sessions.log` lines (fixed by group
-  integration-1); a viewer with control can keep the Windows hot key from firing (open: fix group integration-2 was in
-  work when these notes were written, and the beta waits for it); the zipped README said that `tornect panic` pressed
-  twice turns unattended access off (corrected in the documents). 40 of low severity (4, 6, 5, 7, 3 and 6 by theme in
-  the first two parts, 4 and 5 in the third): those a tester can meet are under *Known limitations*, and every one is
-  in `docs/VERIFICATION.md`. Its last part, before the tag: @@INTEGRATION_REVIEW@@
+  integration-1); a viewer with control can keep the Windows hot key from firing (fixed in code by group integration-2,
+  not tried on Windows); the zipped README said that `tornect panic` pressed twice turns unattended access off
+  (corrected in the documents). 40 of low severity. Its last part read four themes at `a9d37af9`, statically: the three merges (clean), files and locks, the
+  Windows host, the plan's §B.8.16 checklist (run clause by clause and finished) and the release documents' remaining
+  lines. Nothing of medium severity in what the code does; three in the program's own words, each confirmed by its
+  second reader (the help of `tornect panic`, the unattended wizard's tick, the hot key's note), answered by group
+  integration-3, in work when these notes were written: the beta waits for it; 14 lows. Of the 54 lows in all, those
+  a tester can meet are under *Known limitations*, and every one is in `docs/VERIFICATION.md`. @@INTEGRATION_REVIEW@@
 
 No review in this list found a critical issue, and one found a high one, in a change of group r2-host-cli-1 that its
 follow-ups fixed before the merge (above); their lows and informational findings that stay open are in
 *Known limitations* and in `docs/VERIFICATION.md`.
 
-**Not reviewed:** the integration security review's theme of the release path (2026-12-08, on `41caaaf8`) read
-every commit of `v0.1.0-slice.2..41caaaf8` that changes more than documents and that no group's review had covered,
-nine of them, and found each sound: `e122a7af` (one test's comparison), `1b3474d4` (`tests/live/`: the
-pseudo-terminal driver and the upgrade and mixed-version check, not in the zips), `cbfa5118` (one comment line in
-`crates/tornect-core/src/keystore.rs`), `c8503a83` (the AVX-512 guard's doc comment in xtask), `1143d994` (xtask's
-tests of the release documents, not in the zips), `ee887049` (`fuzz/Cargo.lock` moved to serde_json 1.0.157, outside
-the zips; its fuzz targets not built), `26fe1d37` (`tornect devices --clear-refusals` names a running host only when
-one holds the lock), and `2ae1b1f7` and `41caaaf8` (code comments only). By its count, the 265 commits after slice.2
-up to `41caaaf8`, merges not counted, are 156 that change more than documents (147 read by a group's review, and
-these nine) and 109 that change only documents (8 inside reviewed ranges, 101 read by no review). After `41caaaf8`
-the commits of groups r2-ui, linux-host-1 and integration-1 were read by their own groups' reviews (above); the
-integration review read group r2-ui's merged code where it meets its themes at `9a2aa8cb`, and at `ff91ed42` group
-linux-host-1's merged code, the merge `7bd8af2f` and `4c74489c`, and the plan's and the decisions' commits since
-slice.2 as one diff (to `6dbfb840`). No review has read: `bf7d9f44`, `7b451860`, `6154ce8d` and `f8409463` (xtask's tests of
-the release documents) and `0bc9b117` (`tests/live/upgrade-check.py`), none in the zips; the merge `751f1e1f` (the
-group's reviews read its commits on the lane); and the documentation commits after `ff91ed42` that change the plan
-or the decisions, `5a4c3a5b` and `9934d574` (decision M1-141), `685e8211`, `4da8bb1e`, `84d854af` and `21b940e6` (the
-plan and decisions M1-142 and M1-143 for group integration-1, and corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+**Not reviewed:** the integration security review read every commit of `v0.1.0-slice.2..a9d37af9` that changes more
+than documents and that no group's review had covered: nine up to `41caaaf8` (`docs/VERIFICATION.md` names them), all
+found sound, and in its last part `bf7d9f44`, `7b451860`, `6154ce8d` (xtask's tests of the release documents) and
+`0bc9b117` (`tests/live/upgrade-check.py`), none in the zips: sound, but for one low. It read the hand-resolved merge
+`7bd8af2f` and `4c74489c`, the merges `751f1e1f`, `a8cf6428` and `a9d37af9`, the plan's and the decisions' commits
+since slice.2 up to `6dbfb840`, and decision M1-141 (`5a4c3a5b`, `9934d574`); every other code commit of that range
+was read by its own group's reviews. No review has read: the xtask test `f8409463`; a correction of the upgrade
+check's script, made after the review's last part; group integration-3's commits and merge, read only by that group's
+own reviews; and the documentation commits that change the plan or the decisions, `685e8211`, `4da8bb1e`, `84d854af`
+and `21b940e6` (group integration-1, and corrections) and `5943d9f4`, `21fc2752`, `9dce2f7f` and `76a03cc5`
+(groups integration-2 and followups-b4, and corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records need no security review: the commits listed by hash, with what counts as such, in the appendix of
 `packaging/release/NOTES-v0.1.0-slice.3-changes.md` (linked in *What is new since slice.2*); and the merge commits, which brought their branches in
 without a change of their own (the hand-resolved `7bd8af2f` is named above). The code commits that slice.2's notes

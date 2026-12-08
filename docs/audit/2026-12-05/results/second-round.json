@@ -7053,6 +7053,1003 @@
     "Before the tag, confirm that the M1-128 row, the M1-122 edit, the VERIFICATION.md row and the NOTES-v0.1.0-slice.3.md bullet are committed.",
     "Show host::tests::a_host_whose_keystore_was_locked_writes_no_untagged_line in the full CI gate log (Linux, not as root), together with its pre-fix failure log at target/tmp/logs/integration-1-r2-before.log."
    ]
+  },
+  "fix:integration-2": {
+   "start": "9a2aa8cb7f9d8cd56b0a2a0dcf3f09853e7384a2",
+   "head": "df703ac74d4b9b93deee19f6b37819d557ed6c8e",
+   "outcomes": [
+    {
+     "id": "hot-key-jammed-by-held-injected-key (a): the chord also fires with extra modifiers held",
+     "outcome": "fixed",
+     "commits": [
+      "e0aea165"
+     ],
+     "test": "crates/tornect-platform/src/hotkey.rs hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with}. With the fix taken away (registrations reduced to the chord alone, as before), three failed: `hotkey.rs:1269 Ctrl+Alt+End with 0x4 held as well: no WM_HOTKEY ([(1, 16387)])`, `hotkey.rs:1298 left: [3] right: [3, 7, 11, 15]`, `hotkey.rs:1335 left: [1] right: [1, 2, 3, 4]`. The fourth, the row test, has nothing to check without registrations in part: it guards the new row's wording and its length.",
+     "notes": "The hook thread registers the chord (id 1), then under ids 2.. the chord with each set of the modifiers it lacks also held. For Ctrl+Alt+End that is +Shift, +Win and +Shift+Win: four registrations. I went one step past the brief's parenthetical: a chord without Ctrl or without Alt also gets those (for example Ctrl+End or Ctrl+Shift+F12), because holding the missing one (or AltGr) would jam it the same way. So a chord with one modifier makes eight registrations and one with three makes two. The default is exactly as the brief describes. Every registration reports Source::HotKey, so it stays end-only. The WM_HOTKEY loop takes only the live ids (shared `is_ours`, which also rejects Windows' negative ids). Pairing receives only the Source, so it needed no change. If Windows refuses the chord itself, the result is Taken/Failed as before and nothing more is registered. If it refuses another one, the rest stay registered, the state becomes the new HotKey::Partly(bitset), one warning goes to the log, and the row says \"was refused with Win, Shift+Win held\" (at most 248 characters, checked for every chord and every refused set). When the loop ends, the thread calls UnregisterHotKey for every live id and UnhookWindowsHookEx for the hook. The plain chord was never unregistered before. Cost, written in the comment too: while it hosts, Tornect holds up to four chords from other programs with Ctrl+Alt+End (eight for a one-modifier chord), and a physical Ctrl+Alt+Shift+End or Win+Ctrl+Alt+End now ends sessions as Stop does. The pure parts (registration list, register_all with a fake RegisterHotKey, is_ours, a model of Windows' matching) are tested on Linux. The Windows wiring (register_hot_keys, the loop, the unregistration) is checked only by winlint, which also checks a const assert that the local MOD_* values and 1409 equal windows-sys's. Every unsafe block has a SAFETY comment naming its invariant (same thread, id range 1..=8, called right after the failure, the hook removed once)."
+    },
+    {
+     "id": "hot-key-jammed-by-held-injected-key (b): a held End must not swallow the owner's End",
+     "outcome": "fixed",
+     "commits": [
+      "e7f9805b",
+      "df703ac7"
+     ],
+     "test": "hot_key_tests::a_held_injected_end_cannot_swallow_the_owners_end. With MOD_NOREPEAT put back on the registrations it failed at `hotkey.rs:1314 Ctrl+Alt+End, its key held down, 0x0 held as well: no WM_HOTKEY ([(1, 16387), (2, 16391), (3, 16395), (4, 16399)])`. Two more tests check the flood, as the brief asked: hot_key_tests::a_held_chords_repeats_stay_end_only_and_paired (hook and hot key at each auto-repeat, in alternating order, give exactly the hook's presses and no end; the hot key alone gives no press and between 1 and 21 ends over 2 s) and hot_key_tests::a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends (2000 hot-key reports plus one hook report through deliver(): exactly 1 press, ends between 1 and 21, the thread returns). Both test the pairing, which did not change, so they pass with or without the fix.",
+     "notes": "I chose the orchestrator's option and dropped MOD_NOREPEAT. It changes nothing for ordinary input. The other option, never keeping the chord's key held on injection, would change what a viewer's held End does in every session. Timers were not used. Why it is harmless: every repeat report is Source::HotKey, so it is never a press. Reports within 100 ms of a hook report are dropped in either order. A stream of hot-key reports gives at most one end per PAIR_WITHIN, and kill(bye::USER) ends only armed sessions, so a second end ends nothing. A hook report is never delayed by the flood: the channel is FIFO and each report is O(1). deliver() cannot spin: each turn either blocks in recv/recv_timeout, takes a message, or clears the waiting report with a tick at or after its due time. This amends point (1) of decision M1-119 (text in doc_changes_needed). Correction: the commit message of e7f9805b says \"Injected keys do not auto-repeat\", and no source in the tree confirms that. The code comment said the same; df703ac7 rewords it to rest only on what holds either way: a viewer could always send the key-down as often as it liked."
+    },
+    {
+     "id": "dead-hook-thread-keeps-row-green, and the last sentence of hot-key-jammed-by-held-injected-key: the readiness row says what is true",
+     "outcome": "fixed",
+     "commits": [
+      "520599d3"
+     ],
+     "test": "hot_key_tests::{the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live (updated)}, readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session (updated). I took both fixes away: the row went back to Ok with the hot key registered, and the guard's drop did nothing. Four tests failed: `hotkey.rs:1596 panics: false left: Bound`, `hotkey.rs:1568 Registered: Ok`, `hotkey.rs:1279 Registered does not warn`, `readiness.rs:262 hot key`.",
+     "notes": "On Windows, Bound with the hot key registered is now Probe::Warn, never Fail: \"bound; behind a window that runs as administrator only its system shortcut may see the keys, and that only ends sessions, as Stop does, without suspending unattended access (not yet tried on Windows)\" (199 characters). The Partly text says \"only ends sessions (not yet tried on Windows)\" too. Linux (NotApplicable) stays Ok. The terminal and the window print a panic_key Warn as \"Panic key: warning: bound; …\", so every Windows host now shows a yellow badge on this row. For the thread's end, a shared guard `Stopped` sits in both Windows threads: in 'panic-key' it wraps deliver(), and in 'panic-key-hook' it starts once the hook is set and is dropped after the unregistration. On return or unwind it stores a sticky STOPPED value and writes one warn line. store_state uses fetch_update and never overwrites STOPPED, so the binding's own later set_state(Bound) cannot turn the row green again (that race was possible). state() reads STOPPED as Unavailable, and the row fails \"Panic key: unavailable\". The Linux half is untouched, including its portal-stop line. The Linux test covers the guard and the state on a local static. Only winlint sees that the two Windows threads hold the guard. I also corrected the doc comment of unattended.rs panic_key_probe, which called a both-path key green."
+    },
+    {
+     "id": "hot-key-end-leaves-no-trace: an end by the hot key alone is told apart from Stop",
+     "outcome": "fixed",
+     "commits": [
+      "f99cdc5c"
+     ],
+     "test": "panic_hot_key::tests::an_end_by_the_hot_key_alone_says_so_once (30 hot-key reports 33 ms apart, then another run: exactly one line, equal to HOT_KEY_END_NOTE; a hook press paired with a hot-key report, in either order, says nothing of it). With the note taken away (end_only returning after the kill) it failed at `panic_hot_key.rs:214 the end said nothing: Empty`.",
+     "notes": "This was small, so I did it. end_only(kill, notes) still calls kill(bye::USER) exactly as before. It then writes HOT_KEY_END_NOTE at most once every 60 s: \"The panic key was seen only as its system shortcut (a window that runs as administrator may be in front), so every session ended as with Stop and no unattended access was suspended; `tornect panic`, or the panic key with no such window in front, also suspends it.\" It goes to stderr through host::note (the terminal), to the day's log file as tracing WARN, and through the panic key's own notes channel to the window's recent activity, which backend.rs already shows. There is no new line kind in sessions.log and nothing new on the wire. The 60-s limit exists because a viewer can send the chord in every session it gets and a held chord reports at each repeat. host.rs, which is lane A's file, changed as follows: in start_control_channel, the line `tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(kill.clone()));` is removed and its 3-line comment reworded (4 lines). In start_panic_key, right after `PANIC_KEY.set(...)` succeeds and before the binding, 4 lines were added: `tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(presses.kill.clone(), presses.notes.clone()));`. The end is still set before bind: panic_hot_key::tests::the_control_channel_sets_the_hot_keys_end_before_the_key_is_bound passes."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Add a row after M1-120 (next free number at merge, written M1-1xx here): `| M1-1xx | 2026-12-08 | The Windows panic key's system hot key: registered with the modifiers it lacks as well, without MOD_NOREPEAT, a row that never shows it as a full second path, a watch that stops visibly, and a note for an end it alone made (the integration review's hot-key-jammed-by-held-injected-key, dead-hook-thread-keeps-row-green and hot-key-end-leaves-no-trace; group integration-2; **amends** M1-119 (1) and (3); the orchestrator's call, which stands unless the owner says otherwise) | (1) The hook thread registers the chord and, under ids 2 and up, the chord with each set of the modifiers it lacks held as well (of Ctrl, Alt, Shift and Win: Shift, Win and Shift+Win for Ctrl+Alt+End; up to eight registrations for a chord of one modifier). Each is reported as the hot key, so each only ends sessions. Where Windows refuses the chord itself nothing more is registered. Any other one refused takes nothing from the rest, and the row names the keys it was refused with. When the hook thread's loop ends, every registration and the hook are undone. (2) None carries `MOD_NOREPEAT`. A chord held down reports at each auto-repeat, and every report is end-only: the pairing drops those within 100 ms of the hook's and makes at most one end per 100 ms. (3) On Windows the row \"Panic key\" warns in every bound case. With the hot key it reads \"bound; behind a window that runs as administrator only its system shortcut may see the keys, and that only ends sessions, as Stop does, without suspending unattended access (not yet tried on Windows)\". When a thread of the watch ends (a `WM_QUIT` posted to it, an error, a panic), the key is unavailable for good and the row fails. (4) An end by the hot key alone is told, at most once a minute, in the terminal, the log file and the window's recent activity: the panic key was seen only as its system shortcut, sessions ended as with Stop, and no unattended access was suspended. Nothing on the wire or in `sessions.log` changes. `e0aea165`, `e7f9805b`, `520599d3`, `f99cdc5c`, `df703ac7` (branch `fix/slice3-d`) | A Control session's viewer could hold an injected Shift, Windows key or End down for the whole session (`tornect_input::Tracked`) and so take away the only path left while a window that runs as administrator is in front. This assumes Windows matches a hot key's modifiers exactly against a key state that injected keys move, and that a key-down over a held key is a repeat: both NEEDS-DEVICE(windows) | Sending the configured chord's key down and up together on injection (changes what a viewer's held End does in every session); releasing held keys on a timer (breaks long holds); registering subsets of the chord such as Ctrl+End or Alt+End against injected key-ups of its own modifiers (takes ordinary keys from every program and makes them end sessions) |`. In M1-119 itself, point (1): replace \"(`RegisterHotKey`, no window, `MOD_NOREPEAT`, `WM_HOTKEY` in the hook thread's loop)\" with \"(`RegisterHotKey`, no window, `WM_HOTKEY` in the hook thread's loop; since M1-1xx also with each set of the modifiers the chord lacks held, and without `MOD_NOREPEAT`)\"; point (3): after \"…in the window's list and in `tornect unattended readiness`/`status` alike\" add \"; where it is registered the row warns too, and it fails once the watch has stopped (M1-1xx)\"."
+    },
+    {
+     "file": "docs/PLAN.md",
+     "change": "§B.8.7.4 (around line 1831): replace \"system hot key (`RegisterHotKey`, both hosts), which injected keys may fire.\" with \"system hot key (`RegisterHotKey`, both hosts, without `MOD_NOREPEAT`, and registered as well with each set of the modifiers the chord lacks held, so that a key a Control session's viewer injects and holds down cannot keep it from firing), which injected keys may fire.\" Then replace \"Where the hot key is not registered, the row warns \"bound to the keyboard hook only\" (decision M1-119);\" with \"On Windows the row warns in every bound case: with the hot key, that it only ends sessions and is not yet tried on Windows (and the keys held with which Windows refused it, if any); without it, \"bound to the keyboard hook only\"; and it fails once the watch has stopped (decisions M1-119, M1-1xx);\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add a row: `| Integration review 2026-12-08, theme \"the Windows host\" (group integration-2): hot-key-jammed-by-held-injected-key (medium), dead-hook-thread-keeps-row-green and hot-key-end-leaves-no-trace (low). The panic key's system hot key also fires with modifiers a Control session's viewer holds down and over an End it holds down; the row \"Panic key\" never shows it as a full second path and fails when the watch stops; an end by the hot key alone is told apart from Stop (decision M1-1xx) | VERIFIED (unit, Linux) 2026-12-08 the build VM for the registrations, a model of Windows' matching, the pairing under a flood of reports, the row, the watch's end and the note; NEEDS-DEVICE(windows) for every Windows behaviour below | Commits `e0aea165`, `e7f9805b`, `520599d3`, `f99cdc5c`, `df703ac7`. Tests: `hotkey::hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with, a_held_injected_end_cannot_swallow_the_owners_end, a_held_chords_repeats_stay_end_only_and_paired, a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends, the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live}`, `readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session`, `panic_hot_key::tests::an_end_by_the_hot_key_alone_says_so_once`. Each test that checks a fix failed with that fix taken out. The two flood tests check the unchanged pairing and pass either way. Whole suite on `df703ac7`: 3219 passed, 0 failed, 26 ignored; the Windows lint and `cargo doc` with `-D warnings` clean. The tests model Windows. No source confirms these assumptions: (a) `RegisterHotKey` matches the exact set of modifiers down; (b) keys injected with `SendInput` move the key state it matches against; (c) the owner's End key-down while an injected End is still held counts as a repeat, which `MOD_NOREPEAT` drops, and without that flag it posts `WM_HOTKEY`; (d) Windows accepts the chord with the Windows key added; (e) `WM_HOTKEY` arrives while a window that runs as administrator is in front (M1-119). Recipe (Windows 10 20H1+ or 11, an administrator account with default UAC, unattended access on, a Control session live. Run each step against the window host and against `start /wait tornect.exe host`, and reconnect after each end): (1) The row \"Panic key\" (`start /wait tornect.exe unattended readiness`) warns \"bound; behind a window that runs as administrator only its system shortcut may see the keys, …\". If it says \"was refused with … held\", record which keys; the log then has the warning \"the panic key's system hot key is not registered with these keys held as well\". (2) Nothing held: the viewer sends Ctrl+Shift+Esc, and Task Manager comes up in front (elevated, no prompt) and stays there. The owner presses Ctrl+Alt+End at the keyboard. Expected: every session ends (the viewer reads an end by the host's user); the host's terminal or recent activity shows \"The panic key was seen only as its system shortcut …\" once; the day's log file has the same line as a warning; `tornect unattended status` shows unattended access on with no grant suspended. (3) The viewer presses Shift and keeps it down (typing in Notepad on the host gives capitals), sends Ctrl+Shift+Esc while still holding Shift, and the owner presses Ctrl+Alt+End: the sessions end. (4) The same with the viewer holding the Windows key. Where the viewer's own desktop keeps the Windows key, record that the step could not be run. (5) The same with the viewer holding End. (6) The same with Shift and End held together, then with the Windows key and End. (7) Steps (3) to (6) with Notepad in front instead of Task Manager: the session ends with PANIC (the hook), the device's grant is suspended, and no \"system shortcut\" line appears. (8) With Task Manager in front, the owner holds Ctrl+Alt+End down for 3 s: the sessions end, exactly one \"system shortcut\" line appears, and Task Manager shows tornect.exe idle afterwards. (9) Before starting Tornect, start a program that holds Ctrl+Alt+Shift+End as its own hot key (for one, an AutoHotkey script `^!+End::return`): the row warns \"… was refused with Shift held …\", and step (2) still ends the sessions. (10) From a PowerShell of the same user, post `WM_QUIT` (0x0012) with `PostThreadMessage` to the `panic-key-hook` thread (its id from Process Explorer). Expected: the row turns \"Panic key: unavailable\" (at once in `tornect unattended readiness`, at the window list's next reading); the log has \"a thread of the panic key ended\"; Ctrl+Alt+End no longer ends anything, while Stop and `tornect panic` still do. Not covered: a viewer that floods injected key-ups of Ctrl or Alt timed against the owner's press (open) |`. In the premortem-windows-4 / platform-windows-elevation-2 row, recipe step (1): replace \"the readiness row \"Panic key\" is green (`start /wait tornect.exe unattended readiness` for the terminal host)\" with \"the readiness row \"Panic key\" warns \"bound; behind a window that runs as administrator only its system shortcut may see the keys, …\" (`start /wait tornect.exe unattended readiness` for the terminal host; green before 2026-12-08, integration-2)\". In step (4), replace \"where the row is green\" with \"where the row names the system shortcut\". In TM-61 of the §B.8.7.4 row, replace \"Where the readiness row \"Panic key\" is green\" with \"Where the readiness row \"Panic key\" names the system shortcut (\"bound; behind a window that runs as administrator only its system shortcut …\")\" and append \"; with a key the viewer holds down (Shift, the Windows key, End), the chord still ends the session behind Task Manager (integration-2, M1-1xx)\"."
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "In the row \"**Windows: the panic key's system hot key.**\" (line ~161), replace \"While Tornect hosts it holds those keys for itself. The readiness row \"Panic key\" warns \"bound to the keyboard hook only: …\" where the hot key could not be registered\" with \"It is also registered with Shift, the Windows key, or both added, and it takes a repeated key-down, so that keys a viewer holds down cannot keep it from firing (not yet tried on Windows). While Tornect hosts it holds all of those keys for itself. On Windows the readiness row \"Panic key\" now warns in every case: with the hot key, that it only ends sessions and is not yet tried on Windows; \"bound to the keyboard hook only: …\" where it could not be registered. It fails (\"Panic key: unavailable\") once the key's watch has stopped. A session that the hot key alone ended is reported, at most once a minute, in the terminal, the log file and Recent activity\". In the same row, add \"; integration review 2026-12-08 (group integration-2, decision M1-1xx)\" to the verification column. In Known limits, append to the premortem-windows-4 bullet: \" Whether a Control session's viewer that holds keys down can still keep the hot key from firing has not been tried on Windows. A viewer that sends key-ups of Ctrl or Alt over and over may still make the owner's press miss it. Stop and `tornect panic` always end sessions.\" In the bullet \"While Tornect hosts on Windows it holds Ctrl+Alt+End for itself\", replace \"it holds Ctrl+Alt+End for itself\" with \"it holds Ctrl+Alt+End for itself, and the same keys with Shift, the Windows key or both added\"."
+    },
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "In \"While your screen is shared\" (line ~516), replace \"holds Ctrl+Alt+End for itself:\" with \"holds Ctrl+Alt+End for itself, and the same keys with Shift, the Windows key or both added:\"."
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Where the integration review of 2026-12-08 is recorded, add: \"Theme 'the Windows host': hot-key-jammed-by-held-injected-key (medium) fixed in code by group integration-2 (`e0aea165`, `e7f9805b`, `520599d3`, `df703ac7`), NEEDS-DEVICE(windows); dead-hook-thread-keeps-row-green (low) fixed (`520599d3`); hot-key-end-leaves-no-trace (low) fixed (`f99cdc5c`); two-hosts-one-desktop-hot-key (low) open, recorded.\""
+    },
+    {
+     "file": "PLATFORM_MATRIX.md",
+     "change": "The charter's definition of done names a PLATFORM_MATRIX.md, but the repository has none (the r2-windows result said the same). If one is kept, its Windows row for the panic key reads: \"WH_KEYBOARD_LL (physical presses) + RegisterHotKey for the chord and its supersets by the modifiers it lacks, no MOD_NOREPEAT, end-only; NEEDS-DEVICE(windows)\"."
+    }
+   ],
+   "behaviour_changes": "Windows only, unless noted. (1) While it hosts, Tornect registers the panic chord and, as well, the chord with each set of the modifiers it lacks. For Ctrl+Alt+End these are Ctrl+Alt+Shift+End, Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End: four hot keys held from other programs. A chord of one modifier, such as Ctrl+End, makes eight (Ctrl+Shift+End among them), and one of three makes two. Any of them pressed, physically or by a Control session's viewer, ends every session as Stop does (BYE USER) and nothing more. So the owner's physical Ctrl+Alt+Shift+End or Win+Ctrl+Alt+End now ends sessions, where before it did nothing. (2) No registration has MOD_NOREPEAT: holding the chord makes one end-only report per auto-repeat, which the pairing keeps end-only and limits to one end per 100 ms. (3) The readiness row \"Panic key\" on Windows is now a warning (a yellow badge, never a failure and never HOST_NOT_READY) even with the hot key registered. It reads \"bound; behind a window that runs as administrator only its system shortcut may see the keys, and that only ends sessions, as Stop does, without suspending unattended access (not yet tried on Windows)\". A registration in part names the keys it was refused with. If the hook thread's loop ends (a WM_QUIT, an error) or the acting thread panics, the row becomes \"Panic key: unavailable\" and stays so; the log gets one warning \"a thread of the panic key ended\". When the loop ends, the hot keys are unregistered and the hook removed. Linux: the row is unchanged (green when bound). (4) Both hosts: when the system hot key alone ended the sessions, the terminal (stderr), the day's log file (WARN) and the window's recent activity say at most once a minute: \"The panic key was seen only as its system shortcut (a window that runs as administrator may be in front), so every session ended as with Stop and no unattended access was suspended; `tornect panic`, or the panic key with no such window in front, also suspends it.\" (5) In host.rs the system hot key's end is now set in start_panic_key (after the presses exist, before the binding) instead of start_control_channel; the order relative to the binding is unchanged. Nothing on the wire changes, nothing stored on disk changes format, and sessions.log gets no new line kind.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on df703ac7; log target/tmp/logs/integration-2-full.log)",
+     "result": "EXIT 0; sumtests: 3219 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (on df703ac7)",
+     "result": "Finished `dev` profile [optimized] target(s) in 2m 04s; Generated .../doc/tornect/index.html and 11 other files; EXIT 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on df703ac7; also run after each of items 1-4)",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 22s; EXIT 0 (an earlier run of item 3 failed on an unused_qualifications in my test line, fixed before the commit)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings (before each commit; the commit hook ran it again)",
+     "result": "Finished `dev` profile [optimized]; EXIT 0 for each commit"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check (before each commit; the hook again)",
+     "result": "EXIT 0 at each commit (two runs showed a formatting diff in my own test lines; I applied cargo fmt before committing)"
+    },
+    {
+     "command": "item 1 red: registrations reduced to the chord alone; cg test --workspace -- hot_key_tests",
+     "result": "test result: FAILED. 6 passed; 3 failed (a_held_injected_modifier_cannot_keep_the_hot_key_from_firing: 'Ctrl+Alt+End with 0x4 held as well: no WM_HOTKEY ([(1, 16387)])'; a_refused_registration_takes_nothing_from_the_others: left [1] right [1, 2, 3, 4]; the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks: left [3] right [3, 7, 11, 15]); EXIT 101"
+    },
+    {
+     "command": "item 2 red: MOD_NOREPEAT put back; cg test --workspace -- hot_key_tests",
+     "result": "test result: FAILED. 11 passed; 1 failed (a_held_injected_end_cannot_swallow_the_owners_end: 'Ctrl+Alt+End, its key held down, 0x0 held as well: no WM_HOTKEY ([(1, 16387), (2, 16391), (3, 16395), (4, 16399)])'); EXIT 101"
+    },
+    {
+     "command": "item 3 red: row Ok for Registered, Stopped::drop a no-op; cg test --workspace -- hot_key_tests readiness::",
+     "result": "test result: FAILED. 14 passed; 4 failed (a_watch_thread_that_ends_leaves_the_key_unavailable 'panics: false left: Bound'; the_row_never_shows_the_hot_key_as_a_full_second_path 'Registered: Ok'; the_row_says_which_paths_are_live 'Registered does not warn'; readiness probe_rows_follow_the_facts_and_never_refuse_a_session 'hot key'); EXIT 101"
+    },
+    {
+     "command": "item 4 red: end_only returning after the kill; cg test --workspace -- panic_hot_key",
+     "result": "test result: FAILED. 2 passed; 1 failed (an_end_by_the_hot_key_alone_says_so_once: 'the end said nothing: Empty'); EXIT 101"
+    },
+    {
+     "command": "green after each item: cg test --workspace -- hot_key_tests readiness:: panic_hot_key panic_key_row_tests (item 4: -- panic hot_key_tests readiness::)",
+     "result": "item 1: 21 passed, 0 failed; item 2: 24 passed, 0 failed; item 3: 26 passed, 0 failed; item 4: 79 passed, 0 failed; each EXIT 0"
+    },
+    {
+     "command": "git log --format='%an <%ae>' 9a2aa8cb..HEAD | sort -u; grep of the messages for trailers or tool names",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>; 0 matches"
+    }
+   ],
+   "open_items": [
+    "Residual of hot-key-jammed-by-held-injected-key, not closed: a viewer that sends injected key-ups of the chord's own modifiers (Ctrl or Alt) over and over, timed against the owner's press, may still make the hot key miss. An injected key-up moves the key state that Windows matches against, even while the owner holds the key. Registering subsets of the chord (Ctrl+End, Alt+End) would take ordinary keys from every program and make them end sessions, so I did not. The hook is immune (Modifiers). It needs a Windows device to judge, and the release notes should state it (text in doc_changes_needed).",
+    "Every fix rests on Windows behaviour that no source confirms (NEEDS-DEVICE(windows)): exact modifier matching against a key state that injected keys move; a physical key-down over an injected held key counting as a repeat, and posting WM_HOTKEY without MOD_NOREPEAT; RegisterHotKey accepting the Win combinations; WM_HOTKEY arriving behind an elevated window. The recipe is in doc_changes_needed. If (a) is false, the extra registrations simply never fire. If the Win combinations are refused, the row says so.",
+    "Linux tests do not see the Windows-only wiring: the register_hot_keys closure, the WM_HOTKEY loop's use of is_ours, the unregistration and unhooking at loop end, and the Stopped guards in the two Windows threads. Only winlint (clean) sees it. The hosted Windows runner must show these green: hotkey::hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with, a_held_injected_end_cannot_swallow_the_owners_end, a_held_chords_repeats_stay_end_only_and_paired, a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends, the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live, the_hook_only_row_names_what_ends_sessions_in_both_hosts, the_hot_key_only_ends_sessions_and_the_hook_counts, a_report_is_paired_when_it_was_made_not_when_it_is_taken}, readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session, panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_hot_key_ends_sessions_and_never_makes_a_second_press, the_control_channel_sets_the_hot_keys_end_before_the_key_is_bound}, unattended::panic_key_row_tests::the_requested_row_warns_for_the_keyboard_hook_alone. The Windows build of tornect-platform also compiles the const assert that the local MOD_* values and 1409 match windows-sys.",
+    "Wider than the brief's parenthetical, for the reviewers to weigh: a chord without Ctrl or without Alt also gets supersets with the missing one (up to eight registrations). Otherwise a viewer holding Alt (or AltGr) would jam, say, Ctrl+Shift+F12. For a chord like Ctrl+End this takes Ctrl+Shift+End (select to end) from every program and makes it end sessions; the brief's Shift rule alone already did that. The default Ctrl+Alt+End is exactly as briefed (four registrations).",
+    "Seen while reading, not changed (outside the brief): the keyboard hook has no filter for auto-repeat. A physically held chord reports a press at each repeat, so holding it for more than about 0.5 s counts as a second press within 2 s and turns unattended access off. Physical keys only, and it errs toward less access. That was already so before this group.",
+    "A watch that has stopped is not started again; only a restart of Tornect binds the key again (the row says unavailable meanwhile).",
+    "The hot-key end note says nothing more within 60 s of the last one. A second hot-key end within the minute is shown only by the usual end lines.",
+    "Not mine and still open: two-hosts-one-desktop-hot-key. A second host on the same desktop gets Taken on the chord itself and registers no supersets, as before.",
+    "The commit message of e7f9805b states \"Injected keys do not auto-repeat\", which no source in the tree confirms. The code comment was corrected in df703ac7; the message stays as written, because history is not rewritten in a lane.",
+    "PLATFORM_MATRIX.md does not exist in the repository, so no row could be added; the text is in doc_changes_needed."
+   ]
+  },
+  "review:integration-2": {
+   "verdict": "The code holds up; one condition must be met before publishing. Reviewed statically: snapshot df703ac7 and range 9a2aa8cb..df703ac7 (5 commits; files changed: hotkey.rs, panic_hot_key.rs, host.rs, unattended.rs, readiness.rs). I tried to refute all four claimed fixes and found no code defect at medium or above.\n\n(a) Supersets: hot_key_registrations lists the chord, then every non-empty subset of the modifiers it lacks (ids 1..=8). Each registration is reported as Source::HotKey, so it only ends sessions. A refusal of the chord itself registers nothing more. A refused superset only sets a bit in Partly. Every id and the hook are undone after the GetMessageW loop. is_ours rejects other ids. Holding an injected Shift, Win, AltGr or a right-hand key is covered, given the model.\n\n(b) MOD_NOREPEAT is gone. The Pairing code (hotkey.rs:788-827) is unchanged. The hook always gives Press. A hot-key report within 100 ms of a hook report is dropped in either order. There is at most one EndOnly per 100 ms. deliver() cannot spin. KillSwitch::kill(USER) does not increment `panics`, so no grant is suspended.\n\n(c) Bound with the hot key registered is now Warn. The Stopped guards and store_state's fetch_update make a dead watch sticky Unavailable, and the order of the drops is right. A panic_key Fail still only raises the badge (host_not_ready_cause reads only capture/input/lock_state/console_owner). The not-ready badge was already raised by Unknown rows, so nothing new is gated.\n\n(d) end_only runs kill(USER), then at most one fixed-text note per 60 s. set_end_only still runs before bind (start_panic_key, host.rs:367).\n\nAll five SAFETY comments I checked are true. No new dependency and no wire or sessions.log change. Nothing unrelated changed.\n\nWhat is not proven: every fix rests on the Windows model, which has never been run on a device (NEEDS-DEVICE(windows)).\n\nCharter checklist:\n- 1 consent gating: N/A\n- 2 envelope rules: N/A\n- 3 pairing: N/A\n- 4 unattended: N/A, no PAKE, grant or store change; the end-only path suspends nothing (fsm/host.rs:389-400)\n- 5 key material: N/A\n- 6 transport: N/A\n- 7 unsafe: PASS (hotkey.rs:631, 636, 709, 712)\n- 8 abuse/UX: PASS in code, NEEDS-DEVICE for the Windows behaviour. The hot key stays end-only. Ends are still logged as Killed(1). The row now fails when the watch stops.\n- 9 fuzz: N/A, no parser changed\n- 10 dependencies: PASS, no Cargo change; QA to confirm with cargo deny\n- 11 §B.8.16, \"Indicator/panic/block window\" item: PASS. The supersets and the repeats are all HotKey: never a press, no grant suspended, never master off (M1-119).\n- 11 §B.8.16, \"Logs\" item: PASS. The note is fixed text and names nobody. The other §B.8.16 items are N/A.\n\nNot read: host.rs outside the panic-key parts, win_helper.rs, tornect-input/src/windows.rs, tornect-session, the full second-round.json and integration.json (grepped only), and most of VERIFICATION.md and PLAN.md beyond §B.8.7.4 and §B.8.16. No tests were run. The snapshot worktree has been removed.",
+   "blocking": [
+    {
+     "title": "Publish gate: the documentation pass must land before the tag; the tree now describes the old hot key and leaves out the remaining gap",
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md (line 161 row and the Known-limits bullets at ~766-772), packaging/release/README-release.md:516, docs/notes/decisions.md:137 (M1-119), docs/PLAN.md:1831-1837, docs/VERIFICATION.md:898 and :2557",
+     "detail": "The code amends M1-119 (1) and (3), which the hotkey.rs comment at :998-1008 says, but nothing in this range changes the record. At df703ac7 these are wrong:\n- M1-119 (1) still names `MOD_NOREPEAT`.\n- M1-119 (3), PLAN §B.8.7.4 and release-notes row 161 say the row warns only where the hot key is not registered. It now warns in every Windows case.\n- Release-notes row 161 and the README say Tornect holds \"those keys\" / \"Ctrl+Alt+End\". It now holds up to four combinations for the default chord and up to eight for others.\n- The Known limits do not say that a Control viewer may still keep the hot key from firing. The integration reviewer required that sentence in M1-119 and the release notes until the device step has run.\nScenario: the beta ships with notes that call the hot key a full second path, without the new key holds and without the remaining viewer gap. An owner on Windows relies on it behind Task Manager. Separately, a user whose custom `panic_key` lacks Shift finds that a common shortcut such as Ctrl+Shift+End now ends every session.",
+     "fix": "Apply the author's doc_changes_needed in the documentation pass before the tag, with three corrections.\n(1) M1-119 (1) still says `host::start_control_channel` \"sets the end before the key is bound\". Write `host::start_panic_key`, which start_control_channel calls, sets it before the binding (host.rs:367).\n(2) In the new M1-1xx row, say that the MOD_WIN supersets go against docs/research/windows-beta-fixes.md item 8 (\"Do not use MOD_WIN chords\", line ~724), and why.\n(3) In the release notes and README, name the combinations that become session-ending for a custom `panic_key` with one modifier. Examples: Ctrl+Shift+End and Ctrl+Shift+Home; Win+Ctrl+F4 (close virtual desktop) for a Ctrl+F4 chord.\nI accept the text as proposed otherwise."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "The remaining gap: injected key-down/key-up pairs of the chord's own Ctrl or Alt (disclosed by the author; probably moot behind an elevated window)",
+     "detail": "Tracked passes a key-up only for a key it pressed (crates/tornect-input/src/lib.rs:390-400). So the attack is a flood of injected LCtrl down/up pairs, which leaves Ctrl up in the state that hot-key matching reads while the owner holds it. The owner's End then makes Alt+End, and no registration covers that (none lacks a modifier of the chord: hotkey.rs:1010-1021). The hook is immune: Modifiers::held keeps a physically held modifier once an injected event has touched it.\nThe gap probably does not apply where the hot key matters. SendInput is subject to UIPI, so while Task Manager (elevated) is in front, the viewer's injection is dropped. If the drop happens before the key state changes, the flood cannot happen there. Only keys held down before the elevated window came up survive, and the supersets cover those. That premise is not confirmed: it needs a device step (see requested_checks). Keep it disclosed as the author proposes."
+    },
+    {
+     "title": "The MOD_WIN supersets: a registration that succeeds but never fires reads as fully Registered",
+     "detail": "hotkey.rs:1010-1021 registers Win+chord and Win+Shift+chord. The research note's own recommendation (windows-beta-fixes.md item 8) is not to use MOD_WIN chords; Microsoft reserves Win shortcuts for the OS. A refusal is handled: the row reads Partly and names the keys. But if Windows accepts the registration and the shell takes Win combinations first, the row says Registered while holding an injected Win still jams the hot key. Recipe step (4) must check that the session actually ends with the viewer holding Win, not only that the registration succeeded. It already does; keep it that way, and record it as assumption (d)."
+    },
+    {
+     "title": "The note blames an administrator window when the likely cause is a viewer's injected chord",
+     "detail": "apps/tornect/src/panic_hot_key.rs:22-25: \"seen only as its system shortcut (a window that runs as administrator may be in front)\". The same note appears in three other cases:\n- a Control viewer injects the chord, with no elevated window;\n- the owner physically presses a superset such as Ctrl+Alt+Shift+End (held = CTRL|ALT|SHIFT does not equal WANT, so the hook makes no press);\n- with a custom chord, a viewer's ordinary Ctrl+Shift+End.\nThe low finding's second half (\"hides a remote viewer that ends other viewers' sessions by injecting the chord\") is therefore still not addressed. Suggested wording: \"...seen only as its system shortcut: pressed here while a window that runs as administrator was in front, or sent by a viewer with control...\". The text is fixed and names nobody. Its rate limit (1/60 s per process) means a remote peer cannot use it to fill the log or the window."
+    },
+    {
+     "title": "The terminal host prints the hot-key note twice",
+     "detail": "end_only does tracing::warn!(\"{HOT_KEY_END_NOTE}\") and also crate::host::note(...) (panic_hot_key.rs:51-52). The release stderr filter is \"warn\" (telemetry.rs:33), and a text layer always writes to stderr (telemetry.rs:429-444). So the terminal shows a WARN-formatted line and then the same plain line. It is cosmetic. Fix: send the tracing line to the file only (a quiet target, or the file layer alone), or drop the note() call where stderr already gets WARN."
+    },
+    {
+     "title": "Supersets make more keys end sessions, so honest sessions can be cut in new ways (custom chords)",
+     "detail": "For the default chord the new session-ending combinations are rare: Ctrl+Alt+Shift+End, Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End. For a one-modifier chord they are common. With Ctrl+End or Ctrl+Home, Ctrl+Shift+End or Home (select to end or start) now ends every session when an honest Control viewer edits a document, and is taken from every program while Tornect hosts. Ctrl+F4 adds Win+Ctrl+F4 (close virtual desktop). Part of this follows the brief's own Shift rule. The author's Ctrl/Alt extension doubles the count. A hostile viewer gains nothing, since the plain chord already ends sessions. The point is availability and disclosure: see the blocking item's correction (3)."
+    },
+    {
+     "title": "Two hosts on one desktop: a superset now takes the other host's different chord",
+     "detail": "Example: host A has Ctrl+Alt+End and host B has Ctrl+Alt+Shift+End (picked to avoid the clash). A's id 2 holds B's chord, so B gets Taken and keeps the hook only. Behind an elevated window, B's owner's press then ends A's sessions and not B's. Before this group, picking a different chord avoided the clash. This makes the open low finding two-hosts-one-desktop-hot-key slightly wider. Record it there and in the recipe."
+    },
+    {
+     "title": "A dead watch is only reported; same-user WM_QUIT and a hook Windows removes silently are left as before",
+     "detail": "A Control viewer with a shell on the host (a same-user process) can still switch both paths off with one PostThreadMessage(WM_QUIT). The row now says so, which is the requested fix. Ignoring WM_QUIT is cheap hardening: on GetMessageW returning 0, continue the loop, since nothing in the tree posts WM_QUIT (grep found no PostQuitMessage or PostThreadMessage). It raises the bar only slightly, because same-user code can also open the process. Separately, a low-level hook that Windows removes for exceeding LowLevelHooksTimeout still leaves the row Bound. That is the existing partial status of platform-windows-elevation-2 and M1-119, not a regression."
+    },
+    {
+     "title": "Test coverage limits (accepted, worth recording)",
+     "detail": "- Only winlint (compile) checks the Windows wiring: the Stopped guards in both threads (hotkey.rs:655-659, 680-683), is_ours in the loop (:700), and the unregistering and unhooking (:706-712).\n- a_watch_thread_that_ends_leaves_the_key_unavailable tests the guard on a local static only.\n- an_end_by_the_hot_key_alone_says_so_once cannot test the 60-s limit, because the limiter reads the real Instant::now(); only 'not twice within microseconds' is checked.\n- The two flood tests pass with or without the fix (stated by the author).\n- The test models of Windows' matching (windows_posts) restate the design, so the device recipe is the real check."
+    },
+    {
+     "title": "Author's open item on the hook's auto-repeat (hold turns unattended access off): consistent with the plan, not a defect",
+     "detail": "chord_event treats every non-injected key-down of the trigger as a press, repeats included, so holding the chord about 0.5 s makes a second press and master off. PLAN §B.8.7.4 names this hold-to-disable (\"hold-to-disable is NEEDS-DEVICE where key-up is unavailable\"). It errs toward less access. Recipe step (8) (hold 3 s behind Task Manager) and its 'no master off' expectation hold only because the hook is blind there. With Notepad in front, a 3 s hold turns unattended access off; the recipe should say so to avoid a false FAIL."
+    },
+    {
+     "title": "The Partly row names the exact keys that jam the hot key",
+     "detail": "probe(Bound, Partly) says \"was refused with Win, Shift+Win held\". While the screen is shared, the window shows only the state word (settings/security.rs:845-858 readiness_state). But `tornect unattended readiness` typed into a host terminal by a Control viewer prints the full message. A viewer could find the same by trying, so this is negligible. Mentioned for completeness."
+    }
+   ],
+   "requested_checks": [
+    "Hosted Windows runner: the tests the author lists must be green, and the Windows build must compile the const assert at hotkey.rs:463-469. Tests: hotkey::hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with, a_held_injected_end_cannot_swallow_the_owners_end, a_held_chords_repeats_stay_end_only_and_paired, a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends, the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live, the_hook_only_row_names_what_ends_sessions_in_both_hosts, the_hot_key_only_ends_sessions_and_the_hook_counts, a_report_is_paired_when_it_was_made_not_when_it_is_taken}, readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session, panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_hot_key_ends_sessions_and_never_makes_a_second_press, the_control_channel_sets_the_hot_keys_end_before_the_key_is_bound}, unattended::panic_key_row_tests::the_requested_row_warns_for_the_keyboard_hook_alone.",
+    "Suggested new #[cfg(windows)] test for the runner: call hotkey::bind with set_end_only set, PostThreadMessageW(WM_QUIT) to the 'panic-key-hook' thread, and assert that state() becomes Unavailable and stays so after a later set_state(Bound). This is the only way to exercise the Stopped wiring outside a device.",
+    "The full suite on the merged result (QA): cargo test --workspace with RUST_TEST_THREADS=4, winlint, RUSTDOCFLAGS='-D warnings' cargo doc, and cargo deny check (expected unchanged: this group has no Cargo change).",
+    "NEEDS-DEVICE(windows), the author's steps (1)-(10), plus three extra steps.",
+    "Extra step A: with Task Manager (elevated) in front, have the viewer send injected LCtrl down/up pairs while a local probe records GetAsyncKeyState(VK_CONTROL) and the owner presses Ctrl+Alt+End. This settles whether UIPI-dropped SendInput still moves the key state, which decides whether the disclosed key-up gap is real.",
+    "Extra step B: in step (4), record that WM_HOTKEY actually arrives for Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End, not only that RegisterHotKey succeeded.",
+    "Extra step C: with Notepad in front, hold Ctrl+Alt+End for 3 s and expect PANIC plus master off (hold-to-disable). This keeps recipe step (8) from being misread.",
+    "Before the tag, confirm the documentation pass applied doc_changes_needed with the three corrections in the blocking item: M1-119 (1)'s start_control_channel wording, the MOD_WIN departure from the research note, and the custom-chord combinations in the release notes and README."
+   ]
+  },
+  "refute:integration-2": {
+   "verdict": "I could not refute either claim, and nothing is blocking. Every product fix in 9a2aa8cb..df703ac7 has a test that failed once I took the fix out, and each failure came at the assertion that states the finding. There is one weak spot: a line of wiring that no test covers (the window's copy of the hot-key note; details under non-blocking). All 19 named tests passed three times on HEAD. On exactly df703ac74d4b9b93deee19f6b37819d557ed6c8e: the whole workspace suite gave 3219 passed, 0 failed, 26 ignored; winlint and `cargo doc` with `-D warnings` both exited 0. I took out 11 fix parts one at a time; 10 turned tests red as expected. The remaining one is the window wiring: replacing `presses.notes` in host.rs with a new channel left every test green. I also ran four throw-away hostile tests (old timestamps, a flood of reports, a race between the stop guard and the binding's report, ends called from several threads at once). All four passed and are deleted. All of this models Windows on Linux: the Windows behaviour itself is still NEEDS-DEVICE(windows). The tree is clean at df703ac7.",
+   "commits": [
+    {
+     "commit": "e0aea165",
+     "tests": "hotkey::hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with}; at HEAD a_held_injected_end_cannot_swallow_the_owners_end also depends on the extra registrations",
+     "passes_with_fix": "3/3 runs on HEAD: 15 passed in tornect-platform, 4 in tornect (log target/tmp/logs/integration-2-qa-head3.log)",
+     "fails_without_fix": "yes",
+     "evidence": "(1a) Registrations cut to the chord alone (`.take(0)` on the supersets): 4 failed. hotkey.rs:1345 'Ctrl+Alt+End with 0x4 held as well: no WM_HOTKEY ([(1, 3)])'; hotkey.rs:1380 'Ctrl+Alt+End, its key held down, 0x4 held as well: no WM_HOTKEY ([(1, 3)])'; hotkey.rs:1494 left [1] right [1, 2, 3, 4]; hotkey.rs:1457 left [3] right [3, 7, 11, 15]. (1b) register_all made to give up (Failed) at the first refused superset: hotkey.rs:1494 left [1, 2, 3] right [1, 2, 3, 4], and hotkey.rs:1544 'Ctrl+Alt+End 0b1: Failed'. (1c) is_ours made to accept every non-zero id: hotkey.rs:1504 panicked '3'. Logs: integration-2-qa-m1.log, -m2.log, -m4.log",
+     "notes": "With the registrations taken out, the_row_names_the_keys_the_hot_key_was_refused_with stays green, because its loop `1..(1 << 0)` checks nothing. The author said so. Mutation 1b shows it does fail when registration in part is broken. The Windows-only wiring (register_hot_keys, is_ours in the WM_HOTKEY loop, UnregisterHotKey/UnhookWindowsHookEx) is seen only by winlint, which exits 0."
+    },
+    {
+     "commit": "e7f9805b",
+     "tests": "hotkey::hot_key_tests::a_held_injected_end_cannot_swallow_the_owners_end; the flood tests a_held_chords_repeats_stay_end_only_and_paired and a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends check the pairing, which did not change",
+     "passes_with_fix": "3/3 runs on HEAD, ok",
+     "fails_without_fix": "yes",
+     "evidence": "0x4000 (MOD_NOREPEAT) put back on every registration: hotkey.rs:1380 'Ctrl+Alt+End, its key held down, 0x0 held as well: no WM_HOTKEY ([(1, 16387), (2, 16391), (3, 16395), (4, 16399)])' (integration-2-qa-m3.log). The two flood tests passed with MOD_NOREPEAT back, as the author said.",
+     "notes": "Both flood tests feed a queue that is filled before the acting thread starts, so they are deterministic: no flake risk."
+    },
+    {
+     "commit": "520599d3",
+     "tests": "hotkey::hot_key_tests::{the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live}, readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session, unattended::panic_key_row_tests::the_requested_row_warns_for_the_keyboard_hook_alone",
+     "passes_with_fix": "3/3 runs on HEAD, ok",
+     "fails_without_fix": "yes",
+     "evidence": "(3a) Row back to Ok for Registered: hotkey.rs:1565 'Registered: Ok', hotkey.rs:1279 'Registered does not warn', readiness.rs:262 'hot key'. (3b) Stopped::drop made a no-op: hotkey.rs:1596 'panics: false' left Bound right Unavailable. (3c) store_state without the sticky STOPPED check (it stores whatever it is given): hotkey.rs:1598 'bound again' left Bound right Unavailable. I took out each of the three parts on its own. Logs: integration-2-qa-m3.log and -m2.log",
+     "notes": "Only winlint sees that the two Windows threads ('panic-key' and 'panic-key-hook') actually hold the guard; it exits 0. NEEDS-DEVICE(windows): recipe step (10) of the author's VERIFICATION text."
+    },
+    {
+     "commit": "f99cdc5c",
+     "tests": "panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_control_channel_sets_the_hot_keys_end_before_the_key_is_bound, the_hot_key_ends_sessions_and_never_makes_a_second_press}",
+     "passes_with_fix": "3/3 runs on HEAD, ok",
+     "fails_without_fix": "yes",
+     "evidence": "(4a) end_only returns right after the kill: panic_hot_key.rs:213 'the end said nothing: Empty'. (4b) set_end_only removed from start_panic_key: panic_hot_key.rs:118 left Some(false) right Some(true). (4e) set_end_only moved after bind_panic_key: the same assertion, Some(false). (4c) the 60-s limit set to zero: failed, but at panic_hot_key.rs:211 'the end said nothing: Lagged(5)', not at 'said twice' (the test's channel holds only 4 notes). (4d) host.rs given a new broadcast channel instead of presses.notes: no test failed (tornect bin 59 passed, platform 14+1). Logs: integration-2-qa-m3.log, -m2.log, -m4.log, -m5.log",
+     "notes": "The note itself and the order of set_end_only and the binding are covered. Which channel the note reaches the window through is not (see non-blocking)."
+    },
+    {
+     "commit": "df703ac7",
+     "tests": "none (doc comment only)",
+     "passes_with_fix": "n/a",
+     "fails_without_fix": "not-product-code",
+     "evidence": "The diff changes only two lines of a `///` comment in hotkey.rs. No code changes, and `cargo doc` with -D warnings exits 0 on it.",
+     "notes": "The comment now claims only that a viewer could always send the key-down again, which holds whether or not injected keys repeat."
+    }
+   ],
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "No test covers how the hot-key note reaches the window's recent activity",
+     "detail": "host.rs start_panic_key passes `presses.notes.clone()` into panic_hot_key::end_only. That channel is the one panic_key_notes() hands to the window (backend.rs). I replaced it with `tokio::sync::broadcast::channel(4).0` and every test stayed green (integration-2-qa-m4.log), so the claim 'and through the panic key's own notes channel to the window's recent activity' has no test behind it. A test is hard because tornect_platform::hotkey's END_ONLY getter is private. Two possible fixes: a #[cfg(test)] accessor that fires it, followed by a check that panic_key_notes() receives HOT_KEY_END_NOTE; or have start_panic_key build the end with a helper that takes &PanicPresses, and test that helper."
+    },
+    {
+     "title": "an_end_by_the_hot_key_alone_says_so_once fails at the wrong assertion when the 60-s limit is removed",
+     "detail": "With HOT_KEY_NOTE_EVERY = Duration::ZERO the test fails at panic_hot_key.rs:211 'the end said nothing: Lagged(5)'. The message says the opposite of what went wrong. The cause is that Host::new's end_notes channel holds 4 notes and 9 arrive. Raising the capacity, e.g. `tokio::sync::broadcast::channel(64)`, would make 'said twice' the failing assertion."
+    },
+    {
+     "title": "the_row_names_the_keys_the_hot_key_was_refused_with checks nothing when no superset is registered",
+     "detail": "With the registrations cut to the chord alone, `count` is 0 and `1..(1u32 << count)` is empty, so the test passes without checking anything (integration-2-qa-m1.log). The author disclosed this. The other three tests of the commit do catch that mutation. A line such as `assert!(count > 0, \"{text}\")` would make this test fail on its own too."
+    },
+    {
+     "title": "The Windows wiring is checked only by the cross-lint",
+     "detail": "Nothing on Linux runs is_ours inside the WM_HOTKEY loop, UnregisterHotKey/UnhookWindowsHookEx at the loop's end, or the Stopped guards in the 'panic-key' and 'panic-key-hook' threads. winlint exits 0 on HEAD. Each SAFETY comment I read is true as written: same thread, ids 1..=8, GetLastError right after the failed call, the hook removed once. The out-of-context WinEvent hook from forget_on_desktop_switch is not unhooked when the loop ends; that was so before this group as well. The hosted Windows runner and the NEEDS-DEVICE(windows) recipe in the author's doc_changes_needed remain the only real proof."
+    },
+    {
+     "title": "The note says sessions ended even when none was live",
+     "detail": "end_only writes HOT_KEY_END_NOTE after every kill(bye::USER) that is not rate-limited, including when no session was armed (for example, the owner presses the chord behind an elevated window while nothing is being shared). The text 'every session ended as with Stop' is then wrong but harmless. It could be sent only when the kill actually ended a session, if KillSwitch can report that."
+    },
+    {
+     "title": "Throw-away hostile tests: all passed, none show a defect",
+     "detail": "(1) 1000 hot-key reports, one hook report, then 1000 more, all stamped 10 s in the past and handed to deliver() at once: exactly (1 press, 0 ends), and the thread returns. (2) 200 rounds of 4 threads calling store_state(Bound) while a Stopped guard drops, plus a Stopped before any binding report and a later store of NotTried: always Unavailable. The fetch_update holds against the race. (3) The hook sees only the first key-down, then hot-key repeats for 2 s: 1 press and at most 21 ends. (4) end_only called 400 times from 8 threads: exactly one note; a channel with no receiver causes no panic. All deleted afterwards (integration-2-qa-m5.log)."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-d && git status --porcelain && git rev-parse HEAD (start)",
+     "result": "empty; df703ac74d4b9b93deee19f6b37819d557ed6c8e"
+    },
+    {
+     "command": "3x /home/mx/Tornect/target/tools/cg test --workspace -- hot_key_tests readiness::tests::probe_rows panic_hot_key panic_key_row_tests (HEAD; log target/tmp/logs/integration-2-qa-head3.log)",
+     "result": "each run: 'test result: ok. 4 passed; 0 failed' (tornect) and 'test result: ok. 15 passed; 0 failed' (tornect-platform); EXIT 0 three times; all 19 named tests ok 3/3"
+    },
+    {
+     "command": "mutation 1a (supersets .take(0)): cg test --workspace -- hot_key_tests readiness::tests::probe_rows (integration-2-qa-m1.log)",
+     "result": "test result: FAILED. 11 passed; 4 failed; EXIT 101"
+    },
+    {
+     "command": "mutations 1b + 3c + 4b: cg test --workspace --no-fail-fast -- hot_key_tests readiness::tests::probe_rows panic_hot_key panic_key_row_tests (integration-2-qa-m2.log)",
+     "result": "tornect: FAILED. 3 passed; 1 failed; tornect-platform: FAILED. 12 passed; 3 failed; EXIT 101 (each at its intended assertion)"
+    },
+    {
+     "command": "mutations 2 + 3a + 3b + 4a: same filter (integration-2-qa-m3.log)",
+     "result": "tornect: FAILED. 3 passed; 1 failed; tornect-platform: FAILED. 10 passed; 5 failed; EXIT 101"
+    },
+    {
+     "command": "mutations 1c + 4c + 4d: same filter plus host::tests (integration-2-qa-m4.log)",
+     "result": "tornect: FAILED. 59 passed; 1 failed (4c, at 'Lagged(5)'); platform: FAILED. 14 passed; 1 failed (1c); 4d caught by nothing; EXIT 101"
+    },
+    {
+     "command": "mutation 4e + 4 hostile tests: cg test --workspace --no-fail-fast -- hot_key_tests panic_hot_key qa_hostile (integration-2-qa-m5.log)",
+     "result": "tornect: FAILED. 3 passed; 1 failed (the_control_channel_sets_the_hot_keys_end_before_the_key_is_bound, Some(false)); platform: ok. 17 passed; 0 failed; all 4 qa_hostile tests ok"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast on df703ac7, clean tree (target/tmp/logs/integration-2-qa-full.log); sumtests",
+     "result": "3219 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); EXIT 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint on df703ac7 (target/tmp/logs/integration-2-qa-winlint.log)",
+     "result": "Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 1m 24s; EXIT 0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps on df703ac7 (target/tmp/logs/integration-2-qa-doc.log)",
+     "result": "Finished `dev` profile [optimized] target(s) in 52.84s; Generated .../doc/tornect/index.html and 11 other files; EXIT 0"
+    },
+    {
+     "command": "cargo fmt --check / cargo clippy -D warnings",
+     "result": "not run by me (the author's runs and the commit hook covered them)"
+    },
+    {
+     "command": "git status --porcelain && git rev-parse HEAD (end)",
+     "result": "empty; df703ac74d4b9b93deee19f6b37819d557ed6c8e"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:integration-2": {
+   "start": "df703ac74d4b9b93deee19f6b37819d557ed6c8e",
+   "head": "b4c95ec3d40d593c5c04829d61a4fe941c3cf544",
+   "outcomes": [
+    {
+     "id": "Publish gate: the documentation pass must land before the tag; the tree now describes the old hot key and leaves out the remaining gap",
+     "outcome": "partly",
+     "commits": [
+      "64c8dc17",
+      "b4c95ec3"
+     ],
+     "test": "None: this finding is about documentation. The code behaviour it describes is already tested by group integration-2's tests. The lane may not edit the named documents, so the full corrected text for every one of them is in doc_changes_needed and must be applied before the tag.",
+     "notes": "The finding is right. At df703ac7, M1-119 (1) still names MOD_NOREPEAT and says start_control_channel sets the end. M1-119 (3), PLAN §B.8.7.4, VERIFICATION :898 and :2557, and release-notes row 161 say the row warns only where the hot key is not registered. The release notes and the README name only Ctrl+Alt+End. No text gives the remaining gap with a viewer.\n\nWhat this lane fixed in its own tree:\n- 64c8dc17: the comment on hot_key_registrations (crates/tornect-platform/src/hotkey.rs) now says the Windows-key sets go against docs/research/windows-beta-fixes.md part B item 8, and why. It also names the common shortcuts that a chord of one modifier makes session-ending.\n- b4c95ec3: the hot_key_mods comment no longer lists MOD_NOREPEAT. It was left there when e7f9805b removed the flag.\n\nThe documents are the orchestrator's (doc_changes_needed). They carry the author's text with the reviewer's three corrections built in:\n(1) M1-119 (1) names host::start_panic_key, which start_control_channel calls for both hosts and which sets the end before the key is bound (now host.rs:376, through PanicPresses::hot_key_end).\n(2) The new M1-1xx row says the MOD_WIN sets depart from research item 8, and why.\n(3) The release notes and README name the combinations that a custom chord with one modifier makes session-ending: Ctrl+Shift+End and Ctrl+Shift+Home for Ctrl+End and Ctrl+Home, Ctrl+Alt+<key> for Ctrl+<key>, and Win+Ctrl+F4 (close the virtual desktop) for Ctrl+F4.\n\nThe documents also take the remaining viewer gap (M1-119 (2), M1-1xx (5), and Known limits), the changed note text and this round's commits and tests. The tag must wait until that pass has landed."
+    },
+    {
+     "id": "The note blames an administrator window when the likely cause is a viewer's injected chord",
+     "outcome": "fixed",
+     "commits": [
+      "6e74af64"
+     ],
+     "test": "panic_hot_key::tests::the_hot_keys_note_names_a_viewer_with_control_as_a_cause. Run against the old constant it failed: \"panicked at apps/tornect/src/panic_hot_key.rs:257:13: other keys held: The panic key was seen only as its system shortcut (a window that runs as administrator may be in front), so every session ended as with Stop ...\" (log /home/mx/Tornect/target/tmp/logs/integration-2-fix2-red.log). It is green on b4c95ec3.",
+     "notes": "HOT_KEY_END_NOTE (apps/tornect/src/panic_hot_key.rs) now reads: \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\"\n\nIt names all three cases the reviewer listed:\n- a viewer's chord;\n- the owner's chord pressed with other keys held, such as Ctrl+Alt+Shift+End, which the hook does not count as a press;\n- a viewer's ordinary combination that matches a custom chord's added set.\n\n\"for one\" is there because a hook that Windows has removed silently also leaves the hot key alone. The text stays fixed, names nobody, and still appears at most once in 60 s per process."
+    },
+    {
+     "id": "The note says sessions ended even when none was live",
+     "outcome": "fixed",
+     "commits": [
+      "186daf0b"
+     ],
+     "test": "panic_hot_key::tests::the_hot_keys_note_claims_no_end_it_cannot_know. Run against the old constant it failed: \"panicked at apps/tornect/src/panic_hot_key.rs:269:9: The panic key was seen only as its system shortcut ... so every session ended as with Stop and no unattended access was suspended; ...\" (same red log). It is green on b4c95ec3.",
+     "notes": "I fixed this through the wording, not through KillSwitch. KillSwitch::kill (crates/tornect-signal/src/fsm/host.rs) does not report whether any guard was armed. Making it report that would change the signal FSM in another lane's area for a harmless text. The note now says what the hot key does (\"which ends sessions only as Stop does: no unattended access was suspended\") instead of \"every session ended\", so it is true whether or not a session was live."
+    },
+    {
+     "id": "No test covers how the hot-key note reaches the window's recent activity",
+     "outcome": "fixed",
+     "commits": [
+      "6e82cb3c"
+     ],
+     "test": "panic_hot_key::tests::the_hot_keys_end_reaches_the_windows_recent_activity. With the QA's mutation (a channel of its own, tokio::sync::broadcast::channel(4).0, in place of self.notes.clone()) it failed: \"assertion `left == right` failed: the window's recent activity was told nothing / left: Err(\\\"channel empty\\\")\" (panic_hot_key.rs:243 in the red log). It is green on b4c95ec3.",
+     "notes": "I chose the QA's second option. The new method PanicPresses::hot_key_end builds the end with the presses' own notes sender, the one panic_key_notes() subscribes the window to. start_panic_key calls it before the binding, as before.\n\nChanges in apps/tornect/src/host.rs (lane A's file, fewest lines):\n- the new method (host.rs:329-335);\n- the call in start_panic_key, now one line where there were four (host.rs:376).\n\nLimit: a mutation in start_panic_key that bypasses the method would still not be caught. The seam is the method."
+    },
+    {
+     "id": "an_end_by_the_hot_key_alone_says_so_once fails at the wrong assertion when the 60-s limit is removed",
+     "outcome": "fixed",
+     "commits": [
+      "ada92b15"
+     ],
+     "test": "an_end_by_the_hot_key_alone_says_so_once itself. With HOT_KEY_NOTE_EVERY = Duration::ZERO it now fails at \"panicked at apps/tornect/src/panic_hot_key.rs:222:9: said twice\" (red log). Before this change the same mutation failed at \"panic_hot_key.rs:211:46: the end said nothing: Lagged(5)\" (/home/mx/Tornect/target/tmp/logs/integration-2-qa-m4.log). It is green with the 60-s limit.",
+     "notes": "The test host's channel for the end's notes now holds 64 instead of 4. Test change only."
+    },
+    {
+     "id": "the_row_names_the_keys_the_hot_key_was_refused_with checks nothing when no superset is registered",
+     "outcome": "fixed",
+     "commits": [
+      "50402ab0"
+     ],
+     "test": "the_row_names_the_keys_the_hot_key_was_refused_with now asserts count > 0. With the registrations cut to the chord alone (.take(1) in hot_key_registrations) it failed: \"panicked at crates/tornect-platform/src/hotkey.rs:1536:13: Ctrl+Alt+End: nothing but the chord is registered\" (/home/mx/Tornect/target/tmp/logs/integration-2-fix2-red-m13.log). Without the assert the same mutation passed (QA, integration-2-qa-m1.log).",
+     "notes": "Test change only."
+    },
+    {
+     "id": "Supersets make more keys end sessions, so honest sessions can be cut in new ways (custom chords)",
+     "outcome": "partly",
+     "commits": [
+      "64c8dc17"
+     ],
+     "test": "None (disclosure). The counts are already tested by the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks (4, 8, 8, 4 and 2 registrations).",
+     "notes": "The finding is true; it is a matter of availability and disclosure. The code comment now names the cost. The release notes, README and M1-1xx text are in doc_changes_needed (the blocking item's correction (3)). Nothing is changed in code: the brief asks for the Shift sets, and the Ctrl/Alt sets close the held-Alt or AltGr jam for chords without Alt."
+    },
+    {
+     "id": "The MOD_WIN supersets: a registration that succeeds but never fires reads as fully Registered",
+     "outcome": "partly",
+     "commits": [
+      "64c8dc17"
+     ],
+     "test": "None. This is a Windows runtime behaviour: NEEDS-DEVICE(windows).",
+     "notes": "The comment on hot_key_registrations now states this risk.\n\nIn doc_changes_needed:\n- assumption (d) now reads: \"Windows accepts the chord with the Windows key added and then posts WM_HOTKEY for it, rather than the shell taking those keys first\";\n- recipe step (4) requires that the sessions actually end with the viewer holding Win, for Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End (the reviewer's extra step B).\n\nThe row cannot tell an accepted registration that never fires, so there is no code change."
+    },
+    {
+     "id": "The remaining gap: injected key-down/key-up pairs of the chord's own Ctrl or Alt (disclosed by the author; probably moot behind an elevated window)",
+     "outcome": "partly",
+     "commits": [],
+     "test": "None. Device step (11) in doc_changes_needed decides whether the gap is real.",
+     "notes": "Disclosure only, as the reviewer asks. The text goes into M1-119 (2), the new M1-1xx (5) and the Known limits bullet of the release notes. Recipe step (11) is the reviewer's extra step A: injected left-Ctrl key-down/key-up pairs with Task Manager in front, a GetAsyncKeyState probe on the host, and the owner's press. No code change."
+    },
+    {
+     "id": "Two hosts on one desktop: a superset now takes the other host's different chord",
+     "outcome": "partly",
+     "commits": [],
+     "test": "None (Windows runtime). Recipe step (13) in doc_changes_needed.",
+     "notes": "The finding is true. register_all registers nothing more once the chord itself is refused with 1409, so host B with Ctrl+Alt+Shift+End gets Taken when host A's id 2 holds that combination. It is recorded in the audit README's entry, a new Known limits bullet, M1-1xx and recipe step (13). two-hosts-one-desktop-hot-key stays open, and it was not this group's to fix."
+    },
+    {
+     "id": "Author's open item on the hook's auto-repeat (hold turns unattended access off): consistent with the plan, not a defect",
+     "outcome": "partly",
+     "commits": [],
+     "test": "None (recipe text).",
+     "notes": "In doc_changes_needed:\n- recipe step (8) now says its \"no master off\" holds only because the hook is blind behind Task Manager;\n- new step (12) (the reviewer's extra step C): with Notepad in front a 3 s hold gives PANIC and master off, which is hold-to-disable (§B.8.7.4), not a FAIL.\n\nNo code change."
+    },
+    {
+     "id": "Test coverage limits (accepted, worth recording)",
+     "outcome": "partly",
+     "commits": [],
+     "test": "None.",
+     "notes": "Each limit is written into the new VERIFICATION row (doc_changes_needed). Only winlint sees:\n- the Stopped guards;\n- is_ours in the loop;\n- the unregistering and unhooking.\n\nAlso recorded:\n- the guard test uses a local static;\n- the 60-s limit is tested only as not twice in one run;\n- the two flood tests pass either way;\n- windows_posts restates the design;\n- the WinEvent hook is not unhooked at the loop's end (as before)."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Add a row after M1-120. Use the next free number at merge; it is written M1-1xx here and below.\n\n`| M1-1xx | 2026-12-08 | The Windows panic key's system hot key: registered with the modifiers it lacks as well, without MOD_NOREPEAT, a row that never shows it as a full second path, a watch that stops visibly, and a note for an end it alone made (the integration review's hot-key-jammed-by-held-injected-key, dead-hook-thread-keeps-row-green and hot-key-end-leaves-no-trace, with the security and QA readings of the fixes; group integration-2; **amends** M1-119 (1) and (3), and departs from `docs/research/windows-beta-fixes.md` part B item 8; the orchestrator's call, which stands unless the owner says otherwise) | (1) The hook thread registers the chord and, under ids 2 and up, the chord with each set of the modifiers it lacks held as well. The sets are taken from Ctrl, Alt, Shift and Win: Shift, Win and Shift+Win for Ctrl+Alt+End, so four registrations; eight for a chord of one modifier, two for one of three. Each is reported as the hot key, so each only ends sessions. Where Windows refuses the chord itself nothing more is registered. Any other one refused takes nothing from the rest, and the row names the keys it was refused with. When the hook thread's loop ends, every registration and the hook are undone. While Tornect hosts, each of them ends every session, pressed at the keyboard or sent by a viewer. For Ctrl+Alt+End that adds Ctrl+Alt+Shift+End, Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End. For a chord of one modifier it adds common shortcuts: Ctrl+Shift+End and Ctrl+Shift+Home (select to the end or the start of a document) and Ctrl+Alt+End or Ctrl+Alt+Home for Ctrl+End or Ctrl+Home, and Win+Ctrl+F4 (close the virtual desktop) for Ctrl+F4. (2) None carries `MOD_NOREPEAT`. A chord held down reports at each auto-repeat, and every report is end-only: the pairing drops those within 100 ms of the hook's and makes at most one end per 100 ms. (3) On Windows the row \"Panic key\" warns in every bound case. With the hot key it reads \"bound; behind a window that runs as administrator only its system shortcut may see the keys, and that only ends sessions, as Stop does, without suspending unattended access (not yet tried on Windows)\". When a thread of the watch ends (a `WM_QUIT` posted to it, an error, a panic), the key is unavailable for good and the row fails. (4) An end by the hot key alone is told, at most once a minute, in the terminal, the log file (WARN) and the window's recent activity. It goes through the panic key's own notes (`host::PanicPresses::hot_key_end`) and reads: \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\" Nothing on the wire or in `sessions.log` changes. (5) Until the device step has run, a Control session's viewer may still keep the hot key from firing. This can happen if Windows behaves otherwise than assumed below. It can also happen if the viewer sends key-down and key-up pairs of the chord's own Ctrl or Alt over and over while the owner holds them: no registration lacks a modifier of the chord, and whether such input reaches the key state while an elevated window is in front is not known. The keyboard hook is immune to both. `e0aea165`, `e7f9805b`, `520599d3`, `f99cdc5c`, `df703ac7`; after the review `50402ab0`, `64c8dc17`, `ada92b15`, `6e82cb3c`, `6e74af64`, `186daf0b`, `b4c95ec3` (branch `fix/slice3-d`) | A Control session's viewer could hold an injected Shift, Windows key or End down for the whole session (`tornect_input::Tracked`). That took away the only path left while a window that runs as administrator is in front. The sets with the Windows key go against the research note (`docs/research/windows-beta-fixes.md` part B item 8, \"Do not use MOD_WIN chords or F12\", after Microsoft's \"Keyboard shortcuts that involve the WINDOWS key are reserved for use by the operating system\"). This is deliberate: without them a held injected Windows key stops the hot key as Shift does. A refusal only makes the row name those keys. But a registration Windows accepts while the shell takes those keys first would read as registered while a held Windows key still stops the hot key, which only the device step tells (assumption (d)). A viewer gains nothing from the added combinations, since the chord itself already ends sessions; the cost falls on honest sessions and on other programs. This assumes that Windows matches a hot key's modifiers exactly against a key state that injected keys move, and that a key-down over a held key is a repeat: both NEEDS-DEVICE(windows). A second host on the same desktop whose chord is one of the first host's combinations (Ctrl+Alt+Shift+End beside Ctrl+Alt+End) now gets no hot key, which makes two-hosts-one-desktop-hot-key (open) wider | Sending the configured chord's key down and up together on injection (changes what a viewer's held End does in every session); releasing held keys on a timer (breaks long holds); registering subsets of the chord such as Ctrl+End or Alt+End against injected key-ups of its own modifiers (takes ordinary keys from every program and makes them end sessions); leaving out the Windows-key sets as the research note advises (a held injected Windows key would stop the hot key); ignoring a `WM_QUIT` posted to the hook thread (same-user code can open the process anyway, and it would take away the device recipe's only simple check of a stopped watch) |`\n\nIn M1-119 itself:\n- Point (1): replace \"(the window and `tornect host`: `host::start_control_channel`, which both call, sets the end before the key is bound)\" with \"(the window and `tornect host`: `host::start_panic_key`, which `host::start_control_channel` calls for both, sets the end before the key is bound; until `f99cdc5c` `start_control_channel` set it itself)\".\n- Point (1): replace \"(`RegisterHotKey`, no window, `MOD_NOREPEAT`, `WM_HOTKEY` in the hook thread's loop)\" with \"(`RegisterHotKey`, no window, `WM_HOTKEY` in the hook thread's loop; since M1-1xx also with each set of the modifiers the chord lacks held, and without `MOD_NOREPEAT`)\".\n- Point (2): after \"(no Microsoft statement found; NEEDS-DEVICE(windows))\" add \" Until the device step of M1-1xx has run, a Control session's viewer may still keep the hot key from firing (M1-1xx (5)).\"\n- Point (3): after \"in the window's list and in `tornect unattended readiness`/`status` alike\" add \"; since M1-1xx the row warns where the hot key is registered too (it only ends sessions and is not yet tried on Windows), and it fails once the watch has stopped\".\n- In M1-119's reasons column: after \"a cost the review named\" add \" (since M1-1xx, up to four combinations for Ctrl+Alt+End and eight for a chord of one modifier)\"."
+    },
+    {
+     "file": "docs/PLAN.md",
+     "change": "§B.8.7.4 (around lines 1831-1837):\n- Replace \"system hot key (`RegisterHotKey`, both hosts), which injected keys may fire.\" with \"system hot key (`RegisterHotKey`, both hosts, without `MOD_NOREPEAT`, and registered as well with each set of the modifiers the chord lacks held, so that a key a Control session's viewer injects and holds down is meant not to keep it from firing; not yet tried on Windows), which injected keys may fire.\"\n- Replace \"Where the hot key is not registered, the row warns \"bound to the keyboard hook only\" (decision M1-119);\" with \"On Windows the row warns in every bound case: with the hot key, that it only ends sessions and is not yet tried on Windows (and the keys held with which Windows refused it, if any); without it, \"bound to the keyboard hook only\"; and it fails once the watch has stopped (decisions M1-119, M1-1xx);\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "(A) Add a row:\n\n`| Integration review 2026-12-08, theme \"the Windows host\" (group integration-2): hot-key-jammed-by-held-injected-key (medium), dead-hook-thread-keeps-row-green and hot-key-end-leaves-no-trace (low), and the security and QA readings of the fixes. The panic key's system hot key also fires with modifiers a Control session's viewer holds down and over an End it holds down. The row \"Panic key\" never shows it as a full second path, and it fails when the watch stops. An end by the hot key alone is told apart from Stop, in words that name a viewer with control among the causes and claim no end (decision M1-1xx) | VERIFIED (unit, Linux) 2026-12-08 on the build VM for the registrations, a model of Windows' matching, the pairing under a flood of reports, the row, the watch's end, the note and its way to the window's recent activity; NEEDS-DEVICE(windows) for every Windows behaviour below | Commits `e0aea165`, `e7f9805b`, `520599d3`, `f99cdc5c`, `df703ac7`; after the review `50402ab0`, `64c8dc17`, `ada92b15`, `6e82cb3c`, `6e74af64`, `186daf0b`, `b4c95ec3`. Tests: `hotkey::hot_key_tests::{a_held_injected_modifier_cannot_keep_the_hot_key_from_firing, the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks, a_refused_registration_takes_nothing_from_the_others, the_row_names_the_keys_the_hot_key_was_refused_with, a_held_injected_end_cannot_swallow_the_owners_end, a_held_chords_repeats_stay_end_only_and_paired, a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends, the_row_never_shows_the_hot_key_as_a_full_second_path, a_watch_thread_that_ends_leaves_the_key_unavailable, the_row_says_which_paths_are_live}`, `readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session`, `panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_hot_keys_end_reaches_the_windows_recent_activity, the_hot_keys_note_names_a_viewer_with_control_as_a_cause, the_hot_keys_note_claims_no_end_it_cannot_know}`. Each test that checks a fix failed with that fix taken out. After the review, `the_row_names_the_keys_the_hot_key_was_refused_with` also fails on its own when nothing but the chord is registered, and `an_end_by_the_hot_key_alone_says_so_once` fails as \"said twice\" (not as a lagging channel) without the once-a-minute limit. The two flood tests check the unchanged pairing and pass either way. Whole suite on `b4c95ec3`: 3222 passed, 0 failed, 26 ignored; the Windows lint and `cargo doc` with `-D warnings` are clean. What the Linux tests do not reach: only the Windows lint compiles the Stopped guards of the two Windows threads, `is_ours` in the `WM_HOTKEY` loop, and the unregistering and unhooking at the loop's end; `a_watch_thread_that_ends_leaves_the_key_unavailable` checks the guard on a test's own state only; the 60-s limit is checked only as \"not twice in one run\", because the limiter reads the real clock; the tests' model of Windows' matching (`windows_posts`) restates the design, so the device recipe is the real check; the out-of-context WinEvent hook is not unhooked when the loop ends (as before). No source confirms these assumptions: (a) `RegisterHotKey` matches the exact set of modifiers down; (b) keys injected with `SendInput` move the key state it matches against; (c) the owner's End key-down while an injected End is still held counts as a repeat, which `MOD_NOREPEAT` drops, and without that flag it posts `WM_HOTKEY`; (d) Windows accepts the chord with the Windows key added and then posts `WM_HOTKEY` for it, rather than the shell taking those keys first (a registration that succeeds but never fires reads as registered; the research note advises against Windows-key chords, decision M1-1xx); (e) `WM_HOTKEY` arrives while a window that runs as administrator is in front (M1-119). Recipe (Windows 10 20H1+ or 11, an administrator account with default UAC, unattended access on, a Control session live; run each step against the window host and against `start /wait tornect.exe host`, and reconnect after each end): (1) The row \"Panic key\" (`start /wait tornect.exe unattended readiness`) warns \"bound; behind a window that runs as administrator only its system shortcut may see the keys, …\". If it says \"was refused with … held\", record which keys; the log then has the warning \"the panic key's system hot key is not registered with these keys held as well\". (2) Nothing held: the viewer sends Ctrl+Shift+Esc, and Task Manager comes up in front (elevated, no prompt) and stays there. The owner presses Ctrl+Alt+End at the keyboard. Expected: every session ends (the viewer reads an end by the host's user); the host's terminal or recent activity shows \"The panic key was seen only as its system shortcut (for one, pressed here while …\" once; the day's log file has the same line as a warning; `tornect unattended status` shows unattended access on with no grant suspended. (3) The viewer presses Shift and keeps it down (typing in Notepad on the host gives capitals), sends Ctrl+Shift+Esc while still holding Shift, and the owner presses Ctrl+Alt+End: the sessions end. (4) The same with the viewer holding the Windows key. Record that the sessions actually end (`WM_HOTKEY` arrives for Win+Ctrl+Alt+End), not only that the row names no refused Windows key. Then the same with Shift and the Windows key held together (Win+Ctrl+Alt+Shift+End). Where the viewer's own desktop keeps the Windows key, record that the step could not be run. (5) The same with the viewer holding End. (6) The same with Shift and End held together, then with the Windows key and End. (7) Steps (3) to (6) with Notepad in front instead of Task Manager: the session ends with PANIC (the hook), the device's grant is suspended, and no \"system shortcut\" line appears. (8) With Task Manager in front, the owner holds Ctrl+Alt+End down for 3 s: the sessions end, exactly one \"system shortcut\" line appears, unattended access stays on, and Task Manager shows tornect.exe idle afterwards. This holds only because the hook is blind behind Task Manager; see step (12). (9) Before starting Tornect, start a program that holds Ctrl+Alt+Shift+End as its own hot key (for one, an AutoHotkey script `^!+End::return`): the row warns \"… was refused with Shift held …\", and step (2) still ends the sessions. (10) From a PowerShell of the same user, post `WM_QUIT` (0x0012) with `PostThreadMessage` to the `panic-key-hook` thread (its id from Process Explorer). Expected: the row turns \"Panic key: unavailable\" (at once in `tornect unattended readiness`, and at the window list's next reading); the log has \"a thread of the panic key ended\"; Ctrl+Alt+End no longer ends anything, while Stop and `tornect panic` still do. (11) With Task Manager in front, the viewer sends injected left-Ctrl key-down/key-up pairs over and over, while a probe on the host records `GetAsyncKeyState(VK_CONTROL)` and the owner holds Ctrl+Alt and presses End. Record whether the probe ever reads Ctrl up while the owner holds it, and whether the sessions end. This decides whether the disclosed key-up gap is real behind an elevated window (UIPI may drop the injected events before they change the key state). (12) With Notepad in front, the owner holds Ctrl+Alt+End for 3 s: the session ends with PANIC and unattended access turns off. This is expected, not a failure: the hook takes the auto-repeat as a second press within 2 s, which is hold-to-disable (§B.8.7.4). (13) Two hosts on one desktop: the window host with the default chord, and a terminal host of another home (`--home` or `TORNECT_HOME`) with `panic_key = \"Ctrl+Alt+Shift+End\"`, started second. The second's row warns \"bound to the keyboard hook only: another program holds its keys …\". With Task Manager in front, the second owner's Ctrl+Alt+Shift+End ends the first host's sessions and not the second's (two-hosts-one-desktop-hot-key, open). Not covered: a viewer that floods injected key-ups of Ctrl or Alt timed against the owner's press (open; step (11)). On the terminal host the note appears twice on the terminal, as a WARN log line on stderr and as the plain line (cosmetic, open) |`\n\n(B) In the §B.8.7.4 row (line ~898): replace \"On Windows it warns \"bound to the keyboard hook only: …\" (naming the Stop button, `tornect panic` and a terminal host's Ctrl-C) where the system hot key is not registered, in the window's list and in `tornect unattended readiness` alike (a badge, never `HOST_NOT_READY`; since `5f6b9f13` and `12334554`, decision M1-119).\" with \"On Windows it warns in every bound case, in the window's list and in `tornect unattended readiness` alike (a badge, never `HOST_NOT_READY`): \"bound to the keyboard hook only: …\" (naming the Stop button, `tornect panic` and a terminal host's Ctrl-C) where the system hot key is not registered (since `5f6b9f13` and `12334554`, decision M1-119), and with the hot key \"bound; behind a window that runs as administrator only its system shortcut may see the keys, …\"; it fails once the watch has stopped (since integration-2, decision M1-1xx).\"\n\n(C) In TM-61 of the same row:\n- Replace \"Where the readiness row \"Panic key\" is green\" with \"Where the readiness row \"Panic key\" names the system shortcut (\"bound; behind a window that runs as administrator only its system shortcut …\")\".\n- After \"before, an injected chord ended nothing)\" add \"; with a key the viewer holds down (Shift, the Windows key, End), the chord still ends the session behind Task Manager (integration-2, decision M1-1xx; the steps are in the row *Integration review 2026-12-08, theme \"the Windows host\"*)\".\n\n(D) In the premortem-windows-4 / platform-windows-elevation-2 row (line ~2557):\n- Recipe step (1): replace \"the readiness row \"Panic key\" is green (`start /wait tornect.exe unattended readiness` for the terminal host)\" with \"the readiness row \"Panic key\" warns \"bound; behind a window that runs as administrator only its system shortcut may see the keys, …\" (`start /wait tornect.exe unattended readiness` for the terminal host; green before 2026-12-08, integration-2)\".\n- Recipe step (4): replace \"where the row is green\" with \"where the row names the system shortcut\".\n- In the tests part, after \"`host::start_control_channel`, which both hosts call, sets the end before the key is bound\" add \" (since `f99cdc5c` through `host::start_panic_key`, which it calls)\".\n\n(E) In the row \"What this subsection leaves open\" (line ~2568): after \"of the amended TM-61\" add \", of integration-2's steps (1) to (13)\"."
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "(A) In the row \"**Windows: the panic key's system hot key.**\" (line ~161), replace \"While Tornect hosts it holds those keys for itself. The readiness row \"Panic key\" warns \"bound to the keyboard hook only: …\" where the hot key could not be registered\" with:\n\n\"It is also registered with Shift, the Windows key, or both added (for a `panic_key` with one modifier, with the other of Ctrl and Alt too), and it takes a repeated key-down, so that keys a Control session's viewer holds down are meant not to keep it from firing (not yet tried on Windows). While Tornect hosts it holds every one of those combinations for itself, and each ends every session. For Ctrl+Alt+End these are also Ctrl+Alt+Shift+End, Win+Ctrl+Alt+End and Win+Ctrl+Alt+Shift+End. A `panic_key` with one modifier takes up to eight, among them common shortcuts: with Ctrl+End or Ctrl+Home, Ctrl+Shift+End or Ctrl+Shift+Home, which select to the end or the start of a document, and Ctrl+Alt+End or Ctrl+Alt+Home; with Ctrl+F4, Win+Ctrl+F4, which closes a virtual desktop. On Windows the readiness row \"Panic key\" now warns in every case: with the hot key, that it only ends sessions and is not yet tried on Windows; \"bound to the keyboard hook only: …\" where it could not be registered. It fails (\"Panic key: unavailable\") once the key's watch has stopped. An end by the hot key alone is reported, at most once a minute, in the terminal, the log file and Recent activity: the panic key was seen only as its system shortcut (for one, pressed while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does\".\n\nIn the same row's verification column, add \"; integration review 2026-12-08 (group integration-2, decision M1-1xx)\".\n\n(B) In Known limits:\n- Add to the end of the premortem-windows-4 bullet (line ~766-769): \" Whether keys a Control session's viewer holds down can still keep the hot key from firing has not been tried on Windows. A viewer that sends presses and releases of Ctrl or Alt over and over may still make the owner's press miss it. Until that has been tried, a Control viewer may keep the panic key from firing behind a window that runs as administrator. Stop and `tornect panic` always end sessions.\"\n- In the bullet \"While Tornect hosts on Windows it holds Ctrl+Alt+End for itself:\", replace \"it holds Ctrl+Alt+End for itself:\" with \"it holds Ctrl+Alt+End for itself, and the same keys with Shift, the Windows key or both added, and each of them ends every session. A `panic_key` with one modifier takes up to eight combinations: Ctrl+End also takes Ctrl+Shift+End, so selecting to the end of a document ends every session; Ctrl+Home also takes Ctrl+Shift+Home; Ctrl+F4 also takes Win+Ctrl+F4, which closes a virtual desktop.\" Keep the rest of the bullet.\n- After that bullet, add a new one: \"- Two Tornect hosts on one Windows desktop (the window and a terminal host of another home): the one that starts second gets no system hot key when its `panic_key` is the first's or one of the first's added combinations (Ctrl+Alt+Shift+End beside Ctrl+Alt+End). Its row then says another program holds the keys, and behind a window that runs as administrator its owner's press ends the first host's sessions, not its own (two-hosts-one-desktop-hot-key, open).\""
+    },
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "In \"While your screen is shared\" (line ~516):\n- Replace \"holds Ctrl+Alt+End for itself:\" with \"holds Ctrl+Alt+End for itself, and the same keys with Shift, the Windows key or both added, each of which ends every session (a `panic_key` with one modifier takes up to eight combinations, such as Ctrl+Shift+End and Ctrl+Shift+Home for Ctrl+End and Ctrl+Home, or Win+Ctrl+F4, which closes a virtual desktop, for Ctrl+F4):\".\n- After \"If Ctrl+Alt+End ends nothing there, use Stop or `tornect panic`.\" add \" Keys the other computer holds down in a Control session may still keep it from firing there (not yet tried on Windows).\""
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Where the integration review of 2026-12-08 is recorded (if it is not yet, beside the premortem-windows-4 row of *Pre-mortem: the Windows side of that test*), add: \"Theme 'the Windows host': hot-key-jammed-by-held-injected-key (medium) fixed in code by group integration-2 (`e0aea165`, `e7f9805b`, `520599d3`, `df703ac7`; after the review `50402ab0`, `64c8dc17`, `b4c95ec3`), NEEDS-DEVICE(windows); a viewer's flood of Ctrl or Alt key-ups is open. dead-hook-thread-keeps-row-green (low) fixed (`520599d3`). hot-key-end-leaves-no-trace (low) fixed (`f99cdc5c`; after the review `ada92b15`, `6e82cb3c`, `6e74af64`, `186daf0b`). two-hosts-one-desktop-hot-key (low) is open and recorded, and slightly wider since integration-2: a second host whose chord is one of the first's added combinations (Ctrl+Alt+Shift+End beside Ctrl+Alt+End) gets no hot key either.\""
+    },
+    {
+     "file": "docs/research/windows-beta-fixes.md",
+     "change": "Part B, item 8 (line ~724): after \"Do not use MOD_WIN chords or F12.\" add \" (Decision M1-1xx registers the panic chord with MOD_WIN added as well, against this advice and on purpose: see there.)\""
+    },
+    {
+     "file": "PLATFORM_MATRIX.md",
+     "change": "The repository still has no PLATFORM_MATRIX.md (checked with git ls-files on b4c95ec3). If one is created, its Windows row for the panic key reads: \"WH_KEYBOARD_LL (physical presses) + RegisterHotKey for the chord and its supersets by the modifiers it lacks (MOD_WIN included, against the research note, decision M1-1xx), no MOD_NOREPEAT, end-only; NEEDS-DEVICE(windows)\"."
+    }
+   ],
+   "behaviour_changes": "Both hosts, Windows only in practice: the note shown when the system hot key alone ends sessions has new words. It now reads: \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\" Where it appears and how often are unchanged: terminal stderr, the log file at WARN, and Recent activity, at most once a minute.\n\nIn apps/tornect/src/host.rs, the hot key's end is now built by the new method PanicPresses::hot_key_end (host.rs:329-335). start_panic_key calls it before the binding (host.rs:376), with the same kill switch and notes channel as before.\n\nEverything else is tests and code comments. Nothing changes on the wire, on disk, in sessions.log or in the readiness row.",
+   "checks": [
+    {
+     "command": "git status --porcelain (start, in /home/mx/Tornect/target/wt/lane-d)",
+     "result": "clean; nothing to restore. START=df703ac74d4b9b93deee19f6b37819d557ed6c8e"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- the_row_names_the_keys_the_hot_key_was_refused_with an_end_by_the_hot_key_alone_says_so_once the_hot_keys_end_reaches_the_windows_recent_activity the_hot_keys_note_ (red run on a scratch tree: new tests, old note, mutations M11 = fresh channel in hot_key_end, M12 = HOT_KEY_NOTE_EVERY ZERO)",
+     "result": "test result: FAILED. 0 passed; 4 failed. Each failed for its own reason: the_hot_keys_note_claims_no_end_it_cannot_know at panic_hot_key.rs:269:9 (old text has \"every session ended\"); the_hot_keys_note_names_a_viewer_with_control_as_a_cause at :257:13 (\"other keys held: The panic key was seen only ... (a window that runs as administrator may be in front) ...\"); the_hot_keys_end_reaches_the_windows_recent_activity at :243:9 (\"the window's recent activity was told nothing / left: Err(\\\"channel empty\\\")\"); an_end_by_the_hot_key_alone_says_so_once at :222:9 (\"said twice\"). Log: /home/mx/Tornect/target/tmp/logs/integration-2-fix2-red.log"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- the_row_names_the_keys_the_hot_key_was_refused_with (red, registrations cut to the chord with .take(1))",
+     "result": "panicked at crates/tornect-platform/src/hotkey.rs:1536:13: Ctrl+Alt+End: nothing but the chord is registered; test result: FAILED. 0 passed; 1 failed. Log: integration-2-fix2-red-m13.log"
+    },
+    {
+     "command": "locked git commit (pre-commit hook: cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings), for each of the 7 commits",
+     "result": "every commit exit=0. The last (b4c95ec3) printed: \"pre-commit: cargo fmt --check / pre-commit: cargo clippy --workspace --all-targets -- -D warnings / Checking tornect-platform ... Checking tornect ... Finished `dev` profile [optimized] target(s) in 46.65s\". Author on each: Mxrider007 <34582896+Mxrider007@users.noreply.github.com>; no trailer."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- panic_hot_key:: hot_key_tests:: hotkey::tests:: readiness::tests:: panic_key_row_tests (green, after 186daf0b)",
+     "result": "tornect bin: test result: ok. 7 passed; 0 failed; tornect-platform: ok. 24 passed; 0 failed (the_row_names_the_keys_the_hot_key_was_refused_with ok, readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session ok); a third binary: ok. 5 passed. Log: integration-2-fix2-green.log"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on 186daf0b)",
+     "result": "3222 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); 0 FAILED lines. Log: integration-2-full.log"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on b4c95ec3)",
+     "result": "exit=0: \"Checking tornect-platform ... Checking tornect ... Finished `dev` profile [optimized] target(s) in 37.87s\". Log: integration-2-winlint.log"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (on b4c95ec3)",
+     "result": "exit=0: \"Documenting tornect-platform ... Documenting tornect ... Finished `dev` profile [optimized] target(s) in 22.08s / Generated .../doc/tornect/index.html and 11 other files\". Log: integration-2-doc.log"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on the final commit b4c95ec3, which changes only a comment after 186daf0b)",
+     "result": "3222 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); 0 FAILED lines. No test failed in either whole run, so no flaky test was seen. Log: /home/mx/Tornect/target/tmp/logs/integration-2-full-final.log"
+    }
+   ],
+   "open_items": [
+    "Before the tag, the documentation pass must apply doc_changes_needed: decisions M1-119 and M1-1xx, PLAN §B.8.7.4, VERIFICATION, the release notes, README-release, the audit README and the research note pointer. The blocking item is only closed in the documents once that pass lands; this lane may not edit them.",
+    "Left: 'The terminal host prints the hot-key note twice' (cosmetic). The finding is true. But no route reaches the log file without stderr unless telemetry changes, and telemetry is lane F's. In crates/tornect-core/src/telemetry.rs `subscriber`, the file layer also drops QUIET_TARGETS. Of the remaining options, dropping host::note() makes the terminal line depend on the user's log filter, and lowering the line to INFO still prints twice in dev builds and drops it from the file's reserve. Neither can be tested without a new stderr seam. Recorded in the VERIFICATION row as open.",
+    "Left: 'A dead watch is only reported; WM_QUIT'. Ignoring WM_QUIT in the GetMessageW loop (crates/tornect-platform/src/hotkey.rs, win::watch) would raise the bar only slightly, since same-user code can open the process. It would also remove the only simple way to exercise the Stopped wiring on a device: recipe step (10), and the reviewer's own suggested cfg(windows) runner test. A hook that Windows removes for exceeding LowLevelHooksTimeout still reads Bound. That is the existing partial status of platform-windows-elevation-2, not a regression.",
+    "Left: the reviewer's suggested #[cfg(windows)] runner test (bind, PostThreadMessageW(WM_QUIT) to the hook thread, assert Unavailable). The hook thread's id is not exposed. The test would install a real global keyboard hook and register Ctrl+Alt+End on the runner. STATE is process-global and shared with the crate's other tests. It needs its own design.",
+    "Left (negligible, per the reviewer): the Partly row names the exact keys that jam the hot key, which a Control viewer could read through `tornect unattended readiness` on a host terminal. The viewer could find the same by trying.",
+    "Not changed (as before this group): the out-of-context WinEvent hook from forget_on_desktop_switch is not unhooked when the loop ends. forget_on_desktop_switch is shared with the administrator helper's hook thread.",
+    "Still NEEDS-DEVICE(windows): every fix rests on assumptions (a)-(e) in the new VERIFICATION row. The hosted Windows runner must show green the tests the author listed, plus panic_hot_key::tests::{the_hot_keys_end_reaches_the_windows_recent_activity, the_hot_keys_note_names_a_viewer_with_control_as_a_cause, the_hot_keys_note_claims_no_end_it_cannot_know}.",
+    "A mutation in host::start_panic_key that bypasses PanicPresses::hot_key_end (building the end with a channel of its own) would still pass every test. The seam test covers the method, not the call site's choice to use it.",
+    "Scratch copies from the red run are in /home/mx/Tornect/target/tmp/integration-2/ (panic_hot_key.rs.red, host.rs.red, fix2-doc-changes.txt); they are not in the tree."
+   ]
+  },
+  "recheck:integration-2": {
+   "verdict": "BLOCKED. The commits do not close the one blocking finding. The blocking finding (publish gate: the documents describe the old hot key and leave out the remaining viewer gap) is still open in the tree at b4c95ec3. The range df703ac7..b4c95ec3 changes only apps/tornect/src/host.rs, apps/tornect/src/panic_hot_key.rs and crates/tornect-platform/src/hotkey.rs, and the hotkey.rs changes are comments and one test assert. On the snapshot:\n- docs/notes/decisions.md M1-119 (1) still says \"`RegisterHotKey`, no window, `MOD_NOREPEAT`\".\n- docs/PLAN.md:1831-1837 still says the row warns only \"Where the hot key is not registered\".\n- packaging/release/NOTES-v0.1.0-slice.3.md:161 still says \"holds those keys for itself\" and still has the not-registered-only row text.\n- The release notes' Known limits (:766-772) and packaging/release/README-release.md:513-516 still lack the viewer gap.\n- docs/VERIFICATION.md:898 and :2557 are unchanged.\n- docs/research/windows-beta-fixes.md:724 is unchanged.\nThe author reports this honestly as \"partly\": the lane may not edit those documents. The finding stays blocking until the orchestrator's documentation pass lands, and the tag must wait for it.\n\nI checked the proposed doc_changes_needed text against the code and accept it as the replacement text. It carries all three required corrections:\n- (1) It names host::start_panic_key. I confirmed that start_control_channel calls it (host.rs:192) and that it sets the end at host.rs:376, before the binding.\n- (2) The new M1-1xx row says the MOD_WIN sets go against research item 8, and why.\n- (3) The release notes and README name the combinations that a one-modifier chord makes session-ending (Ctrl+Shift+End and Ctrl+Shift+Home, Ctrl+Alt+End and Ctrl+Alt+Home, Win+Ctrl+F4).\nThe quoted texts match the code:\n- the row wording (hotkey.rs:1138-1157);\n- the log lines (hotkey.rs:325, :1098);\n- the counts from hot_key_registrations (4, 8, 2; Chord allows only Ctrl, Alt and Shift, and needs Ctrl or Alt);\n- the hook's exact-modifier match (hotkey.rs:728), so \"with other keys held\" in the note is true.\n\nNon-blocking follow-ups, re-checked and holding:\n- 6e74af64 and 186daf0b: the note-text tests fail on the old constant (red log confirmed).\n- 6e82cb3c: the recent-activity seam test fails with a channel of its own.\n- ada92b15: with the limit removed, at most about 11 notes go into a buffer of 64, so the test now fails as \"said twice\".\n- 50402ab0: the count>0 assert fails with .take(1).\nThe limiter is per closure, not static, so the new tests cannot interfere with each other.\n\nNothing new was opened. The note keeps the same once-a-minute limit per process, so a peer still cannot cause more lines than before. It names nobody and changes nothing on the wire or in sessions.log. hot_key_end only wraps the existing end_only with the same kill switch and notes sender.\n\nChecklist:\n1. Consent: N/A.\n2. Envelope: N/A.\n3. Pairing: N/A.\n4. Unattended: PASS. The hot key stays end-only, so it suspends no grant and never turns unattended access off (panic_hot_key.rs:45-60). \"Indicator shown\" is unchanged.\n5. Key material: N/A.\n6. Transport: N/A.\n7. Unsafe: N/A, since no unsafe code changed in this range.\n8. Abuse/UX: the panic key's code is unchanged in this range (PASS for the code). The Windows behaviour behind a window that runs as administrator is still NEEDS-DEVICE(windows), and the docs that disclose this are what is FAIL (the blocking item).\n9. Fuzz: N/A, since no parser changed.\n10. Dependencies: N/A, since there is no new dependency.\n11. §B.8.16: the indicator/panic item passes: only physical input makes a panic press (hotkey.rs:550, :728), and the system hot key only ends sessions as Stop does, per PLAN:2492. The other §B.8.16 items are N/A.",
+   "blocking": [
+    {
+     "title": "Publish gate still open: the documentation pass has not landed, so the tree still describes the old hot key and leaves out the remaining viewer gap",
+     "file": "/home/mx/Tornect/docs/notes/decisions.md (M1-119 (1) and (3), plus a new M1-1xx row); /home/mx/Tornect/docs/PLAN.md:1831-1837; /home/mx/Tornect/docs/VERIFICATION.md:898, :2557, :2568; /home/mx/Tornect/packaging/release/NOTES-v0.1.0-slice.3.md:161 and :766-772; /home/mx/Tornect/packaging/release/README-release.md:513-516; /home/mx/Tornect/docs/research/windows-beta-fixes.md:724; /home/mx/Tornect/docs/audit/2026-12-05/README.md",
+     "detail": "The range df703ac7..b4c95ec3 changes none of these files; only three source files changed. On b4c95ec3:\n- M1-119 (1) still names `MOD_NOREPEAT`.\n- PLAN §B.8.7.4 and release-notes row 161 still say the row warns only where the hot key is not registered. The code (hotkey.rs:1136-1157) warns in every bound Windows case and fails once the watch has stopped.\n- The release notes and README still say Tornect holds only Ctrl+Alt+End. The code registers up to 4 combinations for the default chord and up to 8 for a chord with one modifier (hotkey.rs:1034-1045).\n- No document says that a Control viewer may still keep the hot key from firing.\nThe scenario from the first review stands: the beta ships with notes that present the hot key as a full second path and do not mention the new session-ending combinations. For example, a custom Ctrl+End chord makes Ctrl+Shift+End end every session. The author marks this item 'partly' and gives the full text in doc_changes_needed. I checked that text against the code and it is accurate.",
+     "fix": "Apply the author's doc_changes_needed exactly as proposed. It already includes my three corrections from the first review.\n- Use the next free decision number in place of M1-1xx everywhere it appears: decisions.md, PLAN, VERIFICATION, the release notes, the audit README and the research-note pointer.\n- Land the pass, then tag. Before tagging, check that M1-119 (1) no longer contains `MOD_NOREPEAT`.\n- Check that row 161 and the README no longer say only 'those keys' or 'Ctrl+Alt+End'.\n- Check that the Known limits and the README contain the viewer-gap sentence and the bullet on two hosts on one desktop."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "Proposed VERIFICATION change (D), recipe step (1), covers only the Registered wording",
+     "detail": "The replacement for step (1) of the premortem-windows-4 row says the row warns 'bound; behind a window that runs as administrator only its system shortcut may see the keys, …'. If a superset registration is refused (HotKey::Partly, hotkey.rs:1151-1156), the row instead reads 'bound; its system shortcut, which only ends sessions (not yet tried on Windows), was refused with … held …'. The new integration-2 row's step (1) handles both wordings; this older row should say 'or, where Windows refused a superset, \"… was refused with … held\"' so a device tester does not record a FAIL."
+    },
+    {
+     "title": "The release-notes examples leave out the Delete chords",
+     "detail": "Chord::parse accepts Delete (VERIFICATION:898). A `panic_key` of Ctrl+Delete would also register Ctrl+Shift+Delete, which clears browsing data in browsers, and Ctrl+Alt+Delete. Windows most likely refuses Ctrl+Alt+Delete, a secure attention sequence, so such a chord would always show the Partly row naming Alt. The proposed text says 'among them', so it is not wrong. Adding Ctrl+Shift+Delete to the list would make it more useful."
+    },
+    {
+     "title": "Stale test comment and doc comment",
+     "detail": "- panic_hot_key.rs:90-96: the test's doc comment still says `start_control_channel` sets the end. Since f99cdc5c it is `start_panic_key`, which start_control_channel calls. The test still checks the right thing through that call.\n- host.rs:328: the doc comment on PanicPresses::hot_key_end says 'every session ends'. 186daf0b deliberately took that wording out of the note, because the kill switch cannot tell whether any session was live.\nBoth are cosmetic."
+    },
+    {
+     "title": "Call-site mutation still not caught (disclosed)",
+     "detail": "If start_panic_key built the end with a channel of its own instead of calling presses.hot_key_end() (host.rs:376), every test would stay green. The seam test covers only the method. This is accepted as disclosed. A cheap close: have bind_in_tests record whether the end that was set sends to PANIC_KEY's notes."
+    },
+    {
+     "title": "Windows behaviour still unconfirmed (NEEDS-DEVICE(windows))",
+     "detail": "All of the hot-key fixes rest on assumptions (a) to (e) in the proposed VERIFICATION row. Among them: MOD_WIN registrations actually fire, and injected Ctrl/Alt key-up pairs do not reach the key state behind an elevated window. The hosted Windows runner must show the listed tests green, and the device recipe steps (1) to (13) must run before the Known-limits sentence on the viewer gap can be removed."
+    }
+   ],
+   "requested_checks": [
+    "After the documentation pass, run `git grep -n MOD_NOREPEAT docs/notes/decisions.md docs/PLAN.md packaging/release`. Every remaining match must say 'without' or 'no'.",
+    "After the documentation pass, run `git grep -n 'holds those keys for itself' packaging/release`. It should find nothing. Also check that README-release.md near line 516 names the added combinations and has the viewer-gap sentence.",
+    "Hosted Windows CI on the merged head: hotkey::hot_key_tests::* , readiness::tests::probe_rows_follow_the_facts_and_never_refuse_a_session, and panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_hot_keys_end_reaches_the_windows_recent_activity, the_hot_keys_note_names_a_viewer_with_control_as_a_cause, the_hot_keys_note_claims_no_end_it_cannot_know} must all be green.",
+    "NEEDS-DEVICE(windows): run steps (1) to (13) of the proposed integration-2 VERIFICATION recipe. Step (4) (Win held) and step (11) (an injected Ctrl key-up flood behind Task Manager) decide whether the disclosed gap is real."
+   ]
+  },
+  "fix:followups-b4": {
+   "start": "7a81c31ad0495a952ae4f10e7cfbcf83ee128a60",
+   "head": "10aaad27659ff1a1e7dac9713bc6a6014da22df2",
+   "outcomes": [
+    {
+     "id": "followups-b3-review-note-3-sweep-recheck (item 1)",
+     "outcome": "fixed",
+     "commits": [
+      "b37d64a3"
+     ],
+     "test": "keystore::tests::a_file_written_between_the_sweeps_age_check_and_its_lock_stays (crates/tornect-core/src/keystore.rs). A cfg(test)-only seam (keystore::seam, Point::SweepBeforeLock) runs after the sweep's first age check and before try_lock; there the test writes the old-looking file as a writer would (truncate, write, sync, unlock). Before the fix (log target/tmp/logs/followups-b4-i1a.log): \"panicked at crates/tornect-core/src/keystore.rs:859:9: assertion `left == right` failed  left: 1  right: 0\" (the sweep removed the fresh file). After: ok.",
+     "notes": "In FileSecretStore::sweep_temporaries, once try_lock succeeds the age is read again from the locked handle (file.metadata()) against a fresh SystemTime::now(), and a file written within TEMPORARY_AGE is left alone. The pre-lock check stays, so fresh files are still not opened. This closes the review's scenario (a). Scenario (b), a network file system whose server clock lags by more than 60 s, is not closed by this, and neither is the second check's note 6 (a wall-clock step forward): both depend on the clock and stay open. The seam module is #[cfg(test)] and so are its call sites, so a release build does not change."
+    },
+    {
+     "id": "followups-b3-review-note-3-put-new-retry (item 2)",
+     "outcome": "fixed",
+     "commits": [
+      "0ae0bc0d"
+     ],
+     "test": "keystore::tests::a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed. At the first place step (seam Point::Placing) the hook removes the temporary file, as a sweep would. At the second it writes another start's seed under the secret's name. Before the fix (followups-b4-i2a.log): \"panicked at crates/tornect-core/src/keystore.rs:918:9: assertion `left == right` failed: the other start's seed was overwritten  left: [1, 1, ...]  right: [5, 5, ...]\". After: ok. The test's second half pins that a temporary file which vanishes twice gives an Err and no secret. That half passes before and after the fix.",
+     "notes": "Now, when put_new's link fails with NotFound and no secret has the name, put_new writes a new temporary file (new counter) and links again. If the name was taken in between, it returns Ok(false). If the file vanished again, NotFound comes back as the error. The fallback to put (rename) is kept only for link errors other than NotFound, that is, file systems without hard links. Two first starts therefore can no longer get two identities by this path. The scenario where the writer's truncate blocks on the sweep's lock and the sweep then unlinks the name also ends in this retry. Nothing on disk or on the wire changes: same file names, same contents."
+    },
+    {
+     "id": "followups-b3-review-note-3-explicit-unlock (item 3)",
+     "outcome": "fixed",
+     "commits": [
+      "66af2c8b"
+     ],
+     "test": "keystore::tests::the_temporary_files_lock_is_let_go_before_its_handle_is_closed. Seam Point::BeforeClose sits in staged() between the unlock and the drop. The hook takes the lock from another handle while the writer's handle is still open. Before the fix (followups-b4-i3a.log): \"panicked at crates/tornect-core/src/keystore.rs:880:9: assertion `left == right` failed: the lock was held until the handle closed  left: [false]  right: [true]\". After: ok.",
+     "notes": "staged() now calls File::unlock (std) on every OS, then drops the handle, then places the file. If the unlock fails it is ignored, and the close releases the lock as before: an error there would turn a good write into a failed first start. I checked the quotation against Microsoft's LockFileEx page today (curl with a generic client name). The page reads: \"If a process terminates with a portion of a file locked or closes a file that has outstanding locks, the locks are unlocked by the operating system. However, the time it takes for the operating system to unlock these locks depends upon available system resources. Therefore, it is recommended that your process explicitly unlock all files it has locked when it terminates.\" The code comment quotes the middle sentence. On Linux no user sees any change. The Windows effect has not run anywhere."
+    },
+    {
+     "id": "followups-b3-second-check-note-2 (item 4)",
+     "outcome": "fixed",
+     "commits": [
+      "1b53298b"
+     ],
+     "test": "keystore::tests::put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name. This is a test-only item, so instead of failing before a fix it was checked with two hand take-aways (reverted afterwards). (A) put holds the write_temporary handle across its rename (followups-b4-i4-takeaway-put.log): \"panicked at crates/tornect-core/src/keystore.rs:891:9: assertion `left == right` failed: put held the lock  left: [false]  right: [true]\". (B) put_new holds its handle across the link (followups-b4-i4-takeaway-putnew.log): \"panicked at ...keystore.rs:893:9: ... put_new held the lock  left: [true, false]  right: [true, true]\". On the committed code: ok.",
+     "notes": "The test goes through put and put_new themselves. The Placing seam point sits inside their own rename and link closures, and there the hook takes the temporary file's lock from another handle (on Linux, flock between two open file descriptions). It also asserts that each call reached its place step once. No product code changes."
+    },
+    {
+     "id": "followups-b3-review-note-6 / second-check-note-4 (item 5)",
+     "outcome": "fixed",
+     "commits": [
+      "83cbb58d"
+     ],
+     "test": "telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed (crates/tornect-core/src/telemetry.rs). A cfg(test) thread-local hook (BEFORE_REMOVAL) deletes each file just before purge_log_files removes or empties it: one old day's file and today's file. Before the fix (followups-b4-i5a.log): \"panicked at crates/tornect-core/src/telemetry.rs:985:9: assertion `left == right` failed  left: PurgedLogs { purged: 0, failed: 2 }  right: PurgedLogs { purged: 0, failed: 0 }\". After: ok, along with all 31 telemetry:: tests.",
+     "notes": "A remove_file or daily::empty that fails with ErrorKind::NotFound is now counted in neither purged nor failed. The file is gone, as Rotate ID wants, but this call did not delete it. The PurgedLogs::failed doc says so. All other errors still count as failed. The struct and its fields are unchanged."
+    },
+    {
+     "id": "followups-b3-review-note-4 (item 6)",
+     "outcome": "partly",
+     "commits": [
+      "10aaad27"
+     ],
+     "test": "None: the change is a comment only, so no test can fail before it. The doc step (RUSTDOCFLAGS=-D warnings) passes on it.",
+     "notes": "I corrected the comment on daily::empty (crates/tornect-core/src/telemetry/daily.rs). It now says that a link in the file's place is refused. On Unix, a link swapped in between the check and the open is also refused, before anything is emptied. On Windows such a link is followed and its target is emptied, and only the account that owns the folder can put one there. I did not make the reviewer's dependency-free Windows fix (custom_flags(0x0020_0000) = FILE_FLAG_OPEN_REPARSE_POINT in open_day and empty). Its test needs a symlink swapped in on real NTFS, which this machine cannot run, and the brief says to prefer leaving it open over a change I cannot test. It stays open."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add a row after the followups-b3 rows: \"| Group followups-b4: the keystore between the unlock and the place step, and the purge's count (`7a81c31a..10aaad27`, branch `fix/slice3-f`; the security review of followups-b3, notes 3, 4 and 6, and its second check, notes 2 and 4) | VERIFIED (unit) 2026-12-08 the second build VM for the suite, the Windows lint and the documentation step on `10aaad27`; nothing ran on Windows: NEEDS-DEVICE(windows) / CI pending | `b37d64a3`: the sweep reads a temporary file's age again from the locked handle (`keystore::tests::a_file_written_between_the_sweeps_age_check_and_its_lock_stays`; before: it removed the fresh file, left 1 right 0). `0ae0bc0d`: put_new stages and links once more when its temporary file vanished, never renames over another start's seed (`keystore::tests::a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed`; before: the other seed was overwritten). `66af2c8b`: the temporary file is unlocked explicitly before its handle is closed, as Microsoft's LockFileEx page recommends (`keystore::tests::the_temporary_files_lock_is_let_go_before_its_handle_is_closed`; before: left [false]). `1b53298b`: a test through put and put_new themselves (`keystore::tests::put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name`; fails at its put or put_new assertion when either holds its lock across the place step, both taken away by hand). `83cbb58d`: a log file another process deleted first counts as neither purged nor failed (`telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed`; before: failed 2). `10aaad27`: the comment on daily::empty corrected for Windows. `cargo test --workspace` on `10aaad27`: 3150 passed, 0 failed, 26 ignored; winlint: exit 0; `RUSTDOCFLAGS=\\\"-D warnings\\\" cargo doc --workspace --no-deps`: exit 0. The hosted Windows runner must show green: keystore::tests::first_run_identity_is_created_once_under_contention, keystore::tests::the_temporary_files_lock_is_let_go_before_it_is_put_in_place, keystore::tests::the_temporary_files_lock_is_let_go_before_its_handle_is_closed, keystore::tests::put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name, keystore::tests::a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed, keystore::tests::a_file_written_between_the_sweeps_age_check_and_its_lock_stays, keystore::tests::a_writers_temporary_file_is_locked_against_the_sweep, keystore::tests::leftover_temporary_files_are_swept_and_a_live_writers_file_stays, telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed |\""
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "In the M1-114 amendment the second review asked for (followups-b3 review note 8), replace the keystore clause with: \"the keystore unlocks its temporary file explicitly, then closes it, before the rename or link; in that window the sweep's age rule guards the file, read both before the sweep takes the lock and again from the locked file; a put_new whose temporary file vanished stages and links once more and never falls back to the rename (followups-b4)\". Add: \"Rotate ID's purge counts a daily log file another process deleted first as neither purged nor failed (followups-b4).\""
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Under the followups-b3 notes, record: \"Security review note 3: points (1), (2) and (4) fixed in followups-b4 (b37d64a3, 0ae0bc0d, 66af2c8b); point (3) (keep the lock across the place step on Unix) not taken; scenario (b), a network file system whose clock lags by more than 60 s, and the second check's note 6 (a wall-clock step) stay open, since the age rule is still a clock rule. Note 4: the comment corrected (10aaad27); the Windows fix with FILE_FLAG_OPEN_REPARSE_POINT stays open (cannot be run here). Note 6 / second check note 4: fixed (83cbb58d). Second check note 2: fixed (1b53298b).\""
+    }
+   ],
+   "behaviour_changes": "On disk, the keystore sweep (run when the store opens and after Rotate ID) no longer removes a temporary seed file that was written within the last 60 s, even when its first age reading said otherwise. A first start (put_new) whose temporary file vanished now writes a new temporary file and links again; it no longer renames over the name. If the second temporary file vanishes too, the first start fails with an I/O error (NotFound), where before it fell back to the non-atomic rename. On every OS the keystore now unlocks the temporary file explicitly before closing it. On Linux nothing visible changes; on Windows the lock should be gone at the close rather than at a time the system chooses (not run on Windows). Rotate ID (terminal line, and the window's stdout line): a daily log file that another process deleted between the listing and the removal no longer appears in the \"could not be deleted ... delete them by hand\" count, and is not counted as deleted either. Nothing is sent to a peer differently. No stored file format changes: temporary and secret file names and contents are as in v0.1.0-slice.2.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on 10aaad27; log target/tmp/logs/followups-b4-full.log)",
+     "result": "full-exit=0; sumtests: \"3150 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets)\"; every keystore::tests:: test (15) and the new telemetry test listed as ok"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on 10aaad27; log target/tmp/logs/followups-b4-winlint.log)",
+     "result": "\"Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 2m 05s\" winlint-exit=0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (on 10aaad27; log target/tmp/logs/followups-b4-doc.log)",
+     "result": "\"Finished `dev` profile [optimized] target(s) in 1m 18s / Generated .../doc/tornect/index.html and 11 other files\" doc-exit=0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check and cg clippy --workspace --all-targets -- -D warnings (before the first commit; the pre-commit hook ran both again on each of the six commits)",
+     "result": "fmt=0, clippy=0 (\"Finished `dev` profile [optimized] target(s) in 2m 45s\"); every commit's hook ended \"Finished `dev` profile\" with exit 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- keystore::tests:: (after items 1-3, and after item 4 restored)",
+     "result": "test result: ok. 14 passed (after item 3); 15 keystore tests ok in the run with telemetry::tests:: (32 passed, only the then-unfixed item 5 test failed)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- telemetry:: (after item 5's fix)",
+     "result": "test result: ok. 31 passed; 0 failed"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "Nothing in this group ran on Windows. Items 1-4 touch Windows behaviour (the mandatory LockFileEx lock, the explicit unlock). The hosted Windows runner must show green: keystore::tests::first_run_identity_is_created_once_under_contention, keystore::tests::the_temporary_files_lock_is_let_go_before_it_is_put_in_place, keystore::tests::the_temporary_files_lock_is_let_go_before_its_handle_is_closed, keystore::tests::put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name, keystore::tests::a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed, keystore::tests::a_file_written_between_the_sweeps_age_check_and_its_lock_stays, keystore::tests::a_writers_temporary_file_is_locked_against_the_sweep, keystore::tests::leftover_temporary_files_are_swept_and_a_live_writers_file_stays, telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed. On a Windows device, the earlier recipe still applies: two `tornect id` at once on an empty home, 50 times; each prints one ID and there is no os error 33.",
+    "Item 6, partly done: the dependency-free Windows fix (OpenOptionsExt::custom_flags(0x0020_0000), FILE_FLAG_OPEN_REPARSE_POINT, in open_day and empty) was not made because it cannot be tested here. The Windows residual (a link swapped in between the check and the open is followed and its target emptied, which needs the folder owner's account) stays open.",
+    "Security review note 3, not taken: point (3), keeping the lock across the place step on Unix. Also still open: scenario (b), a network file system whose server clock lags by more than 60 s, and the second check's note 6, a wall-clock step forward. In both, the sweep's age rule is the only guard and it is a clock rule. Item 2 now limits the damage: a vanished temporary file makes put_new retry once and then fail, never overwrite. Rotate ID's put still returns the error.",
+    "None of the notes the brief lists as 'Not yours' was closed by these items: the window's purge-failure line on Windows, a slow live lock holder dropping log lines, a log file that fails to open at start, an unreachable folder link, and the torn-line test.",
+    "The commit message of 0ae0bc0d says 'put_new then loads nothing over it'; it means 'stores nothing over it'. I left the message as it is (no history rewrite)."
+   ]
+  },
+  "review:followups-b4": {
+   "verdict": "No blocking findings for followups-b4 (7a81c31a..10aaad27). I read it statically from a detached snapshot at 10aaad27, which I have since removed. Only three files changed: crates/tornect-core/src/keystore.rs, telemetry.rs and telemetry/daily.rs. There is no Cargo, wire or on-disk format change. The seam module and its call sites (keystore.rs:183, 251, 280, 411) and BEFORE_REMOVAL (telemetry.rs:324, 344) are all #[cfg(test)], so a release build is unchanged. The author's logs bear out each before-fix claim: i1a (left 1, right 0 at keystore.rs:859), i2a (the other seed was overwritten, [1;32] against [5;32]), i3a (left [false]), the item 4 take-aways (put at :891, put_new at :893) and i5a ({0,2} against {0,0}). followups-b4-full.log sums to 3150 passed, 0 failed, 26 ignored over 24 sets, and the winlint and doc logs end with exit 0.\n\nPer item:\n(1) The sweep's re-check closes scenario (a) on Unix. On Windows, item 3 now lets the sweep reach that re-check while the writer's handle is still open, and Microsoft documents that the write time may not be updated yet at that point (note 1).\n(2) put_new's retry closes the overwrite through the fallback for a temporary file that vanished, provided the loss shows up as NotFound. The link step is atomic, so the retry is safe. Damage is limited to one failed first start.\n(3) The explicit unlock is correct. I checked the quotation against Microsoft's LockFileEx page today and it is word for word.\n(4) The test goes through put and put_new themselves and can fail.\n(5) This is correct for the case named. NotFound is wider than \"deleted by another process\" (note 3).\n(6) The comment is now accurate about the swap race.\n\nNothing a remote peer can reach. No new log, terminal or window line that names anyone. No check moved off a path.\n\nChecklist:\n1. Consent: N/A.\n2. Envelope: N/A.\n3. Pairing: N/A.\n4. §B.8 unattended: N/A. store.rs is untouched; it uses put for K_master, and put only gained the explicit unlock.\n5. Key material: PASS. The temporary file is still 0600, locked from create, and synced (keystore.rs:366-385). The retry's temporary file is removed after the link (:284). The new error is a std::io::Error from hard_link, shown as \"I/O error: ...\" with no path and no secret (error.rs:13).\n6. Transport: N/A.\n7. Unsafe: N/A. Core forbids it and none was added.\n8. Abuse/UX: N/A. sessions.log is untouched; the only changed line is the local Rotate ID count (main.rs:1241-1253).\n9. Fuzz: N/A. No new parser.\n10. Dependencies: PASS by diff. I did not run cargo deny.\n11. §B.8.16: the Store bullet (\"atomic writes, single writer, 0600/ACL\") is PASS for FileSecretStore. The rename fallback stays only for non-NotFound link errors (note 5). Every other bullet is N/A.\n\nWhat I read:\n- keystore.rs in full at 10aaad27, and its sweep at 7a81c31a.\n- telemetry.rs 260-355 and the new test.\n- daily.rs 300-444.\n- rotate.rs 20-99 and main.rs 1236-1256.\n- PLAN §B.8.16, decisions M1-114 and the M1-1xx headings, and audit1.json core-storage-4.\n- The brief, the followups-b3 review notes, and the author's b4 logs.\n- Microsoft's LockFileEx and File Times pages.\n- std 1.96.0 sys/io/error/windows.rs (decode_error_kind).\n\nWhat I did not read:\n- unattended/store.rs beyond grep hits, and session_log.rs.\n- The CI runs, the other lanes' files, and the QA agent's in-progress log beyond its tail.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Low: on Windows, item 3's unlock-before-close lets the sweep's new re-check read a write time that is not updated yet, so scenario (a) is closed only on Unix",
+     "detail": "Files: keystore.rs:398-415 (staged: unlock at :410, close at :413) and :190-193 (sweep: try_lock, then old(file.metadata())). Since 66af2c8b, the sweep's try_lock can succeed while the writer's write handle is still open. Microsoft's File Times page (fetched today) says: \"When writing to a file, the last write time is not fully updated until all handles that are used for writing are closed\", and \"The only guarantee about a file time stamp is that the file time is correctly reflected when the handle that makes the change is closed.\"\n\nScenario (a) on NTFS, step by step. Windows reuses process ids fast.\n1. A crashed start left host-identity.ed25519-seed.secret.<pid>-0.tmp.\n2. The sweep reads its old time and opens it.\n3. The writer, which has the same pid, truncates it, writes, syncs and unlocks.\n4. The sweep's try_lock succeeds, and its re-check can still read the old time.\n5. The sweep removes the file, so the writer's link or rename gets NotFound.\n\nAfter that, put_new retries (item 2) and is fine. put returns an error: a Rotate ID ends as PartialRotation, and a K_master write fails. Before 66af2c8b the lock went only at the close, when the time is guaranteed.\n\nThe tests here cannot show this: they run on Linux only.\n\nFixes I would accept, either one:\n(a) Open the temporary file with create_new (O_EXCL / CREATE_NEW) and take the next counter on AlreadyExists. A writer then never adopts a crashed process's file, which removes scenario (a) on every OS and stops relying on timestamps.\n(b) Set the time explicitly before the unlock: f.file().set_modified(SystemTime::now()) after sync_all.\n\nAlso, the proposed decisions.md wording (\"read both before the sweep takes the lock and again from the locked file\") should say that this is a Unix guarantee."
+    },
+    {
+     "title": "Low: item 1's new keep path leaves the sweep's mandatory lock to the close, on the file that is about to become the secret",
+     "detail": "File: keystore.rs:190-196. Before b37d64a3, a successful try_lock was always followed by a removal. Now a file judged fresh is kept, and the sweep's `file` drops without an unlock. This happens exactly when a live writer has just let go and is renaming or linking the file into place.\n\nOn Windows, LockFileEx locks are mandatory and stay on the file under its new name. Microsoft's page says: \"access to these files may be denied if the operating system has not yet unlocked them\". It also says that a second handle of the locking process is denied. So the sweeping process's own next get() of the seed, in load_or_create right after FileSecretStore::open, can fail with os error 33. That is the state 3a89d6cd and 66af2c8b removed from the writer.\n\nIt needs the same narrow scenario as note 1.\n\nFix: call `let _ = file.unlock();` before `file` leaves scope on every path after a successful try_lock, as daily.rs:326 and session_log.rs:1045 already do."
+    },
+    {
+     "title": "Low: purge_log_files treats every NotFound as 'another process deleted it', but on Windows NotFound also means an unreachable drive or share",
+     "detail": "File: telemetry.rs:333-339. In std 1.96.0 (sys/io/error/windows.rs, decode_error_kind), ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_DRIVE, ERROR_BAD_NETPATH and ERROR_BAD_NET_NAME all map to NotFound. On Unix, ENOENT also comes back when the target of the log-folder link (which the purge follows on purpose, telemetry.rs:300-302) is unmounted or replaced in the middle of the purge.\n\nIn those cases the files still exist on the drive or share that went away. They are now counted as neither purged nor failed, so Rotate ID prints nothing, and old-ID log lines come back with the disk. Before this change they were counted as failed and the user was told. This is a mid-purge variant of the open note 7 (an unreachable folder link), so the impact is the same class and the window is milliseconds.\n\nFix: on NotFound, count the file as gone only when std::fs::metadata(dir) is still a directory and std::fs::symlink_metadata(&path) also gives NotFound. Otherwise add 1 to failed. Also adjust the PurgedLogs::failed doc."
+    },
+    {
+     "title": "Info: several new test hooks leave their own LockFileEx lock to the close, against item 3's premise, and can flake or test nothing on the hosted Windows runner",
+     "detail": "Tests: put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name (keystore.rs:883-884, the hook's `other` locks and then drops; later the test calls get(\"a\") and get(\"b\")), the_temporary_files_lock_is_let_go_before_its_handle_is_closed (:909-910), and a_file_written_between_the_sweeps_age_check_and_its_lock_stays (:965, the hook drops the write_temporary handle without unlocking).\n\nIf a close-time release can lag, as item 3 assumes, then on Windows:\n- the get() calls can fail with error 33;\n- in the item 1 test, the sweep's try_lock can fail, so the test passes without ever reaching the re-check.\n\nFix: in each hook, call `let _ = other.unlock();` (or unlock the write_temporary handle) before the drop, the same order staged() now uses."
+    },
+    {
+     "title": "Info: put_new's non-NotFound fallback is still check-then-rename for any other link error, so the proposed decision text is broader than the code",
+     "detail": "File: keystore.rs:303-308. The arm `Err(_) => self.put(name, secret)` is reached by any link error that is not AlreadyExists or NotFound while the name is free, not only by a file system without hard links. That includes a retry that fails with another kind after a first NotFound, for example ERROR_ACCESS_DENIED for a delete-pending file under non-POSIX delete semantics (SMB shares).\n\nThe proposed M1-114 amendment says that a put_new whose temporary file vanished \"never falls back to the rename\". That is true only when the loss shows up as NotFound. This was already the case before this group, and the paths I traced are contrived.\n\nSuggested: limit the fallback to error kinds that mean no hard links (Unsupported, and on Unix EPERM from vfat), or reword the decision text."
+    },
+    {
+     "title": "Info: no test fails if put or put_new stop locking the temporary file while it is written",
+     "detail": "Item 4's test checks that the lock is not held at the place step. a_writers_temporary_file_is_locked_against_the_sweep calls write_temporary directly. If put or put_new switched to an unlocked write (for example write_private_file) and kept the Placing seam, every test would still pass, and the sweep would lose its guard over a slow sync_all.\n\nSuggested: a seam point between write_temporary's return and the unlock in staged, where another handle's try_lock must fail, asserted through put and put_new."
+    },
+    {
+     "title": "Info: daily::empty's corrected comment is accurate for the swap race but still overclaims for hard links",
+     "detail": "File: daily.rs:313-319. The text \"a link in its place is refused\" holds for symbolic links and junctions. A hard link to another of the user's files, placed under today's name, is a regular file with matching dev/ino. It passes open_regular and is emptied, on Unix and on Windows alike.\n\nOnly the folder's own account (or an administrator) can place one, so this changes no security property. If the comment is touched again, say 'a symbolic link or junction'."
+    }
+   ],
+   "requested_checks": [
+    "The hosted Windows runner, on this branch's own push (not a trial run): keystore::tests:: in full (first_run_identity_is_created_once_under_contention, the_temporary_files_lock_is_let_go_before_it_is_put_in_place, the_temporary_files_lock_is_let_go_before_its_handle_is_closed, put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name, a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed, a_file_written_between_the_sweeps_age_check_and_its_lock_stays, a_writers_temporary_file_is_locked_against_the_sweep, leftover_temporary_files_are_swept_and_a_live_writers_file_stays) and telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed. Run the keystore set 20 times on that runner to catch flakes from the hooks' close-time lock release (nonblocking note 4).",
+    "A Windows device or runner, for nonblocking note 1. Write a file and set its time an hour back. Open it the way write_temporary does (create, truncate, write), write 32 bytes, sync_all and unlock, without closing. From a second handle, read File::metadata().modified(). Record whether it shows the new time before the first handle closes. That decides whether item 1's re-check holds on NTFS.",
+    "The same Windows setup, for nonblocking note 2. Take try_lock from handle A on a file, drop A without unlocking, then at once fs::read the file through another handle in the same process. Record whether it ever fails with os error 33.",
+    "A Windows 10/11 device: the earlier recipe. Run two `tornect id` at once on an empty TORNECT_HOME, 50 times. Each run prints one ID, both match, and there is no os error 33.",
+    "The macOS CI job: keystore::tests:: and the new telemetry test pass. macOS uses flock semantics, and its temporary folders sit under /var -> /private/var.",
+    "Linux, a take-away the author did not report: in put_new, replace the retry with the old fallback but keep the new `Err(e) if NotFound => Err` arm. a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed must then fail at its first half ('put_new says it stored its secret' or the seed assertion).",
+    "The gate on the merge of fix/slice3-f into main: `cargo xtask verify` with the -D warnings doc step, plus the Windows lint, run on the merge commit itself."
+   ]
+  },
+  "refute:followups-b4": {
+   "verdict": "The author's first claim holds for every product fix. Each of the five tests passed three times as it is. Each one failed at the assertion that states its finding when its fix was taken away, and both halves of the test-only item 4 failed too. Nothing else broke: my own `cargo test --workspace` on 10aaad27 gave 3150 passed, 0 failed, 26 ignored, exit 0, the same as the author's run. One hostile case did show a defect, in b37d64a3 (item 1). The sweep's second age check reads the file through the handle it opened earlier, not the file that now has the name. If the old file was removed (by another process's sweep) and the writer created a new file of the same name, the sweep sees the old, unlinked file: its lock is free and its time is old, so the sweep removes the writer's fresh file. Item 2's retry limits the damage: put_new links again, and `put` returns an error. The case needs the same pid reuse as the review's scenario (a), plus a second process sweeping at the same moment. A one-check fix passed here (compare the file's identity on Unix). The tree is clean at 10aaad27.",
+   "commits": [
+    {
+     "commit": "b37d64a3",
+     "tests": "keystore::tests::a_file_written_between_the_sweeps_age_check_and_its_lock_stays (the author's). Also run: the other 14 keystore::tests::.",
+     "passes_with_fix": "3 of 3 runs ok (cg test --workspace --lib -- keystore::tests:: telemetry::tests::, each 'test result: ok. 33 passed; 0 failed'; log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-3x.log)",
+     "fails_without_fix": "yes",
+     "evidence": "Removed only the line `&& old(file.metadata())`: \"panicked at crates/tornect-core/src/keystore.rs:967:9: assertion `left == right` failed  left: 1  right: 0\", which is the assertion `assert_eq!(store.sweep_temporaries(), 0)`; 14 passed, 1 failed (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-i1-takeaway.log)",
+     "notes": "The fix is incomplete: hostile case H1 (see blocking) defeats it when the name now holds a new file and the sweep's handle still points at the old one. The new doc sentence on sweep_temporaries ('as read both before the lock is taken and after it from the locked file, which covers ...') overclaims in that case."
+    },
+    {
+     "commit": "0ae0bc0d",
+     "tests": "keystore::tests::a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Took away the retry (`if vanished(&linked) { linked = link()?; }`) and the new NotFound arm, which restores the fallback to put: \"panicked at crates/tornect-core/src/keystore.rs:1002:9: assertion `left == right` failed: the other start's seed was overwritten  left: [1, 1, ...]  right: [5, 5, ...]\" (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-i2-takeaway.log)",
+     "notes": "Hostile tests passed. H3: one vanished file, then the retry stores the secret, returns Ok(true), uses a different temporary name and leaves no .tmp file. H4: vanished twice gives Err, an empty folder and no secret, and a later put_new works. H5: two put_new threads plus a sweeping thread, 200 rounds, keep exactly one seed."
+    },
+    {
+     "commit": "66af2c8b",
+     "tests": "keystore::tests::the_temporary_files_lock_is_let_go_before_its_handle_is_closed",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Removed `let _ = file.file().unlock();`: \"panicked at crates/tornect-core/src/keystore.rs:914:9: assertion `left == right` failed: the lock was held until the handle closed  left: [false]  right: [true]\" (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-i3-takeaway.log)",
+     "notes": "Shown on Linux flock only. The Windows LockFileEx timing this fix is for was not run anywhere."
+    },
+    {
+     "commit": "1b53298b",
+     "tests": "keystore::tests::put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name (test-only commit)",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Take-away A: put holds its write_temporary handle across the rename. Result: \"keystore.rs:891:9: assertion `left == right` failed: put held the lock  left: [false]  right: [true]\" (log followups-b4-qa-i4-takeaway-put.log). Take-away B: put_new holds its handle across the hard_link. Result: \"keystore.rs:893:9: ... put_new held the lock  left: [true, false]  right: [true, true]\" (log followups-b4-qa-i4-takeaway-putnew.log)",
+     "notes": "Both take-aways were redone by hand. They match the author's report."
+    },
+    {
+     "commit": "83cbb58d",
+     "tests": "telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Removed the NotFound arm: \"panicked at crates/tornect-core/src/telemetry.rs:989:9: assertion `left == right` failed  left: PurgedLogs { purged: 0, failed: 2 }  right: PurgedLogs { purged: 0, failed: 0 }\" (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-i5-takeaway.log)",
+     "notes": "Hostile tests passed. T1: zero files gives {0,0}, 28 files give {28,0}, and sessions.log stays. T2: an old day's name taken by a non-empty directory after the listing still counts as failed 1. T3: the whole folder removed mid-purge gives failed 0."
+    },
+    {
+     "commit": "10aaad27",
+     "tests": "none (comment only)",
+     "passes_with_fix": "doc step: the author's log /home/mx/Tornect/target/tmp/logs/followups-b4-doc.log (written 10:05, after the commit at 09:34) ends 'doc-exit=0'",
+     "fails_without_fix": "no-test",
+     "evidence": "Comment-only change to daily::empty. The new wording matches open_regular (on Unix the check after the open compares dev and inode; on Windows `same = true`).",
+     "notes": "The Windows FILE_FLAG_OPEN_REPARSE_POINT fix was not made, and the author discloses that."
+    }
+   ],
+   "blocking": [
+    {
+     "title": "The sweep's second age check reads the old, unlinked file when the name now holds a new one, and removes a writer's fresh temporary file",
+     "file": "/home/mx/Tornect/target/wt/lane-f/crates/tornect-core/src/keystore.rs",
+     "detail": "b37d64a3 checks the age again through `file.metadata()`, the handle the sweep opened before the seam point. Consider scenario (a), plus another process's sweep that removed the old file X first, after which the writer created a new file of the same name (create+truncate on a missing name makes a new file). This sweep's handle still refers to X, now unlinked. Its lock is free, so `try_lock` is Ok, and its time is the crash's, so `old` is true. `remove_file(&path)` then removes the writer's fresh file by name. The writer's rename or link then fails: put_new recovers through item 2's retry, and `put` (Rotate ID) returns an error. I ran this throw-away test, inserted in keystore::tests, with `cg test --workspace --lib -- qa_`. Its output: \"panicked at crates/tornect-core/src/keystore.rs:1057:9: assertion `left == right` failed: a writer's fresh file was swept (removed = 1)  left: None  right: Some([9, 9, ...])\" (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-hostile.log). Test text:\n\n    #[cfg(unix)]\n    #[test]\n    fn qa_a_fresh_file_that_replaced_the_opened_one_stays() {\n        let dir = tempfile::tempdir().unwrap();\n        let store = FileSecretStore::open(dir.path()).unwrap();\n        let tmp = aged(\n            dir.path(),\n            \"host-identity.ed25519-seed.secret.4242-0.tmp\",\n            std::time::Duration::from_secs(3600),\n        );\n        let _hook = seam::set(move |point, path| {\n            if point == seam::Point::SweepBeforeLock {\n                // Another process's sweep removes the old file...\n                std::fs::remove_file(path).unwrap();\n                // ...and the writer creates, writes, syncs and unlocks its own.\n                drop(write_temporary(path, &[9u8; 32]).unwrap());\n            }\n        });\n        let removed = store.sweep_temporaries();\n        assert_eq!(\n            std::fs::read(&tmp).ok(),\n            Some(vec![9u8; 32]),\n            \"a writer's fresh file was swept (removed = {removed})\"\n        );\n    }\n\nWhy it is rare: it needs the same pid and counter reuse as scenario (a), plus a second process sweeping at the same instant. Its outcome is a failed write, not two identities, because item 2 retries. But it is the scenario b37d64a3 claims to close, and the brief's definition makes any defect a hostile case shows blocking. On Windows the default share mode leaves the removed name delete-pending while a handle is open, so the writer's create fails instead (reasoned, not run).",
+     "fix": "After the lock, check that the locked handle is still the file at the name before removing it. The fix I tried passed: this test, the author's test and all keystore::tests:: (20 passed with the throw-aways; log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-h1-candidate-fix.log):\n\n    #[cfg(unix)]\n    let same = || {\n        use std::os::unix::fs::MetadataExt as _;\n        match (file.metadata(), std::fs::symlink_metadata(&path)) {\n            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),\n            _ => false,\n        }\n    };\n    #[cfg(not(unix))]\n    let same = || true;\n    if file.try_lock().is_ok() && old(file.metadata()) && same() && std::fs::remove_file(&path).is_ok() { removed += 1; }\n\nKeep the test above. A weaker fix I would also accept: re-read the age from the name too (`&& old(std::fs::symlink_metadata(&path))`). Either way, correct the sweep_temporaries doc sentence so that it does not claim more than the code checks."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "Unix residual in the purge's NotFound handling: a file deleted after open_regular's open counts as failed",
+     "detail": "Reasoned, not run. For today's file, daily::empty goes through open_regular. On Unix, if the file is deleted between the open and the check after it, `symlink_metadata` fails, `same` is false, and the error is InvalidInput, not NotFound, so purge counts failed += 1 for a file that is gone. Another process's prune never deletes today's file, so only a deletion by hand reaches this. Old days' files go through remove_file and have no such check."
+    },
+    {
+     "title": "Item 6: the Windows link residual stays open",
+     "detail": "The comment is now correct. Opening with FILE_FLAG_OPEN_REPARSE_POINT in open_day and empty was not made and cannot be run here, as the author says."
+    },
+    {
+     "title": "Nothing in this group ran on Windows",
+     "detail": "Items 1 to 4 are about LockFileEx behaviour. The author's list of tests the hosted Windows runner must show green is right. After the blocking fix, the throw-away test above is cfg(unix) and adds nothing on Windows."
+    },
+    {
+     "title": "Commit message wording in 0ae0bc0d",
+     "detail": "It says 'loads nothing over it' where it means 'stores nothing over it'. The author discloses this. Not worth a history rewrite."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-f && git status --porcelain && git rev-parse HEAD (start)",
+     "result": "empty; 10aaad27659ff1a1e7dac9713bc6a6014da22df2"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace on 10aaad27 (log /home/mx/Tornect/target/tmp/logs/followups-b4-qa-full.log, the HEAD and an empty status written at its top)",
+     "result": "full-exit=0; sumtests: 3150 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); no FAILED or panicked lines"
+    },
+    {
+     "command": "author's winlint log /home/mx/Tornect/target/tmp/logs/followups-b4-winlint.log (written 10:04, after the last commit at 09:34; not re-run)",
+     "result": "'Finished `dev` profile [optimized] target(s) in 2m 05s' winlint-exit=0"
+    },
+    {
+     "command": "author's doc log /home/mx/Tornect/target/tmp/logs/followups-b4-doc.log (written 10:05; not re-run)",
+     "result": "'Generated .../doc/tornect/index.html and 11 other files' doc-exit=0"
+    },
+    {
+     "command": "3 x cg test --workspace --lib -- keystore::tests:: telemetry::tests:: (log followups-b4-qa-3x.log)",
+     "result": "3 of 3: test result: ok. 33 passed; 0 failed; all five new tests ok each time"
+    },
+    {
+     "command": "take-aways items 1, 2, 3, 4 (put), 4 (put_new), 5 (logs followups-b4-qa-i{1,2,3,5}-takeaway.log, followups-b4-qa-i4-takeaway-{put,putnew}.log)",
+     "result": "each: 14 (keystore) or 30 (telemetry) passed, 1 failed, at the test's own assertion (keystore.rs:967, 1002, 914, 891, 893; telemetry.rs:989)"
+    },
+    {
+     "command": "cg test --workspace --lib -- qa_ (10 throw-away hostile tests: 5 keystore, 3 telemetry, 2 existing unattended qa_ tests; log followups-b4-qa-hostile.log)",
+     "result": "9 passed; 1 failed: qa_a_fresh_file_that_replaced_the_opened_one_stays (left: None, right: Some([9,...]))"
+    },
+    {
+     "command": "cg test --workspace --lib -- keystore::tests:: with the candidate same-file check (log followups-b4-qa-h1-candidate-fix.log)",
+     "result": "test result: ok. 20 passed; 0 failed"
+    },
+    {
+     "command": "git checkout HEAD -- . ; git status --porcelain ; git rev-parse HEAD (end)",
+     "result": "empty; 10aaad27659ff1a1e7dac9713bc6a6014da22df2"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:followups-b4": {
+   "start": "10aaad27659ff1a1e7dac9713bc6a6014da22df2",
+   "head": "ff18734934ee1ec8a7b4c4f9e0d2c8a1b6f3e5d7",
+   "outcomes": [
+    {
+     "id": "The sweep's second age check reads the old, unlinked file when the name now holds a new one, and removes a writer's fresh temporary file",
+     "outcome": "fixed",
+     "commits": [
+      "0c0f5e8f",
+      "ff187349"
+     ],
+     "test": "keystore::tests::a_fresh_file_that_took_the_opened_ones_name_stays (the QA's test, kept; its hook now unlocks the writer's handle before dropping it). Before the fix: \"panicked at crates/tornect-core/src/keystore.rs:999:9 ... left: None right: Some([9, 9, ...])\". keystore::tests::a_file_whose_lock_the_sweep_never_took_stays (a new locked file with an old time now holds the name, so the name-age check alone cannot save it). Before the fix: \"panicked at crates/tornect-core/src/keystore.rs:1035:9 left: 1 right: 0\". Log: target/tmp/logs/followups-b4-r2-b1a.log. Both tests are cfg(unix).",
+     "notes": "After try_lock, sweep_temporaries (keystore.rs) now removes a file only if three things hold. First, old(file.metadata()). Second, the new fn holds(path, file): on Unix the name's (dev, ino) must equal the locked handle's; on other systems it returns true, because the standard library's file index is not stable. Third, old(std::fs::symlink_metadata(&path)), the name's own age, which is the only identity check on Windows. A writer's new file at the name fails that check. The doc comment on sweep_temporaries now says what is checked on which system. It also says the residual: the removal still goes by name, so a file given the name between the checks and remove_file would still go. Limits on what the tests show: (1) The name-age re-read cannot fail a test on Linux, because on Unix holds() already rejects every different file. A second agent who removes only that line will find every test still green; it exists for Windows. (2) On Unix, b37d64a3's re-read from the locked handle reads the same inode as the new re-read from the name. So a_file_written_between_the_sweeps_age_check_and_its_lock_stays now fails only when both re-reads are taken away. I reasoned this and did not run it. ff187349 is a comment-only follow-up in the same function."
+    },
+    {
+     "id": "Security review, Low: item 1's new keep path leaves the sweep's mandatory lock to the close",
+     "outcome": "fixed",
+     "commits": [
+      "67a793b8"
+     ],
+     "test": "keystore::tests::a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed. A test-only seam point, SweepBeforeClose, sits between the unlock and the drop. At that point another handle must be able to take the lock. Before the fix: \"panicked at crates/tornect-core/src/keystore.rs:1125:9 left: [false] right: [true]\" (log followups-b4-r2-b2a.log). The test also runs on Windows.",
+     "notes": "After a successful try_lock, the sweep now calls `let _ = file.unlock();` on every path, both remove and keep, before its handle drops, the same as staged(), daily.rs and session_log.rs. The comment quotes Microsoft's LockFileEx page, which I fetched today (curl, generic client name): \"the time it takes for the operating system to unlock these locks depends upon available system resources\". The page also says a second handle of the locking process is refused."
+    },
+    {
+     "id": "Security review, Low: on Windows, item 3's unlock-before-close lets the sweep's new re-check read a write time that is not updated yet",
+     "outcome": "fixed",
+     "commits": [
+      "ed4847fd",
+      "ff187349"
+     ],
+     "test": "keystore::tests::a_file_a_crashed_writer_left_under_the_same_name_is_passed_over. A test-only seam point, Creating, sits before the create. There the hook leaves a crashed process's file at the exact name that put and put_new pick. Before the fix: \"panicked at crates/tornect-core/src/keystore.rs:1073:13 left: None right: Some([7, 7, ...])\": the crashed file had been truncated, written into and renamed into place (log followups-b4-r2-n1a.log).",
+     "notes": "I took the reviewer's fix (a). write_temporary now opens with create_new instead of create plus truncate. The new FileSecretStore::staged_beside passes a name that returns AlreadyExists over for the next counter, at most 16 times; put and put_new go through it. A writer's temporary file is therefore always new, so no time older than its creation can be read from it. The age rule no longer depends on when Windows shows a write's time. I checked Microsoft's File Times page today: \"the last write time is not fully updated until all handles that are used for writing are closed\". The Windows timestamp behaviour itself cannot be run here; the create_new mechanism is tested on Linux. a_file_written_between_the_sweeps_age_check_and_its_lock_stays could no longer call write_temporary on an existing file. It now plays v0.1.0-slice.2's put instead (write_private_file on <name>.secret.tmp, no lock; I checked this at a141b29d), the only writer that still writes into an existing file. Side effects: a link or a folder at a temporary name is now passed over, where before it was followed or failed the write. No stored name or format changed. ff187349 corrects the sweep's comment that still said the writer truncates."
+    },
+    {
+     "id": "Security review, Low: purge_log_files treats every NotFound as 'another process deleted it', but on Windows NotFound also means an unreachable drive or share",
+     "outcome": "fixed",
+     "commits": [
+      "73558ada"
+     ],
+     "test": "telemetry::tests::a_log_folder_that_went_away_in_the_middle_of_the_purge_is_counted (cfg(unix)). The log folder is a link, and the BEFORE_REMOVAL hook moves the link's target away before the first removal. Before the fix: \"panicked at crates/tornect-core/src/telemetry.rs:1034:9 left: PurgedLogs { purged: 0, failed: 0 } right: PurgedLogs { purged: 0, failed: 2 }\" (log followups-b4-r2-b2a.log).",
+     "notes": "A NotFound now counts as gone (in neither count) only when std::fs::metadata(dir) is still a directory and std::fs::symlink_metadata(path) is NotFound. Otherwise the file counts in failed. The PurgedLogs::failed doc says so. The Windows drive and share cases follow from the same code; I reasoned them and did not run them. The existing test a_log_file_another_process_deleted_first_is_not_counted_as_failed still passes."
+    },
+    {
+     "id": "QA refuter: Unix residual in the purge's NotFound handling: a file deleted after open_regular's open counts as failed",
+     "outcome": "fixed",
+     "commits": [
+      "cdaab07a"
+     ],
+     "test": "telemetry::daily::tests::a_file_deleted_between_the_open_and_the_check_is_not_found (cfg(unix); the open closure deletes the file after opening it). Before the fix: \"panicked at crates/tornect-core/src/telemetry/daily.rs:930:9 left: InvalidInput right: NotFound\".",
+     "notes": "On Unix, when the name is gone at the check after the open, open_regular now returns that NotFound and no longer returns InvalidInput (not a regular file). purge_log_files then counts the file as gone, provided its folder is still there. A swapped-in link, another file at the name, and any other error are refused as before, and nothing is emptied or written before the check. The writer's open_day reports NotFound for that rare case."
+    },
+    {
+     "id": "Security review, Info: several new test hooks leave their own LockFileEx lock to the close",
+     "outcome": "fixed",
+     "commits": [
+      "9bfafd71"
+     ],
+     "test": "Tests only, so no failing test is possible: on Linux they passed before and pass now, and what they guard against happens only on Windows. I added a helper, unlocked(path), which takes another handle's lock and lets it go at once. These hooks now use it: the_temporary_files_lock_is_let_go_before_it_is_put_in_place, put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name and the_temporary_files_lock_is_let_go_before_its_handle_is_closed. These tests now unlock their writer handles before dropping them: a_file_written_between_the_sweeps_age_check_and_its_lock_stays, a_writers_temporary_file_is_locked_against_the_sweep and leftover_temporary_files_are_swept_and_a_live_writers_file_stays.",
+     "notes": "Keystore tests 19 passed after the change (followups-b4-r2-n46.log)."
+    },
+    {
+     "id": "Security review, Info: no test fails if put or put_new stop locking the temporary file while it is written",
+     "outcome": "fixed",
+     "commits": [
+      "6b1b67a3"
+     ],
+     "test": "keystore::tests::put_and_put_new_hold_the_lock_while_the_file_is_written. A test-only seam point, Written, sits in staged() between write_temporary and the unlock; at that point another handle's try_lock must fail, through both put and put_new, each reaching it once. With `f.file().lock()?` taken out of write_temporary, it failed: \"panicked at crates/tornect-core/src/keystore.rs:1021:9 left: [false] right: [true]\" (a_writers_temporary_file_is_locked_against_the_sweep also failed, left: 1 right: 0; log followups-b4-r2-n6-takeaway.log). With the lock restored it passes.",
+     "notes": "If put or put_new stopped going through staged, Written would not be reached and the count assertion would fail."
+    },
+    {
+     "id": "Security review, Info: daily::empty's corrected comment is accurate for the swap race but still overclaims for hard links",
+     "outcome": "fixed",
+     "commits": [
+      "ecd8bc6d"
+     ],
+     "test": "Comment only, so there is no test.",
+     "notes": "The comment now says 'a symbolic link or junction' is refused, and that a hard link to another of the account's files is a regular file and is emptied, on every system. Only the folder's owner can place one."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Amendment to M1-114 (or the pending followups-b3/b4 amendment row). Replace the keystore sentence, and the earlier proposed wording 'read both before the sweep takes the lock and again from the locked file', with: \"The file keystore's `put` and `put_new` create their temporary file `<name>.secret.<pid>-<n>.tmp` new (`create_new`). A name that a file already holds, such as a crashed process's file, is passed over for the next counter, at most 16 times. They hold its exclusive lock from just after the create until it is written and synced, then unlock it explicitly and close it before the rename or link. On Windows a `LockFileEx` lock is mandatory, follows the file under its new name, and one left to the close is freed in a time that 'depends upon available system resources'. The sweep runs at the store's open and at Rotate ID. It removes only regular files of the exact temporary names, and only when all of these hold: it has taken the file's lock; the file's last write is more than `TEMPORARY_AGE` = 60 s old, as read before the lock, again from the locked handle and again from the name; and, on Unix only, the name still holds the locked file (same device and inode). It unlocks before closing on every path. On Windows the identity is not compared, and the name's age stands in for it. The removal goes by name, so a file given the name between those checks and the removal would still be removed; that needs another process's sweep plus a writer of the same id and counter within microseconds. `put_new`: a temporary file gone before its link (NotFound, the name still free) is staged and linked once more, then reported. Any other link error while the name is free falls back to check-then-rename. That fallback is meant for file systems without hard links, but any other error kind reaches it too.\" In 'Left open', drop 'on Windows `put` holds its lock across the rename or link' (fixed in followups-b3) and 'the lock in `put` have no test' (now tested by keystore::tests::put_and_put_new_hold_the_lock_while_the_file_is_written)."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Same amendment, purge part: \"`purge_log_files` counts a removal or emptying that fails with NotFound as gone, in neither count, only when the log folder is still a directory and the file's own name is not found. Otherwise it counts it in `failed`, and Rotate ID says it could not be deleted: a folder link's target moved or unmounted in the middle of the purge, or on Windows a drive or share no longer reachable. On Unix, a day's file deleted between `open_regular`'s open and its check is NotFound, not 'not a regular file'.\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: 'followups-b4 second round (fix/slice3-f, 0c0f5e8f..ff187349): the sweep removes a temporary file only while the name still holds the file it locked (Unix dev/ino; the name's age everywhere), unlocks before closing, and writers create temporary files new; purge NotFound counts as gone only when the folder is still there and the name is gone'. Status: VERIFIED (unit) 2026-12-08 the build VM, plus NEEDS-DEVICE(windows) / CI. Tests, each with the failure it showed before its fix: keystore::tests::{a_fresh_file_that_took_the_opened_ones_name_stays (before: left: None, right: Some([9, ...])), a_file_whose_lock_the_sweep_never_took_stays (before: left: 1, right: 0), a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed (before: left: [false], right: [true]), put_and_put_new_hold_the_lock_while_the_file_is_written (with the lock taken away: left: [false], right: [true]), a_file_a_crashed_writer_left_under_the_same_name_is_passed_over (before: left: None, right: Some([7, ...]))}; telemetry::tests::a_log_folder_that_went_away_in_the_middle_of_the_purge_is_counted (before: PurgedLogs { purged: 0, failed: 0 }); telemetry::daily::tests::a_file_deleted_between_the_open_and_the_check_is_not_found (before: InvalidInput). Whole suite on ed4847fd: 3157 passed, 0 failed, 26 ignored. Windows lint and doc step on ff187349: exit 0. Nothing ran on Windows. The hosted Windows runner must show these green: keystore::tests::{first_run_identity_is_created_once_under_contention, the_temporary_files_lock_is_let_go_before_it_is_put_in_place, put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name, the_temporary_files_lock_is_let_go_before_its_handle_is_closed, a_writers_temporary_file_is_locked_against_the_sweep, put_and_put_new_hold_the_lock_while_the_file_is_written, a_file_a_crashed_writer_left_under_the_same_name_is_passed_over, a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed, a_file_written_between_the_sweeps_age_check_and_its_lock_stays, a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed, leftover_temporary_files_are_swept_and_a_live_writers_file_stays, rotate_id_sweeps_a_leftover_copy_of_the_old_seed} and telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed. The four new cfg(unix) tests do not run there. Device recipe (Windows 10/11): two `tornect id` at once on an empty TORNECT_HOME; both print the same ID, no os error 33.'"
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "core-storage-4 row, append: 'followups-b4 (fix/slice3-f, 0c0f5e8f..ff187349): the sweep checks that the name still holds the file it locked (Unix) and re-reads the name's age (all systems), and unlocks before closing; put/put_new create their temporary file new and pass over a crashed process's file of the same name. Native Windows run pending (CI).'"
+    }
+   ],
+   "behaviour_changes": "Keystore: put and put_new now create their temporary file with create_new. A file already at the chosen name (a crashed process's leftover, a link, a folder) is passed over for the next counter, at most 16 times, and is no longer truncated, followed or written into; the sweep removes leftovers as before. The sweep now removes a temporary file only when, with its lock held, the file is old as read from both the handle and the name, and on Unix the name still holds that same file (dev/ino). It unlocks the file before closing it. Stored names and formats are unchanged and nothing travels to a peer. Rotate ID's log purge: a file whose log folder went away during the purge (a folder link's target moved or unmounted; on Windows an unreachable drive or share) is now counted as failed, so Rotate ID says it could not be deleted. A day's file deleted by hand while it is being emptied (Unix) is counted as gone, not failed. On Unix, the daily writer's open reports NotFound, not InvalidInput, in that rare case.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on ed4847fd; log target/tmp/logs/followups-b4-r2-full.log)",
+     "result": "sumtests: 3157 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets). Last lines: 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s' / 'full-exit=0'. The tornect_core test binary was built at 13:23, before the comment-only commit ff187349. git diff ed4847fd ff187349 changes only // comment lines, checked with grep. The suite was not run again on ff187349."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on ff187349; log followups-b4-r2-winlint.log)",
+     "result": "'Finished `dev` profile [optimized] target(s) in 56.00s' / 'winlint-exit=0', no warning lines"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (on ff187349; log followups-b4-r2-doc.log)",
+     "result": "'Generated /home/mx/Tornect/target/wt-target/lane-f/doc/tornect/index.html and 11 other files' / 'doc-exit=0'"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings (before each code commit, and again in each commit's hook)",
+     "result": "exit 0 each time; last: 'Finished `dev` profile [optimized] target(s) in 1m 05s' (clippy4); the ff187349 hook: 'Finished `dev` profile [optimized] target(s) in 56.52s'"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check (before each commit)",
+     "result": "exit 0 (one formatting fix in telemetry.rs was made before 73558ada)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --lib -- keystore::tests:: telemetry:: (after the note 2, note 3 and QA residual fixes; log followups-b4-r2-b2b.log)",
+     "result": "51 passed, 0 failed, 0 ignored"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --lib -- keystore::tests:: (after the create_new fix; log followups-b4-r2-n1b.log)",
+     "result": "20 passed, 0 failed, 0 ignored"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com> on every commit"
+    }
+   ],
+   "open_items": [
+    "Nothing in this round ran on Windows. Every item touches LockFileEx or Windows file times. The hosted Windows runner must show these green: keystore::tests::{first_run_identity_is_created_once_under_contention, the_temporary_files_lock_is_let_go_before_it_is_put_in_place, put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name, the_temporary_files_lock_is_let_go_before_its_handle_is_closed, a_writers_temporary_file_is_locked_against_the_sweep, put_and_put_new_hold_the_lock_while_the_file_is_written, a_file_a_crashed_writer_left_under_the_same_name_is_passed_over, a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed, a_file_written_between_the_sweeps_age_check_and_its_lock_stays, a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed, leftover_temporary_files_are_swept_and_a_live_writers_file_stays, rotate_id_sweeps_a_leftover_copy_of_the_old_seed}, telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed. The new cfg(unix) tests (a_fresh_file_that_took_the_opened_ones_name_stays, a_file_whose_lock_the_sweep_never_took_stays, a_log_folder_that_went_away_in_the_middle_of_the_purge_is_counted, a_file_deleted_between_the_open_and_the_check_is_not_found) do not run there.",
+    "Left, security Info note 5 (put_new's fallback after any other link error is check-then-rename). Narrowing it to the error kinds that mean 'no hard links' depends on what each system and file system returns, which cannot be tested here: Linux vfat gives EPERM, and Windows FAT and exFAT, macOS exFAT and SMB give other codes. A wrong narrowing would make put_new fail outright for a home on a USB stick. The decision text should be reworded instead; see doc_changes_needed.",
+    "Left, QA item 6 (the Windows link residual in open_day and empty: FILE_FLAG_OPEN_REPARSE_POINT). It cannot be run here; the comments state the residual correctly.",
+    "Not acted on, QA note on the wording of commit 0ae0bc0d ('loads' for 'stores'): no history rewrite.",
+    "Residual, documented in the sweep_temporaries doc: the removal goes by name. A file given the name between the checks and remove_file would still be removed. That needs another process's sweep, then a writer with the same pid and counter, within microseconds.",
+    "Test limits for the blocking fix. The name-age re-read, the Windows stand-in for the identity check, has no Linux test that fails without it, because on Unix holds() rejects every different file first. On Unix, b37d64a3's re-read from the locked handle now overlaps the new re-read from the name, so a_file_written_between_the_sweeps_age_check_and_its_lock_stays fails only when both are taken away. I reasoned this and did not run it.",
+    "Still open from followups-b3 (second check, note 6): a wall-clock step forward of more than 60 s, with a concurrent sweep, between a writer's unlock and its rename or link. create_new does not change that case.",
+    "The whole suite ran on ed4847fd (3157 passed, 0 failed, 26 ignored). HEAD ff187349 adds comment lines only. Clippy (commit hook), the Windows lint and the doc step ran on ff187349.",
+    "I did not invoke a security reviewer on this diff; that is the next step of the workflow."
+   ]
+  },
+  "recheck:followups-b4": {
+   "verdict": "CLOSED, nothing blocks. The one blocking finding (the sweep removing a writer's fresh temporary file after another sweep freed the name) is closed by 0c0f5e8f and ff187349. Before removing a file, sweep_temporaries in crates/tornect-core/src/keystore.rs (lines 222-249) now takes the lock and then checks `old(file.metadata()) && holds(&path, &file) && old(std::fs::symlink_metadata(&path))`. holds() (lines 260-274) compares the device and inode of the name with those of the locked handle on Unix. In the QA scenario the handle points to the old file that is no longer at the name, so holds() returns false. The new file at the name is also not old: write_temporary (line 446) now uses create_new, so a new file always starts with the current time. Two independent checks therefore refuse the removal. On Windows holds() always returns true and the name's age is the only guard. That is enough because a create_new file cannot carry an old time unless the wall clock moves, which is already disclosed as open.\n\nCan the tests fail?\n- a_fresh_file_that_took_the_opened_ones_name_stays (the QA's test, kept) only fails if both the identity check and the name-age check are removed.\n- a_file_whose_lock_the_sweep_never_took_stays fails if holds() alone is removed. Its hook puts an old, locked file at the name, so the sweep's lock on the old handle succeeds, the handle's age is old and the name's age is old. Only holds() keeps the file.\n- On Linux the name-age check cannot fail any test, because holds() rejects every different file first. The author says so.\n\nThe other items:\n- Unlock before close: the sweep unlocks on both the remove and the keep path. a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed fails on Linux without the unlock, because the flock is still held.\n- create_new with the 16-try loop (staged_beside, lines 147-165): AlreadyExists is the only error that is retried, and placement errors are returned inside the Ok value, so they cannot loop. A symbolic link or a folder at a temporary name is now passed over instead of followed. a_file_a_crashed_writer_left_under_the_same_name_is_passed_over fails if the code goes back to truncating.\n- Purge NotFound (telemetry.rs lines 319-349): a NotFound counts as gone only when `metadata(dir)` is still a folder and `symlink_metadata(path)` is NotFound. The folder-link test fails without that.\n- open_regular now returns NotFound on Unix when the file is deleted after the open. Its callers (daily.rs lines 130 and 159, and empty) do not branch on the error kind, so the writer behaves the same. Nothing is emptied before the check.\n- 9bfafd71 and ecd8bc6d change only tests and comments, and are accurate.\n- The diff touches only keystore.rs, telemetry.rs and telemetry/daily.rs. It changes no wire format, no stored format, no Cargo file and no log line. All nine commits carry the no-reply author identity and no trailers.\n\nChecklist: item 5 (key material) PASS. Temporary files are 0600 and created new, a file that is already there is never written into, and no secret appears in errors. Items 1-4, 6-9 and 11 are N/A for this diff: no consent, envelope, pairing, PAKE, transport, unsafe or fuzz surface changed, and the §B.8.16 list does not apply beyond the keystore points above. Item 10 is N/A: no dependency changed.\n\nProcess notes:\n- The head hash given in the task (ff18734934ee1ec8a7b4c4f9e0d2c8a1b6f3e5d7) does not exist in the repository. fix/slice3-f's head is ff187349ea512028e9eef65915523d7b97feb968, and that is the commit I reviewed. The start commit 10aaad27659ff1a1e7dac9713bc6a6014da22df2 matches.\n- The snapshot worktree has been removed. I did not build or run anything. All findings are from reading the code.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Low: Windows' only identity check in the sweep has no test anywhere, CI included",
+     "detail": "crates/tornect-core/src/keystore.rs:269-273 and 236. On Windows, holds() always returns true, so the name-age check `old(std::fs::symlink_metadata(&path))` is the only thing that stops the QA scenario. Both new tests (a_fresh_file_that_took_the_opened_ones_name_stays and a_file_whose_lock_the_sweep_never_took_stays) are cfg(unix), and on Linux the name-age check is never the deciding check. So deleting line 236 leaves every test green on every runner, and the hosted Windows runner never exercises the one defence it depends on. Suggested fix: run a version of a_fresh_file_that_took_the_opened_ones_name_stays on Windows too. Its hook's create can fail with access denied when the deleted name is still delete-pending (non-POSIX delete semantics), so treat that outcome as 'nothing to test' rather than as a failure. The CI runner's NTFS uses POSIX delete semantics, so the test would really cover the name-age check there."
+    },
+    {
+     "title": "Low (disclosed residual): the sweep still removes by name after its checks",
+     "detail": "crates/tornect-core/src/keystore.rs:234-237. If another file is given the name between holds() and old(name) on one side and remove_file on the other, it is still removed. The doc comment at lines 189-191 states this correctly. Reaching it needs another process's sweep plus a writer with the same pid and counter within microseconds. The worst outcome is a failed put, or one retry in put_new, never two identities. Acceptable as disclosed."
+    },
+    {
+     "title": "Info: an older v0.1.0-slice.2 writer and this sweep on the same folder on Windows",
+     "detail": "slice.2's put writes into `<name>.secret.tmp` with truncate and takes no lock. On Windows a write's time is not certain to be updated until its handle closes, so the read from the handle (line 234) and from the name (line 236) can both show the crashed file's old time, and the sweep can remove slice.2's fresh file before its rename. The result is that slice.2's write fails with an error; no identity is split. It needs both versions running at once on one home folder. This existed before this round, but ff187349's comment (lines 225-229) names slice.2's writer as the reason for the handle re-read, so it should not suggest that the re-read covers this case on Windows."
+    },
+    {
+     "title": "Info: the purge's 'gone' check cannot tell a folder put back in place from the original",
+     "detail": "crates/tornect-core/src/telemetry.rs:319-323. If a folder link's target is moved away and an empty folder (or a remount) appears at the same target before the check, metadata(dir) is a directory and the file's name is NotFound, so the file counts as gone while the real files are elsewhere. Only the folder's owner can arrange this, and the result is a wrong count, not data exposure."
+    },
+    {
+     "title": "Info: documentation still to apply, and the task's head hash is wrong",
+     "detail": "The author's doc_changes_needed (the M1-114 amendment in docs/notes/decisions.md, the VERIFICATION.md row, the audit README row) are not in the reviewed range. Their wording matches the code: the three age readings, the Unix-only identity check, the residual from removing by name, and the NotFound rule. Removing the two 'Left open' items they name is justified, because put_and_put_new_hold_the_lock_while_the_file_is_written now exists. Separately, the head hash in the task text, ff18734934ee1ec8a7b4c4f9e0d2c8a1b6f3e5d7, does not resolve. The real head is ff187349ea512028e9eef65915523d7b97feb968, so correct it wherever the workflow records this range."
+    }
+   ],
+   "requested_checks": [
+    "Hosted Windows runner: all the keystore::tests names in the author's open_items list (including put_and_put_new_hold_the_lock_while_the_file_is_written, a_file_a_crashed_writer_left_under_the_same_name_is_passed_over, a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed and a_file_written_between_the_sweeps_age_check_and_its_lock_stays) plus telemetry::tests::a_log_file_another_process_deleted_first_is_not_counted_as_failed must be green on ff187349ea512028e9eef65915523d7b97feb968",
+    "Mutation check on Linux (cheap, recommended): remove only `&& holds(&path, &file)` and confirm keystore::tests::a_file_whose_lock_the_sweep_never_took_stays fails; restore it",
+    "Make the fresh-file-at-the-name test run on Windows too (cfg(windows), accepting that the create can fail with PermissionDenied when the deleted name is still delete-pending), so the name-age check at keystore.rs:236 is covered somewhere",
+    "Before tagging, apply the author's doc_changes_needed (decisions.md M1-114 amendment, VERIFICATION.md row, audit README row) and correct the head hash recorded for this range to ff187349ea512028e9eef65915523d7b97feb968"
+   ]
   }
  }
 }

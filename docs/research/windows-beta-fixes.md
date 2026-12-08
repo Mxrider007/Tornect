@@ -722,7 +722,8 @@ All paths are `windows_sys::Win32::...` in **windows-sys =0.61.2** with the feat
    u32::from(VK_END)) -> BOOL` on a thread that then runs `GetMessageW(&mut msg, null_mut(), 0, 0)`; the press arrives as
    `msg.message == WM_HOTKEY` (0x0312) with `msg.wParam == id`. Failure with `GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED` (1409)
    means another program holds the chord. Unregister with `UnregisterHotKey(null_mut(), id)` **from the same thread**. Do not use MOD_WIN
-   chords or F12.
+   chords or F12. (Decision M1-144 registers the panic chord with MOD_WIN added as well, against this advice and on
+   purpose: see there. It also drops MOD_NOREPEAT.)
 9. Low-level hook: install with `SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), GetModuleHandleW(null()), 0)` on a dedicated thread that
    does nothing but pump `GetMessageW`; the procedure must return well under 1000 ms (Windows 10 1709+ cap) or Windows **silently removes**
    the hook with no notification; hand work to another thread (already done in `hotkey.rs`). Always `CallNextHookEx` unless deliberately
