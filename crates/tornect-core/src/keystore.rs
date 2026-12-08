@@ -868,7 +868,8 @@ mod tests {
             assert_eq!(std::fs::read(&outside).unwrap(), [7u8; 32]);
         }
 
-        // The writer is gone (its lock with it): the next sweep takes the file.
+        // The writer lets go and is gone: the next sweep takes the file.
+        let _ = writer.unlock();
         drop(writer);
         assert_eq!(store.sweep_temporaries(), 1);
         assert!(!held.exists());
@@ -913,12 +914,9 @@ mod tests {
     fn the_temporary_files_lock_is_let_go_before_it_is_put_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("k.secret.4242-8.tmp");
-        let free = staged(&tmp, b"v", |tmp| {
-            let other = std::fs::File::options().read(true).open(tmp)?;
-            Ok(other.try_lock().is_ok())
-        })
-        .unwrap()
-        .unwrap();
+        let free = staged(&tmp, b"v", |tmp| Ok(unlocked(tmp)))
+            .unwrap()
+            .unwrap();
         assert!(
             free,
             "the lock was still held when the secret took its name"
@@ -939,8 +937,7 @@ mod tests {
             let free = std::rc::Rc::clone(&free);
             move |point, tmp: &Path| {
                 if point == seam::Point::Placing {
-                    let other = std::fs::File::options().read(true).open(tmp).unwrap();
-                    free.borrow_mut().push(other.try_lock().is_ok());
+                    free.borrow_mut().push(unlocked(tmp));
                 }
             }
         });
@@ -965,8 +962,7 @@ mod tests {
             let free = std::rc::Rc::clone(&free);
             move |point, tmp: &Path| {
                 if point == seam::Point::BeforeClose {
-                    let other = std::fs::File::options().read(true).open(tmp).unwrap();
-                    free.borrow_mut().push(other.try_lock().is_ok());
+                    free.borrow_mut().push(unlocked(tmp));
                 }
             }
         });
@@ -995,6 +991,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.sweep_temporaries(), 0);
         assert!(tmp.exists(), "a live writer's file was swept");
+        let _ = held.file().unlock();
         drop(held);
         assert_eq!(store.sweep_temporaries(), 1);
         assert!(!tmp.exists());
@@ -1021,7 +1018,8 @@ mod tests {
                 reached += 1;
                 assert_eq!(reached, 1, "the sweep went back to the file");
                 // The writer's truncate, write and sync, then its unlock.
-                drop(write_temporary(path, &[9u8; 32]).unwrap());
+                let writer = write_temporary(path, &[9u8; 32]).unwrap();
+                let _ = writer.file().unlock();
             }
         });
         assert_eq!(store.sweep_temporaries(), 0);
