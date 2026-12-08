@@ -627,7 +627,11 @@ impl HostAudit {
     }
 
     fn write(&self, record: SessionRecord) {
-        if let Err(e) = self.log.append(&record) {
+        // A line withheld for want of its key is said by the handle, once for
+        // the run of them, not here for each (a stranger can cause lines).
+        if let Err(e) = self.log.append(&record)
+            && !SessionLog::withheld(&e)
+        {
             tracing::warn!(error = %e, "could not append to sessions.log");
         }
     }

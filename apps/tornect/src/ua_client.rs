@@ -761,6 +761,28 @@ pub(crate) fn hold_own_appends() -> MutexGuard<'static, ()> {
     OWN_APPENDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The `K_log` of `secrets` (the keystore the host's store reads, `keys/`) as a
+/// writer outside the store tags its lines with it, read by its append under the
+/// log's lock ([`SessionLog::append_keyed_by`]): the key where a `K_master` exists,
+/// `None` where none does or where its entry does not parse (the store appends
+/// untagged then too), and [`KeyUnreadable`] where it exists but cannot be read. One
+/// read of the entry, waiting on no other process: the file keystore's `get` is a
+/// plain read of one file, which no writer locks (its temporaries are locked, the
+/// entry never), so nothing but the local disk bounds it.
+///
+/// [`KeyUnreadable`]: tornect_core::session_log::KeyUnreadable
+pub(crate) fn log_key(
+    secrets: &dyn tornect_core::SecretStore,
+) -> Result<Option<Zeroizing<[u8; 32]>>, tornect_core::session_log::KeyUnreadable> {
+    use tornect_core::unattended::codec::StoreLoadError;
+    use tornect_core::unattended::store::GrantStore;
+    match GrantStore::current_log_key(secrets) {
+        Ok(key) => Ok(key),
+        Err(StoreLoadError::KeystoreLocked(_)) => Err(tornect_core::session_log::KeyUnreadable),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Append `record` to this home's `sessions.log` through a handle of its own, keyed
 /// with the `K_log` of `secrets` (the keystore the host's store reads, `keys/`), so
 /// that the line verifies as the host's own do: tagged where a `K_master` exists,

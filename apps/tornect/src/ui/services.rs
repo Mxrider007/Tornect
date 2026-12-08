@@ -254,8 +254,10 @@ impl GuiServices {
 
 impl ServicesObserver for GuiServices {
     fn event(&self, session_id: &str, event: HostEvent) {
+        // A withheld line is said by the handle, once for the run of them.
         if let Some(record) = log_record(session_id, self.peers.of(session_id).as_ref(), &event)
             && let Err(e) = self.log.append(&record)
+            && !SessionLog::withheld(&e)
         {
             tracing::warn!(error = %e, "could not append to sessions.log");
         }
@@ -652,6 +654,69 @@ mod tests {
         // A session this window does not show: nothing.
         observer.event("0022", HostEvent::Chat(text("elsewhere")));
         assert_eq!(nudges(), 2);
+    }
+
+    /// Integration review, files and locks: a services line the host's handle
+    /// withholds (a host without its store, whose home's `K_master` cannot be
+    /// read) is not written, and the observer does not warn per line, which
+    /// the peer's transfers would cause: the handle says it once for the run.
+    #[test]
+    fn a_withheld_line_is_not_warned_per_event() {
+        use tornect_core::session_log::KeyUnreadable;
+
+        use super::super::model::Model;
+
+        #[derive(Clone, Default)]
+        struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Said {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sessions.log");
+        let log = Arc::new(SessionLog::new(&path));
+        log.read_key_at_each_append(Arc::new(|| Err(KeyUnreadable)));
+        let observer = GuiServices::new(
+            Shared::new(Model::default(), Arc::new(|_| {})),
+            Arc::clone(&log),
+        );
+        let said = Said::default();
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // A call site another test's thread reached first, with no
+            // subscriber, may be cached as "never"; this thread's answers now.
+            tracing::callsite::rebuild_interest_cache();
+            for xfer in 1..=3 {
+                observer.event(
+                    "0011",
+                    HostEvent::Transfer(row(
+                        xfer,
+                        TransferState::Done {
+                            stored: Untrusted::file_name("a.txt"),
+                        },
+                    )),
+                );
+            }
+        });
+        let said = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+        assert!(!path.exists(), "nothing written");
+        assert!(!said.contains("could not append"), "{said}");
+        assert_eq!(
+            said.matches("cannot be read, so lines are not written")
+                .count(),
+            1,
+            "{said}"
+        );
     }
 
     /// Settings, Sharing (the services design §7.5): once a session that

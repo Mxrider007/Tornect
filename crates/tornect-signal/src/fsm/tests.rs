@@ -3878,6 +3878,38 @@ fn audit_events_land_in_the_session_log_without_secrets_or_declared_names() {
     assert_eq!(log.read_all().unwrap().len(), 9);
 }
 
+/// Integration review, files and locks: where the host's handle withholds its
+/// lines (a host without its store, whose home's `K_master` cannot be read),
+/// nothing is written and the sink says nothing per line, which strangers could
+/// cause: the handle says it once for the run, with the count at its end.
+#[test]
+fn withheld_lines_are_not_warned_per_line() {
+    use tornect_core::session_log::KeyUnreadable;
+    let capture = capture_logs();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions.log");
+    let log = Arc::new(SessionLog::new(path.clone()));
+    log.read_key_at_each_append(Arc::new(|| Err(KeyUnreadable)));
+    let audit = HostAudit::new(Arc::clone(&log));
+    for b in 0..5u8 {
+        audit.record(AuditEvent::PairRequested {
+            device: DeviceId::from_bytes([b; 32]),
+            declared_name: "Chosen by the peer".into(),
+        });
+    }
+    drop((audit, log));
+    let logs = capture.lines.text();
+    assert!(!path.exists(), "nothing written");
+    assert!(!logs.contains("could not append"), "{logs}");
+    assert_eq!(
+        logs.matches("cannot be read, so lines are not written")
+            .count(),
+        1,
+        "{logs}"
+    );
+    assert_eq!(logs.matches("lines=5").count(), 1, "{logs}");
+}
+
 /// One stranger's attempt with key `seed`: `HELLO`, then `PAIR_REQUEST` if the
 /// host answered `HELLO_ACK`; the `PAIR_REJECT` reason it ends with.
 async fn stranger_attempt(host: &HostSide, seed: [u8; 32]) -> u16 {

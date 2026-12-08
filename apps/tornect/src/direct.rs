@@ -526,13 +526,24 @@ impl PortLines {
                 (record, state.host.clone())
             };
             let written = match &host {
-                Some(log) => log.append(&record).map_err(|e| e.to_string()),
+                Some(log) => host_line(log, &record),
                 None => crate::ua_client::append_keyed(&self.paths, &record),
             };
             if let Err(e) = written {
                 tracing::warn!(error = %e, "could not append a router_port line to sessions.log");
             }
         }
+    }
+}
+
+/// Append a router mapping's line through the host's handle. A line the handle
+/// withholds (it reads the home's log key at each append and the key cannot be
+/// read) is no error here: the handle says it once for the run of them, with
+/// their count, and a warning per line would only repeat it.
+fn host_line(log: &SessionLog, record: &SessionRecord) -> Result<(), String> {
+    match log.append(record) {
+        Err(e) if SessionLog::withheld(&e) => Ok(()),
+        written => written.map_err(|e| e.to_string()),
     }
 }
 
@@ -1595,6 +1606,26 @@ mod tests {
             ]
         );
         assert!(!format!("{sink:?}").contains(&*tmp.path().to_string_lossy()));
+    }
+
+    /// Integration review, files and locks: a router line the host's handle
+    /// withholds (a host without its store, whose home's `K_master` cannot be
+    /// read) is not written and is no error for the writer, which would warn
+    /// once per line: the handle says it once for the run. Any other failure
+    /// still is one.
+    #[test]
+    fn a_withheld_router_line_is_not_an_error_per_line() {
+        use tornect_core::session_log::KeyUnreadable;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sessions.log");
+        let log = SessionLog::new(&path);
+        log.read_key_at_each_append(Arc::new(|| Err(KeyUnreadable)));
+        let record = SessionRecord::now(SessionEvent::RouterPort).detail("opened upnp");
+        assert_eq!(host_line(&log, &record), Ok(()));
+        assert!(!path.exists(), "nothing written");
+        let failing = SessionLog::new(tmp.path().join("a-folder").join("sessions.log"));
+        std::fs::write(tmp.path().join("a-folder"), b"a file in its place").unwrap();
+        assert!(host_line(&failing, &record).is_err());
     }
 
     /// Review of steps B6 and B7 (§B.8.13): on a host whose store keys
