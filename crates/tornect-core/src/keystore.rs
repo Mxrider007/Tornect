@@ -361,7 +361,8 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// lasts as long as the returned file, so that
 /// [`FileSecretStore::sweep_temporaries`] in another process leaves the file
 /// alone while it is written and synced (a slow `sync_all` can take longer
-/// than [`TEMPORARY_AGE`]). [`staged`] closes it before the rename or link.
+/// than [`TEMPORARY_AGE`]). [`staged`] unlocks and closes it before the
+/// rename or link.
 fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
     use std::io::Write as _;
     let mut opts = fs_err::OpenOptions::new();
@@ -386,12 +387,12 @@ fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
 /// Write `bytes` to the temporary file `tmp` ([`write_temporary`]), then put
 /// it in place with `place` (a rename or a link), whose outcome this returns.
 ///
-/// The temporary file is closed, and so its lock let go, before `place`
+/// The temporary file's lock is let go, and the file closed, before `place`
 /// runs: on Windows a `LockFileEx` lock is mandatory and belongs to the
 /// file, not the name, so a lock still held after the rename or the link
 /// made every read of the secret in another process fail with error 33
 /// (the second of two first starts reads the seed the first one linked).
-/// Between the close and the rename or link the file is protected from
+/// Between the unlock and the rename or link the file is protected from
 /// [`FileSecretStore::sweep_temporaries`] by its age: it was written a
 /// moment ago, far less than [`TEMPORARY_AGE`].
 fn staged<T>(
@@ -399,7 +400,17 @@ fn staged<T>(
     bytes: &[u8],
     place: impl FnOnce(&Path) -> std::io::Result<T>,
 ) -> Result<std::io::Result<T>> {
-    drop(write_temporary(tmp, bytes)?);
+    let file = write_temporary(tmp, bytes)?;
+    // Unlocked explicitly, not left to the close: Microsoft's page on
+    // `LockFileEx` says the locks a closed handle still holds are unlocked
+    // by the system, but "the time it takes for the operating system to
+    // unlock these locks depends upon available system resources", and
+    // recommends unlocking explicitly. A failed unlock leaves the lock to
+    // the close, as before.
+    let _ = file.file().unlock();
+    #[cfg(test)]
+    seam::at(seam::Point::BeforeClose, tmp);
+    drop(file);
     Ok(place(tmp))
 }
 
@@ -530,6 +541,9 @@ mod seam {
         /// `put` or `put_new` has written its temporary file (the path the
         /// hook gets) and is about to rename or link it into place.
         Placing,
+        /// `staged` has written and synced the temporary file (the path the
+        /// hook gets), and is about to close its handle.
+        BeforeClose,
     }
 
     type Hook = Box<dyn FnMut(Point, &Path)>;
@@ -849,6 +863,32 @@ mod tests {
         assert!(
             free,
             "the lock was still held when the secret took its name"
+        );
+    }
+
+    /// The security review of followups-b3, note 3 (point 4): the lock is
+    /// let go explicitly while the handle is still open, not left to the
+    /// close, which on Windows frees it only in a time that "depends upon
+    /// available system resources" (`LockFileEx`).
+    #[test]
+    fn the_temporary_files_lock_is_let_go_before_its_handle_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("k.secret.4242-9.tmp");
+        let free = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _hook = seam::set({
+            let free = std::rc::Rc::clone(&free);
+            move |point, tmp: &Path| {
+                if point == seam::Point::BeforeClose {
+                    let other = std::fs::File::options().read(true).open(tmp).unwrap();
+                    free.borrow_mut().push(other.try_lock().is_ok());
+                }
+            }
+        });
+        staged(&tmp, b"v", |_| Ok(())).unwrap().unwrap();
+        assert_eq!(
+            *free.borrow(),
+            [true],
+            "the lock was held until the handle closed"
         );
     }
 
