@@ -2521,8 +2521,8 @@ fn device_lines(
 /// The readiness row of the panic key (§B.8.7.4, "Panic key: bound /
 /// unavailable") from its `state` and its system `hot_key`, as the window's
 /// own list reads it (`tornect_platform::hotkey::probe`): ok where this
-/// process watches it on every path its system has; on Windows a warning
-/// where only the keyboard hook is bound (premortem-windows-4), which
+/// process watches it and its system has one path (Linux); on Windows a
+/// warning that says which paths are live (premortem-windows-4), which
 /// `tornect unattended readiness` and `status`, the terminal host's only
 /// list, must say too; otherwise a red row (a badge, never `HOST_NOT_READY`,
 /// §B.8.14). A process that is no host never binds it.
