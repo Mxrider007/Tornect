@@ -1,5 +1,11 @@
 # serde_json update check: 1.0.154 -> 1.0.157 (verified 2026-12-08)
 
+Written before the update; for the update (`62f1e1ba`, merged into `main` by `5f39ce7b`) and its
+checks, its supply-chain review and its second reader, see the serde_json rows of
+`docs/VERIFICATION.md`. The tree described below (the resolve node `serde_json@1.0.154`, the pin
+`serde_json = "1.0.154"`, "nothing was built") is the tree before the update; corrections the
+reviewers asked for are marked "Added 2026-12-08".
+
 Security-advisory check of 2026-12-08. Every claim below is backed by a URL (read on
 2026-12-08) or a path on the build VM; nothing is from memory. Nothing was built: no
 `cargo build/check/clippy/test/doc` was run, and no downloaded file was built or run.
@@ -78,8 +84,9 @@ keyword `undefined-behavior`, patched `>= 1.0.156`, unaffected `< 1.0.105`).
 - Mechanism (https://github.com/serde-rs/json/issues/1364, opened 2026-10-29, closed
   2026-12-06 by PR #1371): `MapKey::deserialize_bool` consumed the key's first byte with
   `next_char()`; for a byte other than `t`/`f` it then called `parse_str` one byte late.
-  For a multi-byte first character that starts inside a UTF-8 sequence, and `StrRead`
-  builds the `&str` with `from_utf8_unchecked`, so the error message holds invalid UTF-8
+  For a multi-byte first character, the consumed byte is the lead byte of its UTF-8
+  sequence, so `parse_str` starts inside that sequence; `StrRead` builds the `&str` with
+  `from_utf8_unchecked`, so the error message holds invalid UTF-8
   (the issue reports a later panic "byte index ... is not a char boundary" when formatting
   it). Trigger: `{"éx": 1}` into `HashMap<bool, i32>`. Side effects for ASCII keys: the
   first character was dropped from the error text (`"yes"` reported as `"es"`), and an
@@ -237,13 +244,25 @@ From the diff of section 5:
 
 1. `src/de.rs` `MapKey::deserialize_bool`: peek instead of consume (3.1). Reached only
    when JSON text is deserialized into a bool-keyed map (section 7). Error text for a
-   non-`true`/`false` key now names the whole key.
+   non-`true`/`false` key now names the whole key. Added 2026-12-08 (the second reader, a
+   side-by-side run of both versions): the same inputs succeed and fail as before, but 261 error
+   texts differ: the column of that error can move too (`{"":1}` gave "EOF while parsing a
+   string at line 1 column 6" and now gives "invalid type: string \"\", expected a boolean at
+   line 1 column 3"), and an escaped key is named as decoded (`"\u0074rue"` as `"true"`).
 2. `src/value/mod.rs` `impl Display for Value`: writes go through a 128-byte buffer and
    are flushed at the end. The repository adds `test_value_display` asserting
    `value.to_string() == to_string(&value)` and `format!("{:#}") == to_string_pretty`
    for strings around the buffer size. Tornect uses `Value`'s `Display` in
    `apps/tornect/src/main.rs:1100` (`id_json(...).to_string()`, `tornect id --json`);
-   the output is expected to be byte-identical (by that test; not run here).
+   the output is expected to be byte-identical (by that test; not run here). Added 2026-12-08
+   (the supply-chain review): the `unsafe` `str::from_utf8_unchecked` of this `Display` no
+   longer runs on each serializer write but on the 128-byte buffer of whole writes joined
+   together (`write_str`, called from `flush` and for a write larger than the buffer); the
+   reviewer read it and found it sound: valid UTF-8 slices joined together are valid UTF-8,
+   and the serializer cuts strings only at ASCII escape bytes, which fall on character
+   boundaries. The second reader's scratch program, built once against each version, printed
+   the `tornect id --json` shape (with a short and a 300-byte non-ASCII keystore path)
+   byte-identical under both; it is not the `tornect` binary itself.
 3. `src/de.rs` `ignore_value`: the `self.scratch.pop()` fallback when `enclosing` is
    `None` is deleted (commit "Delete unreachable code in ignore_value"). Reading 1.0.157
    `src/de.rs:1102-1194`: `enclosing` is `None` only on the first loop pass, when
@@ -331,13 +350,17 @@ macro-generated types; no such case was found in the JSON-deserialized types lis
 6.3 and 6.4, which were read.
 
 Exposure to -0649/-0650: not exposed, because `raw_value` is not enabled anywhere in the
-graph (6.1).
+graph (6.1). That result is a reading of cargo's feature resolution (`cargo tree -e features`,
+`cargo metadata`), not a text search; the supply-chain review reproduced it on the updated
+tree (only `default` and `std`).
 
 ## 8. Not verified
 
 - No build or test was run with 1.0.157 (`cargo check`, the gate, `session_log` tests,
   `tornect id --json` output): the claims of 6.2 about unchanged output rest on the source
-  diff and the repository's own test, which was not run here.
+  diff and the repository's own test, which was not run here. (Added 2026-12-08: the update's
+  author and its second reader ran tests with 1.0.157 afterwards; `docs/VERIFICATION.md` lists
+  them. The gate as one command, CI on the update's commits and the fuzz targets were not run.)
 - 1.0.155 and 1.0.156 crate files were not downloaded or compared with the repository.
 - The exposure result of section 7 rests on text searches (limits stated there); no
   type-level analysis.
