@@ -1859,13 +1859,17 @@ mod tests {
         drop(opened);
         drop(portal);
         // Keyboard | pointer = 3, monitor = 1, the cursor embedded = 2: plain
-        // `u` options on the wire.
+        // `u` options on the wire. One monitor, never several, and the grant
+        // kept until revoked (2) is asked for on SelectDevices only, as a
+        // remote-desktop session must (ScreenCast.xml).
         assert_eq!(
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices types=Some(3) restore=Some(\"old-token\")",
-                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
+                "RemoteDesktop.SelectDevices types=Some(3) persist_mode=Some(2) \
+                 restore=Some(\"old-token\")",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2) multiple=Some(false) \
+                 persist_mode=None",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",
                 "Session.Close",
@@ -1901,8 +1905,9 @@ mod tests {
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices types=Some(3) restore=None",
-                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
+                "RemoteDesktop.SelectDevices types=Some(3) persist_mode=Some(2) restore=None",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2) multiple=Some(false) \
+                 persist_mode=None",
                 "Clipboard.RequestClipboard",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",

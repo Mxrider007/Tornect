@@ -27,7 +27,8 @@ use ashpd::zbus::{
 
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
 const CLIPBOARD: &str = "org.freedesktop.portal.Clipboard";
-/// The restore token every `Start` returns.
+/// The restore token a `Start` returns when `SelectDevices` asked for
+/// persistence, as a real portal does.
 pub(super) const FRESH_TOKEN: &str = "fresh-token";
 
 /// How the fake answers.
@@ -81,6 +82,11 @@ struct Record {
     selection: Vec<u8>,
     /// What each paste got, by serial.
     pasted: Vec<(u32, Vec<u8>)>,
+    /// The device types and the persistence `SelectDevices` asked for:
+    /// `Start` grants those devices, and returns a restore token only with
+    /// persistence.
+    devices: Option<u32>,
+    persist: Option<u32>,
     /// What `org.gnome.ScreenSaver.GetActive` answers.
     locked: bool,
     /// How often it was asked.
@@ -320,6 +326,14 @@ fn number(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<u32> {
     }
 }
 
+/// A `b` option.
+fn flag(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
+    match options.get(key).map(|v| &**v) {
+        Some(Variant::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
 fn text(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     match options.get(key).map(|v| &**v) {
         Some(Variant::Str(s)) => Some(s.as_str().to_owned()),
@@ -430,10 +444,19 @@ impl Remote {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let restore = text(&options, "restore_token");
         let types = number(&options, "types");
+        let persist = number(&options, "persist_mode");
         note(
             &self.shared,
-            format!("RemoteDesktop.SelectDevices types={types:?} restore={restore:?}"),
+            format!(
+                "RemoteDesktop.SelectDevices types={types:?} persist_mode={persist:?} \
+                 restore={restore:?}"
+            ),
         );
+        {
+            let mut record = lock(&self.shared);
+            record.devices = types;
+            record.persist = persist;
+        }
         respond(connection, &header, &options, HashMap::new()).await
     }
 
@@ -449,12 +472,25 @@ impl Remote {
         let code = self.script.start_response;
         let mut results = HashMap::new();
         if code == 0 {
-            let stream = HashMap::from([("size", Variant::from((1280i32, 800i32)))]);
-            results = HashMap::from([
-                ("devices", Variant::from(3u32)),
-                ("streams", Variant::from(vec![(42u32, stream)])),
-                ("restore_token", Variant::from(FRESH_TOKEN)),
+            // The keys GNOME's portal sends for a monitor (xdg-desktop-portal
+            // ScreenCast.xml, `streams`); ashpd 0.14 decodes them all.
+            let stream = HashMap::from([
+                ("id", Variant::from("0")),
+                ("position", Variant::from((0i32, 0i32))),
+                ("size", Variant::from((1280i32, 800i32))),
+                ("source_type", Variant::from(1u32)),
             ]);
+            let (devices, persist) = {
+                let record = lock(&self.shared);
+                (record.devices, record.persist)
+            };
+            results = HashMap::from([
+                ("devices", Variant::from(devices.unwrap_or(0))),
+                ("streams", Variant::from(vec![(42u32, stream)])),
+            ]);
+            if matches!(persist, Some(1 | 2)) {
+                results.insert("restore_token", Variant::from(FRESH_TOKEN));
+            }
             if lock(&self.shared).requested_clipboard {
                 results.insert(
                     "clipboard_enabled",
@@ -529,9 +565,14 @@ impl Cast {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let types = number(&options, "types");
         let cursor = number(&options, "cursor_mode");
+        let multiple = flag(&options, "multiple");
+        let persist = number(&options, "persist_mode");
         note(
             &self.shared,
-            format!("ScreenCast.SelectSources types={types:?} cursor_mode={cursor:?}"),
+            format!(
+                "ScreenCast.SelectSources types={types:?} cursor_mode={cursor:?} \
+                 multiple={multiple:?} persist_mode={persist:?}"
+            ),
         );
         respond(connection, &header, &options, HashMap::new()).await
     }
