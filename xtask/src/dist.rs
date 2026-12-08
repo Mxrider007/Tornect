@@ -3131,21 +3131,27 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
     }
 
+    /// The beta's notes template, published (filled) as its release page.
+    const BETA_NOTES: &str = "packaging/release/NOTES-v0.1.0-slice.3.md";
+    /// The full text of the beta's "What is new since slice.2", which the
+    /// page summarises; published as committed (decision M1-141).
+    const BETA_CHANGES: &str = "packaging/release/NOTES-v0.1.0-slice.3-changes.md";
+
     /// The zips carry `README-release.md` exactly as committed, so it holds no
     /// `@@` at all; the beta's notes template keeps the markers the release run
-    /// fills in its copy, but no comment of a fix group still in work
-    /// (`docs/RELEASING.md` steps 2 and 4a).
+    /// fills in its copy, but no comment of a fix group still in work; the
+    /// beta's second notes file is published as committed, so it holds no `@@`
+    /// either (`docs/RELEASING.md` steps 2 and 4a).
     #[test]
     fn the_release_documents_hold_no_marker_a_release_would_ship() {
         let root = crate::workspace_root().unwrap();
         for (name, marker) in [
             (README, "@@"),
-            (
-                "packaging/release/NOTES-v0.1.0-slice.3.md",
-                "@@TODO-GROUPS@@",
-            ),
+            (BETA_NOTES, "@@TODO-GROUPS@@"),
+            (BETA_CHANGES, "@@"),
         ] {
-            let text = fs::read_to_string(root.join(name)).unwrap();
+            let text =
+                fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let lines: Vec<String> = text
                 .lines()
                 .enumerate()
@@ -3158,6 +3164,46 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 lines.join("\n")
             );
         }
+    }
+
+    /// GitHub refuses a release body longer than 125,000 characters: other
+    /// projects report the Releases API's answer 422 "body is too long
+    /// (maximum is 125000 characters)"; this project has not tried it. The
+    /// beta's template body (from its first line that starts with `# `, after
+    /// the template comment) stays at or under 108,000 characters, so that at
+    /// least 17,000 remain for what the release run fills into its markers;
+    /// the full text of "What is new since slice.2" is the second file, which
+    /// the page links at the tag (decision M1-141; `docs/RELEASING.md` step
+    /// 4a).
+    #[test]
+    fn the_beta_notes_fit_a_release_page() {
+        const BUDGET: usize = 108_000;
+        const LINK: &str = "https://github.com/Mxrider007/Tornect/blob/v0.1.0-slice.3/\
+                            packaging/release/NOTES-v0.1.0-slice.3-changes.md";
+        let root = crate::workspace_root().unwrap();
+        let text = fs::read_to_string(root.join(BETA_NOTES)).unwrap();
+        let start = if text.starts_with("# ") {
+            0
+        } else {
+            text.find("\n# ")
+                .unwrap_or_else(|| panic!("{BETA_NOTES} has no line that starts with `# `"))
+                + 1
+        };
+        let count = text[start..].chars().count();
+        assert!(
+            count <= BUDGET,
+            "{BETA_NOTES}: its body holds {count} characters, over the budget of {BUDGET} \
+             (GitHub's 125,000 for a release page, less 17,000 for the filled markers); \
+             move text into {BETA_CHANGES} and summarise it on the page"
+        );
+        assert!(
+            text[start..].contains(LINK),
+            "{BETA_NOTES} does not link its full text in its body: `{LINK}`"
+        );
+        assert!(
+            root.join(BETA_CHANGES).is_file(),
+            "{BETA_CHANGES}, which {BETA_NOTES} links, does not exist"
+        );
     }
 
     /// The first literal of `const NAME: (&str, &str) = ("…", "…");` in
@@ -3327,9 +3373,11 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             "README.md",
             README,
             "packaging/release/NOTES-v0.1.0-slice.2.md",
-            "packaging/release/NOTES-v0.1.0-slice.3.md",
+            BETA_NOTES,
+            BETA_CHANGES,
         ] {
-            let text = fs::read_to_string(root.join(name)).unwrap();
+            let text =
+                fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let text = text
                 .split_whitespace()
                 .collect::<Vec<_>>()

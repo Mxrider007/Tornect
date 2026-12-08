@@ -18,7 +18,9 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 > made for the owner's test between a Linux and a Windows machine, with the dependency updates and
 > the fixes of an internal audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists
 > every finding and where it stands). Its notes are [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md)
-> (the template the release run fills in); whether it is out yet, the releases page says.
+> (the template the release run fills in), whose "What is new since slice.2" is a summary: the full
+> text is [`NOTES-v0.1.0-slice.3-changes.md`](packaging/release/NOTES-v0.1.0-slice.3-changes.md);
+> whether it is out yet, the releases page says.
 
 ## Features
 
@@ -143,7 +145,9 @@ Each release has its notes on that page. Under `packaging/release/` are the temp
 made from, with the markers the release run fills: [`NOTES-v0.1.0-slice.2.md`](packaging/release/NOTES-v0.1.0-slice.2.md)
 for `v0.1.0-slice.2`, published on 2026-12-01, and
 [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md) for `v0.1.0-slice.3`, the
-beta; the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
+beta, with the full text of its "What is new since slice.2" in
+[`NOTES-v0.1.0-slice.3-changes.md`](packaging/release/NOTES-v0.1.0-slice.3-changes.md), which
+holds no marker; the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
 Which pre-releases are published, the releases page says;
 [`docs/notes/CONTINUATION.md`](docs/notes/CONTINUATION.md) says where the work stands.
 
