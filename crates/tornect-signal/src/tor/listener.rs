@@ -1083,19 +1083,24 @@ where
 }
 
 /// Resolves once `live` has been zero for `idle` in a row (the clock restarts
-/// whenever the last open signaling stream closes).
+/// whenever the last open signaling stream closes). An open stream is looked
+/// at before the deadline: the per-circuit loop polls this only between
+/// `BEGIN`s, so a signaling stream answered while the deadline passed is
+/// already open when the expired deadline is first seen, and keeps its
+/// circuit.
 async fn idle_expired(mut live: watch::Receiver<usize>, idle: Duration) {
     loop {
         if live.wait_for(|open| *open == 0).await.is_err() {
             return;
         }
         tokio::select! {
-            () = tokio::time::sleep(idle) => return,
+            biased;
             reopened = live.wait_for(|open| *open > 0) => {
                 if reopened.is_err() {
                     return;
                 }
             }
+            () = tokio::time::sleep(idle) => return,
         }
     }
 }
@@ -1734,6 +1739,40 @@ mod tests {
             "{tries} signaling streams, one every {:?}, and the circuit is still served",
             IDLE / 2
         );
+    }
+
+    /// The security review of the tor group (info): a signaling `BEGIN`
+    /// that came in before the idle deadline and was answered just after it
+    /// keeps its circuit, since the idle clock sees the open stream before
+    /// its own expired deadline. When the two were polled in random order,
+    /// the circuit ended under the new stream in about half the trials.
+    #[tokio::test(start_paused = true)]
+    async fn a_signaling_stream_answered_across_the_idle_deadline_keeps_its_circuit() {
+        let tick = Duration::from_millis(1);
+        for trial in 0..32 {
+            let mut circuit = Circuit::start(IDLE);
+            assert_eq!(circuit.ended_within(IDLE - tick).await, None);
+            circuit
+                .requests
+                .unbounded_send(Fake {
+                    port: SIGNALING_PORT,
+                    answer: Answer::After(tick * 2),
+                })
+                .unwrap();
+            let incoming = circuit.incoming.as_mut().expect("streams are taken here");
+            let stream = tokio::time::timeout(PATIENCE, incoming.recv())
+                .await
+                .expect("the stream is handed out in time")
+                .expect("the circuit is still served");
+            assert!(stream.guard.is_some());
+            assert_eq!(circuit.ended_within(IDLE * 2).await, None, "trial {trial}");
+            drop(stream);
+            let (end, _) = circuit
+                .ended_within(IDLE * 2)
+                .await
+                .expect("the circuit idles out once the stream closes");
+            assert_eq!(end, CircuitEnd::Idle);
+        }
     }
 
     /// Audit tor-embedding-1, the media port: media and services streams
