@@ -64,7 +64,7 @@ const INPUT_WAIT: Duration = Duration::from_secs(1);
 /// Input calls queued for the portal thread; one beyond that is dropped.
 /// Above the session's input burst (500 events, up to two calls each).
 const INPUT_QUEUE: usize = 1024;
-/// The longest restore token read back (the portal's are UUIDs).
+/// The longest restore token read back (the portal's are UUIDs, or shorter).
 const MAX_TOKEN: usize = 256;
 /// How long a restored start is still waited for once its session has ended
 /// (capture-input-ffi-1). The portal deletes the stored grant when
@@ -1128,12 +1128,17 @@ fn settle_presented(file: &Path, presented: &str, token: Option<&str>) {
 // away when `SelectDevices` looks it up, and stores it again only when `Start`
 // succeeds, under the token that start returns (the same one, on
 // xdg-desktop-portal 1.21.1). A token the portal no longer knows is ignored,
-// and the dialog is shown instead; one that is not a UUID (only a file edited
-// by hand holds one) is refused at `SelectDevices` (`validate_restore_token`),
-// and every start fails until the file is removed. A `Start` that is refused,
-// not answered in time, or closed before it succeeded forgets the token, since no
-// grant stands behind it any more (only an answer this side could not read
-// leaves the file: the portal may have stored the grant again). A first run's
+// and the dialog is shown instead; one it does not take for a token at all
+// (only a file edited by hand holds one) is refused at `SelectDevices`
+// (`validate_restore_token`), and every start fails until the file is
+// removed. Which tokens it takes depends on its version: 1.21.1 takes UUIDs
+// only, and its main branch (23.0, not released) also takes the shorter
+// tokens it now makes itself (`xdp_generate_token`), so `valid_token` must not
+// insist on a UUID, or a newer portal's grant would never be read back. A
+// `Start` that is refused, not answered in time, or closed before it
+// succeeded forgets the token, since no grant stands behind it any more
+// (only an answer this side could not read leaves the file: the portal may
+// have stored the grant again). A first run's
 // grant is kept only for a session still wanted (Security §10 Q3); a restored
 // start's token is kept whether or not its session still is
 // (capture-input-ffi-1). Either way someone answered the desktop's dialog,
