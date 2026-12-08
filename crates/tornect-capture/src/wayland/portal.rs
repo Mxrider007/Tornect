@@ -54,8 +54,9 @@ use crate::CaptureError;
 
 /// How long one portal call may take (the dialog aside).
 const STEP_WAIT: Duration = Duration::from_secs(10);
-/// Portal calls made before the dialog, each bounded by [`STEP_WAIT`].
-const STEPS: u32 = 6;
+/// Portal calls made before the dialog, each bounded by [`STEP_WAIT`] (the
+/// watch of the session's `Closed` among them).
+const STEPS: u32 = 7;
 /// The calls the clipboard adds before the dialog: its proxy, the signals'
 /// subscription and `RequestClipboard`.
 const CLIPBOARD_STEPS: u32 = 3;
@@ -494,17 +495,11 @@ fn run(setup: &Setup, opened: &SyncSender<Result<Opened, CaptureError>>, thread:
         let Started {
             remote,
             session,
+            mut closed,
             reply,
             clip,
         } = started;
         let node_id = reply.node_id;
-        let mut closed = match session.receive_closed().await {
-            Ok(signal) => Some(Box::pin(signal)),
-            Err(e) => {
-                tracing::debug!(error = %e, "cannot watch the portal session for its end");
-                None
-            }
-        };
         if opened.send(Ok(reply)).is_err() {
             // The opener stopped waiting: nobody will use this session.
             close(&session).await;
@@ -665,6 +660,9 @@ async fn notify(
 struct Started {
     remote: RemoteDesktop,
     session: Session<RemoteDesktop>,
+    /// The session's `Closed` signal, watched since `CreateSession`; `None`
+    /// when it could not be.
+    closed: Option<futures::stream::BoxStream<'static, ()>>,
     reply: Opened,
     /// The clipboard, when the desktop shares it with the session.
     clip: Option<ClipStarted>,
@@ -791,10 +789,15 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         Ok(session) => session,
         Err(e) => return Err(told(&connection, setup, e).await),
     };
+    // Watched before the desktop is asked anything: a close during the
+    // dialog or right after it (a lock, "Stop sharing") is then seen as soon
+    // as the session is handed over, not missed until its handles go.
+    let closed = watch_closed(&connection, &session).await;
     match negotiate(setup, &remote, &screencast, clipboard.as_ref(), &session).await {
         Ok((reply, ready)) => Ok(Started {
             remote,
             session,
+            closed,
             reply,
             clip: clipboard
                 .zip(ready)
@@ -803,6 +806,48 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         Err(e) => {
             close(&session).await;
             Err(told(&connection, setup, e).await)
+        }
+    }
+}
+
+/// The session's `Closed` signal from the portal, as a stream that does not
+/// borrow the session, so that it is watched from before `SelectDevices` and
+/// handed over with the session. `None` when it cannot be watched.
+async fn watch_closed(
+    connection: &zbus::Connection,
+    session: &Session<RemoteDesktop>,
+) -> Option<futures::stream::BoxStream<'static, ()>> {
+    let path = clip::session_path(session)?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.portal.Desktop")
+        .path(path)
+        .interface("org.freedesktop.portal.Session")
+        .member("Closed")
+        .build();
+    let watched = match rule {
+        Ok(rule) => {
+            tokio::time::timeout(
+                STEP_WAIT,
+                zbus::MessageStream::for_match_rule(
+                    rule,
+                    connection,
+                    std::num::NonZeroUsize::new(4),
+                ),
+            )
+            .await
+        }
+        Err(e) => Ok(Err(e)),
+    };
+    match watched {
+        Ok(Ok(stream)) => Some(stream.map(|_| ()).boxed()),
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "cannot watch the portal session for its end");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("watching the portal session for its end timed out");
+            None
         }
     }
 }
@@ -2466,6 +2511,30 @@ mod tests {
             !started.exists(),
             "asking started the screen saver's service"
         );
+    }
+
+    /// The desktop's `Session.Closed` is watched from before the desktop is
+    /// asked anything: a close while `Start` waits (a lock, "Stop sharing"
+    /// at once after the dialog) ends the session as soon as it is handed
+    /// over, not only when its handles go (note c of the portal update's
+    /// security review). The token is settled by `Start`'s answer, as
+    /// before.
+    #[test]
+    fn fake_bus_a_close_during_the_start_is_not_missed() {
+        let Some(bus) = bus_with(Duration::from_secs(1), 0) else {
+            return;
+        };
+        let setup = bus_setup(&bus, None, false);
+        let open = std::thread::spawn(move || Portal::open(setup));
+        bus.wait_for("Start", |bus| {
+            bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+        });
+        bus.close_session(&bus.session());
+        let (portal, opened) = open.join().unwrap().expect("Start answered");
+        bus.wait_for("the desktop's close to be seen", |_| portal.is_over());
+        drop(opened);
+        drop(portal);
+        assert!(!bus.calls().contains(&"Session.Close".to_owned()));
     }
 
     /// A dialog nobody answers in time, on a screen that is not locked (or
