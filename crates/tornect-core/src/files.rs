@@ -440,8 +440,9 @@ fn fit(name: &str, max: usize) -> String {
 ///    one byte shorter instead and gets a leading `_`.
 ///
 /// The device check runs on the cut name because the cut and its trim can
-/// make one: `"CON"`, 300 spaces and `"x"` is cut to `"CON"`. Applying it to
-/// its own result gives that result again.
+/// make one: `"CON"`, 300 dots and twenty `"x"` is cut to `"CON"` (blanks
+/// alone no longer reach the cut: a run of them is one space before it).
+/// Applying it to its own result gives that result again.
 #[must_use]
 pub fn sanitize_name(raw: &str) -> Option<String> {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -934,7 +935,7 @@ mod tests {
     fn raw_names() -> impl Strategy<Value = String> {
         prop_oneof![
             prop::collection::vec(any::<char>(), 0..80).prop_map(String::from_iter),
-            "[./\\\\ a-zA-Z0-9\u{202e}\u{200b}\u{feff}\u{a0}\n:*<|¹$]{0,300}",
+            "[./\\\\ a-zA-Z0-9\u{202e}\u{200b}\u{feff}\u{a0}\u{2003}\u{2800}\n:*<|¹$]{0,300}",
             "(CON|con|COM¹|LPT3|NUL|conin\\$|Aux)[ .]{0,3}(\\.[a-z ]{0,5}){0,2}",
             "(CON|NUL|COM1|aux|LPT¹)[ \u{3000}\u{a0}.]{150,260}[a-z]{0,30}(\\.[a-z]{1,4})?",
         ]
@@ -943,7 +944,8 @@ mod tests {
     proptest! {
         /// The properties of §10: no separator, nothing invisible, at most
         /// 200 bytes, never `.` or `..` or hidden, no Windows device, and
-        /// the same result again when applied to its own result.
+        /// the same result again when applied to its own result. And no
+        /// blank but the ASCII space, never two in a row (session-services-3).
         #[test]
         fn sanitized_names_hold_their_rules(raw in raw_names()) {
             if let Some(name) = sanitize_name(&raw) {
@@ -951,6 +953,8 @@ mod tests {
                 prop_assert!(name.len() <= MAX_NAME_BYTES);
                 prop_assert!(!name.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*']));
                 prop_assert!(!name.chars().any(is_invisible_or_control));
+                prop_assert!(name.chars().all(|c| c == ' ' || !is_blank(c)));
+                prop_assert!(!name.contains("  "));
                 prop_assert!(!name.starts_with(trimmed) && !name.ends_with(trimmed));
                 prop_assert!(name != "." && name != "..");
                 prop_assert!(!reserved_on_windows(&name));
