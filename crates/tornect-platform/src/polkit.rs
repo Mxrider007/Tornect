@@ -17,13 +17,15 @@
 //! /org/freedesktop/PolicyKit1/Authority`, 2026-09-28):
 //! `RevokeTemporaryAuthorizations((sa{sv}) subject)`,
 //! `EnumerateTemporaryAuthorizations((sa{sv}) subject) → a(ss(sa{sv})tt)`,
-//! and the signal `Changed()`. The subject is the `unix-session` of this
-//! process: logind's session of this process, or else the user's display
-//! session (what `pkcheck --revoke-temp` resolves when it runs outside a
-//! session: it answered 0 from an SSH-less terminal of the build VM that
-//! belongs to no session); the lookup is `crate::logind::session_id`, which
-//! the lock probe's shares. A change is answered by revoking only while
-//! remembered approvals exist, so a revocation's own `Changed` never loops.
+//! and the signal `Changed()`. The subjects are the `unix-session`s of the
+//! desktop the host shares: the user's display session, and this process's
+//! own session when it is graphical (`crate::logind::revocation_sessions`).
+//! A host started from an SSH login or a text console sits in a `tty`
+//! session, where no desktop program's approval is remembered
+//! (platform-linux-ipc-1). They are looked up again at every revocation and
+//! every count, so a host that outlives a log-out follows the new desktop
+//! session. A change is answered by revoking only while remembered approvals
+//! exist, so a revocation's own `Changed` never loops.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -136,12 +138,12 @@ pub async fn guard_control_session(
     (Some(RevokeGuard { task }), Started::Revoked)
 }
 
-/// polkit's authority on the system D-Bus, for this process's session.
+/// polkit's authority on the system D-Bus, for the sessions of the desktop
+/// this host shares, looked up at every call.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
 pub struct SystemAuthority {
     conn: zbus::Connection,
-    session_id: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -153,28 +155,28 @@ const AUTHORITY: &str = "org.freedesktop.PolicyKit1.Authority";
 
 #[cfg(target_os = "linux")]
 impl SystemAuthority {
-    /// Connect to the system bus and find this process's session: logind's
-    /// session of this process, or else the user's display session.
+    /// Connect to the system bus, and check that there is a desktop session
+    /// to revoke approvals in.
     pub async fn connect() -> Result<Self, PolkitError> {
         let conn = zbus::Connection::system()
             .await
             .map_err(|e| PolkitError(format!("system D-Bus unavailable: {e}")))?;
-        let session_id =
-            crate::logind::session_id(&conn, std::process::id(), crate::logind::this_uid)
-                .await
-                .map_err(PolkitError)?;
-        Ok(Self { conn, session_id })
+        let authority = Self { conn };
+        authority.sessions().await?;
+        Ok(authority)
     }
 
-    /// The logind session id the subject names.
-    #[must_use]
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    /// The logind session ids the subjects name now: the user's display
+    /// session, and this process's own when it is graphical.
+    pub async fn sessions(&self) -> Result<Vec<String>, PolkitError> {
+        crate::logind::revocation_sessions(&self.conn, std::process::id(), crate::logind::this_uid)
+            .await
+            .map_err(PolkitError)
     }
 
-    fn subject(&self) -> Subject<'_> {
+    fn subject(session_id: &str) -> Subject<'_> {
         let mut details = std::collections::HashMap::new();
-        details.insert("session-id", zbus::Variant::from(self.session_id.as_str()));
+        details.insert("session-id", zbus::Variant::from(session_id));
         Subject {
             kind: "unix-session",
             details,
@@ -194,17 +196,19 @@ struct Subject<'a> {
 impl TemporaryAuthority for SystemAuthority {
     fn revoke(&self) -> BoxFuture<'_, Result<(), PolkitError>> {
         Box::pin(async move {
-            self.conn
-                .call_method(
-                    Some(POLKIT),
-                    AUTHORITY_PATH,
-                    Some(AUTHORITY),
-                    "RevokeTemporaryAuthorizations",
-                    &(self.subject(),),
-                )
-                .await
-                .map(drop)
-                .map_err(|e| PolkitError(format!("RevokeTemporaryAuthorizations: {e}")))
+            for id in self.sessions().await? {
+                self.conn
+                    .call_method(
+                        Some(POLKIT),
+                        AUTHORITY_PATH,
+                        Some(AUTHORITY),
+                        "RevokeTemporaryAuthorizations",
+                        &(Self::subject(&id),),
+                    )
+                    .await
+                    .map_err(|e| PolkitError(format!("RevokeTemporaryAuthorizations: {e}")))?;
+            }
+            Ok(())
         })
     }
 
@@ -223,22 +227,26 @@ impl TemporaryAuthority for SystemAuthority {
                 obtained: u64,
                 expires: u64,
             }
-            let reply = self
-                .conn
-                .call_method(
-                    Some(POLKIT),
-                    AUTHORITY_PATH,
-                    Some(AUTHORITY),
-                    "EnumerateTemporaryAuthorizations",
-                    &(self.subject(),),
-                )
-                .await
-                .map_err(|e| PolkitError(format!("EnumerateTemporaryAuthorizations: {e}")))?;
-            let list: Vec<Temporary> = reply
-                .body()
-                .deserialize()
-                .map_err(|e| PolkitError(format!("EnumerateTemporaryAuthorizations: {e}")))?;
-            Ok(list.len())
+            let mut remembered = 0;
+            for id in self.sessions().await? {
+                let reply = self
+                    .conn
+                    .call_method(
+                        Some(POLKIT),
+                        AUTHORITY_PATH,
+                        Some(AUTHORITY),
+                        "EnumerateTemporaryAuthorizations",
+                        &(Self::subject(&id),),
+                    )
+                    .await
+                    .map_err(|e| PolkitError(format!("EnumerateTemporaryAuthorizations: {e}")))?;
+                let list: Vec<Temporary> = reply
+                    .body()
+                    .deserialize()
+                    .map_err(|e| PolkitError(format!("EnumerateTemporaryAuthorizations: {e}")))?;
+                remembered += list.len();
+            }
+            Ok(remembered)
         })
     }
 
@@ -497,6 +505,72 @@ mod tests {
             Started::Failed(PolkitError("no authority".to_owned()))
         );
     }
+    /// platform-linux-ipc-1: the approvals revoked are those of the desktop
+    /// the host shares. A host started from an SSH login or a TTY sits in a
+    /// `tty` session, but the approvals its remote controller could reuse
+    /// were given in the user's display session: that one is named, and the
+    /// host's own session only when it is graphical (both, when they
+    /// differ). A host with no graphical session at all fails, so that the
+    /// person at the computer is told nothing was cleared.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_revocation_names_the_shared_desktops_sessions() {
+        use zbus::Variant;
+
+        use crate::logind::revocation_sessions;
+        use crate::logind::tests::{FakeLogind, display_value, owned};
+
+        const PID: u32 = 4242;
+        const UID: u32 = 1000;
+        const OWN: &str = "/org/freedesktop/login1/session/c1";
+        const USER_PATH: &str = "/org/freedesktop/login1/user/_1000";
+        let bus = |own: Option<(&str, &str)>, display: (&str, &str)| {
+            let mut bus = FakeLogind::default();
+            if let Some((kind, id)) = own {
+                bus.by_pid.insert(PID, OWN.to_owned());
+                bus.set(OWN, "Type", Ok(owned(Variant::from(kind))));
+                bus.set(OWN, "Id", Ok(owned(Variant::from(id))));
+            }
+            bus.users.insert(UID, USER_PATH.to_owned());
+            bus.set(
+                USER_PATH,
+                "Display",
+                Ok(display_value(display.0, display.1)),
+            );
+            bus
+        };
+        let desk = ("2", "/org/freedesktop/login1/session/_32");
+        let nobody = ("", "/");
+        let uid = || Ok(UID);
+        let cases = [
+            // An SSH login or a TTY: the desktop's session, not the tty's.
+            (Some(("tty", "c1")), desk, Ok(vec!["2"])),
+            // Started on the desktop: its session, named once.
+            (Some(("wayland", "2")), desk, Ok(vec!["2"])),
+            // A graphical session other than the display session: both.
+            (Some(("x11", "3")), desk, Ok(vec!["3", "2"])),
+            // Outside any session (a user service): the display session.
+            (None, desk, Ok(vec!["2"])),
+            // No graphical session anywhere: nothing to clear, said.
+            (Some(("tty", "c1")), nobody, Err("no graphical session")),
+            (None, nobody, Err("no graphical session")),
+        ];
+        for (own, display, want) in cases {
+            let got = revocation_sessions(&bus(own, display), PID, uid).await;
+            match want {
+                Ok(ids) => assert_eq!(
+                    got,
+                    Ok(ids.iter().map(|id| (*id).to_owned()).collect()),
+                    "{own:?}"
+                ),
+                Err(words) => assert!(
+                    got.as_ref().is_err_and(|e| e.contains(words)),
+                    "{own:?}: {got:?}"
+                ),
+            }
+        }
+    }
+
     /// The real authority of this machine: find this process's session,
     /// revoke its remembered approvals (no dialog), and see none left.
     /// Talks to the system D-Bus, so it is run by hand:
@@ -508,7 +582,13 @@ mod tests {
         let authority = SystemAuthority::connect()
             .await
             .expect("the system bus and a session");
-        assert!(!authority.session_id().is_empty());
+        assert!(
+            !authority
+                .sessions()
+                .await
+                .expect("a desktop session")
+                .is_empty()
+        );
         let before = authority
             .remembered()
             .await
