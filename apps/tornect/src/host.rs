@@ -185,10 +185,10 @@ pub async fn start_control_channel(
     // The panic key, the other kill path that never runs on the UI thread
     // (D10), bound by a fake in this crate's tests (`bind_panic_key`); and
     // the readiness probes every 10 min, never in those tests, which must
-    // not reach the desktop. First what the key's system hot key (Windows)
-    // does, end every session and nothing more (premortem-windows-4): the
-    // binding registers the hot key only when that is set, for both hosts.
-    tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(kill.clone()));
+    // not reach the desktop. `start_panic_key` first sets what the key's
+    // system hot key (Windows) does, end every session and say so
+    // (premortem-windows-4): the binding registers the hot key only when that
+    // is set, for both hosts.
     start_panic_key(
         paths,
         kill.clone(),
@@ -364,6 +364,10 @@ fn start_panic_key(
     if PANIC_KEY.set(Arc::clone(&presses)).is_err() {
         return;
     }
+    tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(
+        presses.kill.clone(),
+        presses.notes.clone(),
+    ));
     let text = Config::load(&paths.config_file())
         .map(|cfg| cfg.security.panic_key)
         .unwrap_or_else(|_| tornect_core::config::Security::default().panic_key);
