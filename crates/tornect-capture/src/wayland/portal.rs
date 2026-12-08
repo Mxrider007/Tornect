@@ -810,7 +810,9 @@ async fn negotiate(
         .token_file
         .as_deref()
         .filter(|_| remote.version() >= 2);
-    let token = token_file.and_then(read_token);
+    let read = token_file.and_then(read_token_from);
+    let read_from = read.as_ref().and_then(|(_, from)| *from);
+    let token = read.map(|(token, _)| token);
     let mut devices =
         SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER);
     if token_file.is_some() {
@@ -873,7 +875,7 @@ async fn negotiate(
             // count every later start as restored (§B.8.7.1 ⑥, Security §10
             // Q3).
             if let Some(file) = token_file {
-                forget_spent(file, token.as_deref());
+                forget_spent(file, token.as_deref(), read_from);
             }
             return Err(unavailable(if matches!(answer, Dialog::Cancelled) {
                 "the session ended while the screen-sharing dialog was open".to_owned()
@@ -894,7 +896,7 @@ async fn negotiate(
             if let Some(file) = token_file
                 && (!restored || matches!(e, ashpd::Error::Response(_)))
             {
-                forget_spent(file, token.as_deref());
+                forget_spent(file, token.as_deref(), read_from);
             }
             return Err(match e {
                 ashpd::Error::Response(ResponseError::Cancelled) => {
@@ -1079,11 +1081,24 @@ fn settle_token(
 }
 
 /// Forget the token a start spent: a first run's file whatever it holds, a
-/// restored start's only while it still holds the token it `presented`.
-fn forget_spent(file: &Path, presented: Option<&str>) {
-    match presented {
-        Some(presented) => settle_presented(file, presented, None),
-        None => forget_token(file),
+/// restored start's only while it is still the file the token it `presented`
+/// was read from (`read_from`). xdg-desktop-portal 1.21.1 hands a restored
+/// start back the token it was given, so another start that restored the
+/// grant meanwhile (an ended session's start in its grace, beside a new
+/// session's start that waits on a dialog) writes the same text again: that
+/// file stands for a grant the portal holds again, and is kept.
+fn forget_spent(file: &Path, presented: Option<&str>, read_from: Option<FileId>) {
+    let Some(presented) = presented else {
+        forget_token(file);
+        return;
+    };
+    let _held = token_files();
+    match read_token_from(file) {
+        Some((now, from)) if now == presented && from == read_from => delete_token(file),
+        _ => tracing::debug!(
+            "the portal restore token was revoked, replaced or stored again during the start; left \
+             as it is"
+        ),
     }
 }
 
@@ -1124,32 +1139,47 @@ fn settle_presented(file: &Path, presented: &str, token: Option<&str>) {
 // (capture-input-ffi-1). Either way someone answered the desktop's dialog,
 // now or at an earlier start. A restored start changes the file only while it
 // still holds the token that start presented: a Revoke, or a newer grant,
-// made meanwhile wins.
+// made meanwhile wins. It forgets a spent token only while the file is the
+// one it read it from: the same token stored again by another start is kept.
 
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Which file a token was read from: its device and inode. Every write
+/// renames a new file into place ([`replace_token`]), so a token written
+/// again after it was read is another file, even with the same text.
+type FileId = (u64, u64);
+
 /// The stored token, if there is a well-formed one.
 pub(crate) fn read_token(file: &Path) -> Option<String> {
+    read_token_from(file).map(|(token, _)| token)
+}
+
+/// [`read_token`], with the file the token was read from (`None` when that
+/// file cannot say).
+fn read_token_from(file: &Path) -> Option<(String, Option<FileId>)> {
     use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
     let mut text = String::new();
-    match std::fs::File::open(file) {
+    let from = match std::fs::File::open(file) {
         Ok(f) => {
+            let from = f.metadata().ok().map(|m| (m.dev(), m.ino()));
             if let Err(e) = f.take(MAX_TOKEN as u64 + 2).read_to_string(&mut text) {
                 tracing::warn!(error = %e, "the portal restore token is unreadable; the desktop will ask again");
                 return None;
             }
+            from
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             tracing::warn!(error = %e, "cannot open the portal restore token; the desktop will ask again");
             return None;
         }
-    }
+    };
     let token = text.trim();
     if valid_token(token) {
-        Some(token.to_owned())
+        Some((token.to_owned(), from))
     } else {
         tracing::warn!("the portal restore token is malformed; ignored");
         None
@@ -1503,6 +1533,32 @@ mod tests {
             Some("new-token")
         ));
         assert!(!file.exists());
+    }
+
+    /// A restored start that spent its token, and was refused or not
+    /// answered, forgets it only while the file is still the one it read the
+    /// token from. Another start that restored the same grant meanwhile got
+    /// the same token back (xdg-desktop-portal 1.21.1) and wrote it again:
+    /// the portal holds that grant again, so it is kept.
+    #[test]
+    fn a_spent_token_stored_again_meanwhile_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        remember_token(&file, Some("same-token"));
+        let (presented, read_from) = read_token_from(&file).unwrap();
+        assert!(read_from.is_some());
+        // The other start's grant, stored again under the same token.
+        remember_token(&file, Some("same-token"));
+        forget_spent(&file, Some(&presented), read_from);
+        assert_eq!(
+            read_token(&file).as_deref(),
+            Some("same-token"),
+            "a grant stored again was forgotten"
+        );
+        // Not written again since it was read: spent, and forgotten.
+        let (presented, read_from) = read_token_from(&file).unwrap();
+        forget_spent(&file, Some(&presented), read_from);
+        assert!(!file.exists(), "a spent token was kept");
     }
 
     /// Records every event's fields as text.
