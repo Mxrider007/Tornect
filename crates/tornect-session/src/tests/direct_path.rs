@@ -1114,10 +1114,10 @@ async fn a_failed_bind_shuts_the_link_before_the_fallback_whoever_holds_it() {
 
 /// Revision 1 blocker 1 through the caller (the direct design §4
 /// "Constants", §12.1): `choose_path` hands over an open stream well inside
-/// the 4 s punch window, and the caller's bind wait (30 s) covers the host's
-/// 5 s source open: the session binds directly, the host claims the LAN
-/// route, one source opened. The same session bound with the punch window
-/// as its wait would have timed out at 4 s.
+/// these tests' 4 s punch window ([`PUNCH`]), and the caller's bind wait
+/// (30 s) covers the host's 5 s source open: the session binds directly,
+/// the host claims the LAN route, one source opened. The same session bound
+/// with the punch window as its wait would have timed out at 4 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_five_second_dialog_binds_through_the_caller() {
     let [viewer, _, host] = keys_by_order();
