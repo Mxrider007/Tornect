@@ -330,9 +330,9 @@ Windows 2990 passed, 0 failed, 12 ignored), and so did the runs of `main` at `75
 failed 45 or 46 tests in each. The trial runs 48134192871 on `a8cf6428` (with groups integration-1 and followups-b4)
 and 48135284754 on `a9d37af9` (with group integration-2 too) succeeded: the Linux gate green (3255 and 3268 passed, 0
 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (3011 and 3024 passed, 0 failed, 12
-ignored), with the Windows tests the three groups named; macOS failed 45 and 46. So did CI's push runs of `main`
-48143094200 at `a9d37af9` and 48153600624 at `fb45c112` (with the documentation merge `dde443fd`): the Linux gate
-3268 and 3269 passed, native Windows 3024 and 3025, 0 failed; macOS failed 46 and 45.
+ignored), with the Windows tests the three groups named; macOS failed 45 and 46. CI's push runs of `main`
+48143094200 at `a9d37af9` and 48153600624 at `fb45c112` (with the documentation merge `dde443fd`) succeeded too: the
+Linux gate 3268 and 3269 passed, native Windows 3024 and 3025, 0 failed; macOS failed 46 and 45.
 The trial run on `cb17c392` (`main` with group integration-3) and CI's run of this release's commit:
 @@CI_RUN@@
 
@@ -584,8 +584,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **`tornect panic` never turns unattended access off.** The README in the `v0.1.0-slice.2` zip says that `tornect
   panic` pressed twice within 2 s does; it never did. It ends every session and suspends the grant of each device
   whose unattended session it ended; `tornect unattended off` (or Turn off in Settings › Security) turns access off,
-  and so does the panic key pressed twice where it is bound (a medium finding of the integration security review,
-  corrected in this zip's README).
+  and so does the panic key pressed twice where it is bound and both presses reach its keyboard watcher; on Windows
+  a press only the system shortcut sees never counts (a medium finding of the integration security review, corrected
+  in this zip's README).
 - On Linux, a panic-key or notification-action signal that cannot be decoded is dropped without a warning (ashpd
   drops it before Tornect sees it). The block window's Block button in the desktop's notification (older code)
   takes its signal from any program on the session bus that guesses the notification's number, the flaw that group
@@ -747,9 +748,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   already given when the rows are read again, and of a red row that does not refuse sessions it says only that,
   not what it costs later (a keystore that is not persistent makes the store fail closed after a restart) (lows of
   group integration-3's reviews).
-- `tornect panic` answers that a device whose unattended session it ended "is suspended" a moment before that is
-  written (after the session's goodbye, which waits up to 1 s): wait a second before `tornect unattended status`
-  (a low of group integration-3's review).
+- `tornect panic` answers that a device whose unattended session it ended "is suspended" before that is written
+  (after the session's goodbye, which waits up to 1 s; a write that fails then is only logged as a warning): read
+  `tornect unattended status` a few seconds later (a low of group integration-3's review).
 - **Where this home's unattended key file exists but cannot be read** (its permissions changed by a restore, a disk
   error), the host writes none of its own `sessions.log` lines until it can be read again: your attended pairings and
   sessions, refused pairings, Remove-device, router and services lines (untagged, they would make the log read as
@@ -1145,8 +1146,9 @@ groups ran the tests):
   the second reading (static) accepted the new texts, which decision M1-144, the ledger and the second file carry.
 - **Group integration-3** (`a9d37af9..931dab96`, merged by `cb17c392` without a conflict): the review (static,
   `c11cccbc`) found no code defect and asked for changes for one omission in the documents (this page's copy of the
-  false remedy, corrected); the second check took each fix away and saw its tests fail; three follow-up commits; the
-  second reading closed it with nothing blocking, on condition that the documents take its three texts (they do).
+  false remedy, corrected); the second check took each of the first three fixes away and saw its tests fail; three
+  follow-up commits, the two fixes each with a test that failed without it; the second reading closed it with nothing
+  blocking, on condition that the documents take its three texts (they do).
 - **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
   groups together, theme by theme, for defects where separately reviewed groups meet, one security reviewer per
   theme and a second reader for each finding of medium severity or higher. Its first part read four themes on a
