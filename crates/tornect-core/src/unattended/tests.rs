@@ -342,6 +342,392 @@ fn u7_a_settle_that_cannot_be_written_is_kept_and_its_write_owed() {
     assert_eq!((f.pending, f.consecutive), (false, 0));
 }
 
+/// Every append to `sessions.log` fails while this lives: a directory stands where the
+/// file was, so no byte of a line is written, as with a full disk or a rotation whose
+/// rename failed. [`BrokenLog::restore`] puts the file back.
+struct BrokenLog {
+    path: std::path::PathBuf,
+    held: std::path::PathBuf,
+}
+
+impl BrokenLog {
+    fn new(env: &Env) -> Self {
+        let path = env.paths.sessions_log();
+        let held = path.with_file_name("sessions.log.held-by-test");
+        std::fs::rename(&path, &held).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        Self { path, held }
+    }
+
+    fn restore(self) {
+        std::fs::remove_dir(&self.path).unwrap();
+        std::fs::rename(&self.held, &self.path).unwrap();
+    }
+}
+
+/// The outcome lines (`unattended_auth_succeeded` / `unattended_auth_failed`) of
+/// `device`'s last charge: those after its last `unattended_challenge_issued` line.
+fn outcomes_of_last_charge(env: &Env, device: &DeviceId) -> Vec<SessionRecord> {
+    let mine: Vec<SessionRecord> = env
+        .log_events()
+        .into_iter()
+        .filter(|r| r.peer_device == Some(*device))
+        .collect();
+    let from = mine
+        .iter()
+        .rposition(|r| r.event == SessionEvent::UnattendedChallengeIssued)
+        .expect("the device was charged");
+    mine[from..]
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.event,
+                SessionEvent::UnattendedAuthSucceeded | SessionEvent::UnattendedAuthFailed
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// Finding B of the review of the first fix round: since unattended-auth-1 a settle
+/// whose `sessions.log` append failed kept its result in memory and dropped its line,
+/// and the next store write of any kind (housekeeping, a session's start, another
+/// device's charge) then wrote the grant settled. The attempt had no outcome line, and
+/// a reload no longer wrote "abandoned" for it either. The line is owed now: no store
+/// write lands before it, it goes ahead of every later line, and it is written once.
+#[test]
+fn b_a_settle_whose_line_cannot_be_appended_owes_it_ahead_of_every_store_write() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let other = dev(2);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    g.create_grant(
+        Actor::Ui,
+        &other,
+        Preset::MyMachines,
+        &waived(),
+        &upload(),
+        false,
+    )
+    .unwrap();
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let on_disk = env.file_bytes();
+
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Fail(FailKind::BadKe3)).is_err());
+    let f = fail_of(&store, &d);
+    assert_eq!(
+        (f.pending, f.consecutive),
+        (false, 1),
+        "the settlement stands in memory"
+    );
+    assert!(
+        store.housekeeping().is_err(),
+        "housekeeping wrote the store before the attempt's line"
+    );
+    assert!(
+        store
+            .record_session_start(&other, TransportKind::TorRelay)
+            .is_err(),
+        "a session start wrote the store before the attempt's line"
+    );
+    assert!(lim.charge(&other).is_err(), "another device was charged");
+    assert!(lim.charge(&d).is_err(), "the device was charged again");
+    assert!(env.file_bytes() == on_disk, "a store write landed");
+    broken.restore();
+    assert!(
+        outcomes_of_last_charge(&env, &d).is_empty(),
+        "not appended yet"
+    );
+
+    // The next line through the store is the owed one, then the new one.
+    lim.charge(&other).unwrap();
+    let events = env.log_events();
+    let owed_at = events
+        .iter()
+        .position(|r| r.event == SessionEvent::UnattendedAuthFailed && r.peer_device == Some(d))
+        .expect("the owed line was appended");
+    let charged_at = events
+        .iter()
+        .rposition(|r| {
+            r.event == SessionEvent::UnattendedChallengeIssued && r.peer_device == Some(other)
+        })
+        .unwrap();
+    assert!(owed_at < charged_at, "the owed line came after a newer one");
+    lim.settle(&other, Settle::Ok).unwrap();
+    store.housekeeping().unwrap();
+    let lines = outcomes_of_last_charge(&env, &d);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].reason.as_deref(), Some("bad_ke3"));
+    assert_eq!(lines[0].failures, Some(1));
+    let report = store.verify_log().unwrap();
+    assert_eq!(report.status, ChainStatus::Valid, "{report:?}");
+
+    drop((lim, g, store));
+    let store = env.open();
+    assert_eq!(
+        outcomes_of_last_charge(&env, &d).len(),
+        1,
+        "a reload added one"
+    );
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// Finding B, a crash at each step: the attempt whose line was owed ends with exactly one
+/// outcome line, and with the counters an append that worked would have left at the same
+/// point. The last point is that baseline itself (the line appended, the store write
+/// failed, then the crash), which used to get a second, "abandoned" line at the reload.
+#[test]
+fn b_a_crash_at_any_step_leaves_one_outcome_line_and_the_counters_of_a_working_append() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Crash {
+        /// Right after the settle whose append failed.
+        AfterTheFailedAppend,
+        /// The owed line appended by the next write, whose store write failed.
+        AfterTheOwedLine,
+        /// The owed line appended, then the store written.
+        AfterTheWrite,
+        /// The baseline: the settle's line appended, its store write failed.
+        AppendedNotWritten,
+    }
+    let mut wrong = Vec::new();
+    for outcome in [Settle::Ok, Settle::Fail(FailKind::BadKe3)] {
+        for crash in [
+            Crash::AfterTheFailedAppend,
+            Crash::AfterTheOwedLine,
+            Crash::AfterTheWrite,
+            Crash::AppendedNotWritten,
+        ] {
+            let env = Env::new();
+            let store = env.open();
+            let d = dev(1);
+            let g = enable(&env, &store, d, Preset::MyMachines);
+            let lim = AttemptLimiter::new(store.clone());
+            fail_once(&env, &lim, &d);
+            lim.charge(&d).unwrap();
+            if crash == Crash::AppendedNotWritten {
+                store.fail_next_write(WriteClass::Runtime);
+                assert!(lim.settle(&d, outcome).is_err());
+            } else {
+                let broken = BrokenLog::new(&env);
+                assert!(lim.settle(&d, outcome).is_err());
+                broken.restore();
+            }
+            match crash {
+                Crash::AfterTheOwedLine => {
+                    store.fail_next_write(WriteClass::Runtime);
+                    assert!(store.housekeeping().is_err());
+                }
+                Crash::AfterTheWrite => store.housekeeping().unwrap(),
+                Crash::AfterTheFailedAppend | Crash::AppendedNotWritten => {}
+            }
+            drop((lim, g, store));
+            let store = env.open();
+            let lines: Vec<String> = outcomes_of_last_charge(&env, &d)
+                .into_iter()
+                .map(|r| format!("{:?} {:?}", r.event, r.reason))
+                .collect();
+            if lines.len() != 1 {
+                wrong.push(format!("{outcome:?} {crash:?}: outcome lines {lines:?}"));
+            }
+            let f = fail_of(&store, &d);
+            // A charge still pending on disk is settled as a failure at the load
+            // (§B.8.5.1), whether or not its line was appended before the crash.
+            let expected = match (crash, outcome) {
+                (Crash::AfterTheWrite, Settle::Ok) => (false, 0, 1),
+                _ => (false, 2, 2),
+            };
+            let found = (f.pending, f.consecutive, f.since_unlock);
+            if found != expected {
+                wrong.push(format!(
+                    "{outcome:?} {crash:?}: (pending, consecutive, since_unlock) {found:?}, \
+                     expected {expected:?}"
+                ));
+            }
+            let report = store.verify_log().unwrap();
+            if report.status != ChainStatus::Valid {
+                wrong.push(format!("{outcome:?} {crash:?}: {:?}", report.status));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Finding B at the load: a charge found pending is settled as a failure and gets its
+/// "abandoned" line before the load's store write. When that line could not be
+/// appended, the load still wrote the grant settled, and the attempt had no line.
+#[test]
+fn b_an_abandoned_charge_found_at_load_keeps_its_line_ahead_of_the_store_write() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 before the settle
+    let on_disk = env.file_bytes();
+
+    let broken = BrokenLog::new(&env);
+    let store = env.open();
+    assert!(!fail_of(&store, &d).pending, "settled in memory");
+    assert!(
+        env.file_bytes() == on_disk,
+        "the load wrote the store before the abandoned line"
+    );
+    broken.restore();
+    store.housekeeping().unwrap();
+    let lines = outcomes_of_last_charge(&env, &d);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].reason.as_deref(), Some("abandoned"));
+
+    drop(store);
+    let store = env.open();
+    assert_eq!(outcomes_of_last_charge(&env, &d).len(), 1);
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// Finding B: the load counts an outcome line beyond the stored head as the pending
+/// charge's own only when its tag verifies under `K_log`. A line forged by someone who
+/// can write the file but holds no `K_master` does not stand in for the "abandoned"
+/// line, which is still written.
+#[test]
+fn b_a_forged_outcome_line_beyond_the_head_does_not_replace_the_abandoned_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let id = store.grant(&d).unwrap().id;
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 before the settle
+
+    let forger = SessionLog::new(env.paths.sessions_log());
+    forger.set_log_key(Some(Zeroizing::new([0x5A; 32])));
+    forger
+        .append(
+            &SessionRecord::at(T0, SessionEvent::UnattendedAuthSucceeded)
+                .device(d)
+                .grant(&id)
+                .unattended(true),
+        )
+        .unwrap();
+
+    let store = env.open();
+    let reasons: Vec<Option<String>> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| r.reason)
+        .collect();
+    assert_eq!(reasons, [None, Some("abandoned".to_owned())]);
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// The review of finding B's fix, note 3 (and its second check's first finding): the
+/// load counted any validly tagged outcome line beyond the head, its `prev` unchecked,
+/// so a copy of an earlier genuine line of the device put at the end of the file (by
+/// someone who can write it but holds no `K_master`) stood in for a pending charge's
+/// line, and no "abandoned" line was written. Only the chain from the head counts now.
+#[test]
+fn b_a_replayed_genuine_outcome_line_does_not_replace_the_abandoned_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    lim.settle(&d, Settle::Ok).unwrap();
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    let old = text
+        .lines()
+        .rfind(|l| l.contains("unattended_auth_succeeded"))
+        .expect("an earlier success line")
+        .to_owned();
+    lim.charge(&d).unwrap();
+    drop((lim, g, store)); // kill -9 with the second charge pending
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(env.paths.sessions_log())
+            .unwrap();
+        writeln!(f, "{old}").unwrap();
+    }
+    let store = env.open();
+    let report = store.verify_log().unwrap();
+    let reasons: Vec<Option<String>> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| r.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [None, Some("abandoned".to_owned())],
+        "chain status after the replay: {:?}",
+        report.status
+    );
+    let f = fail_of(&store, &d);
+    assert_eq!((f.pending, f.consecutive, f.since_unlock), (false, 1, 1));
+}
+
+/// Finding B, Rotate ID: a line still owed when the store is wiped is not lost with it;
+/// it goes ahead of the `host_id_rotated` line.
+#[test]
+fn b_a_line_owed_at_rotate_id_is_appended_before_the_rotation_line() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    broken.restore();
+    g.rotate_id(Actor::Ui).unwrap();
+    let events = env.log_events();
+    let succeeded = events
+        .iter()
+        .filter(|r| r.event == SessionEvent::UnattendedAuthSucceeded)
+        .count();
+    assert_eq!(succeeded, 1, "{events:?}");
+    let at = |ev| events.iter().position(|r| r.event == ev).unwrap();
+    assert!(at(SessionEvent::UnattendedAuthSucceeded) < at(SessionEvent::HostIdRotated));
+}
+
+/// The review of finding B's fix, note 1: Rotate ID deleted the store (the pending
+/// charge a reload would have written "abandoned" for) and the log key before the owed
+/// outcome line was appended; the line then went out after the wipe, untagged, or, when
+/// the rotation's own line could not be appended either, not before the process ended.
+/// It is appended first now, tagged under the key the chain head belongs to.
+#[test]
+fn b_a_line_owed_at_rotate_id_is_appended_tagged_before_the_wipe() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    let broken = BrokenLog::new(&env);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    broken.restore();
+    g.rotate_id(Actor::Ui).unwrap();
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    let owed = text
+        .lines()
+        .find(|l| l.contains("unattended_auth_succeeded"))
+        .expect("the owed line was appended");
+    let chain = crate::session_log::parse_line_chain(owed).unwrap();
+    assert!(
+        chain.tag.is_some(),
+        "appended after the wipe, untagged: {owed}"
+    );
+    let events = env.log_events();
+    let at = |ev| events.iter().position(|r| r.event == ev).unwrap();
+    assert!(at(SessionEvent::UnattendedAuthSucceeded) < at(SessionEvent::HostIdRotated));
+}
+
 #[test]
 fn u1_ladder_timings_per_n() {
     let env = Env::new();
@@ -2065,6 +2451,105 @@ fn a8_guard_refuses_during_and_within_60s_after_a_remote_session() {
         refused
             .iter()
             .all(|r| r.during_remote_session == Some(true))
+    );
+}
+
+/// Review note 7 of the first fix round: the check that an upload is a registration
+/// record sat in the IPC dispatch only, so the window's creation and password change
+/// stored any 192 bytes and a refused upload left no line. The guard asks its
+/// `UploadCheck` on every path that registers, before any dialog and before `RegFinish`
+/// takes its transaction, and logs the refusal as its others, without the bytes.
+#[test]
+fn a8_the_guard_checks_every_registration_upload_and_logs_the_refusal() {
+    struct NoFfUploads;
+    impl super::guard::UploadCheck for NoFfUploads {
+        fn accepts(&self, upload: &[u8]) -> bool {
+            upload.iter().any(|b| *b != 0xFF)
+        }
+    }
+    let env = Env::new();
+    let store = env.open();
+    let reauth = Arc::new(AllowAllReAuth::default());
+    let guard = MutationGuard::new(
+        store.clone(),
+        reauth.clone(),
+        Arc::new(NoSessionActivity),
+        Arc::new(FixedFacts::linux()),
+    )
+    .with_server_setup_source(Arc::new(RandomServerSetupSource))
+    .with_paired_devices(Arc::new(AllowAllPaired))
+    .with_upload_check(Arc::new(NoFfUploads));
+    guard.master_on(Actor::Ui, &HOST_PK).unwrap();
+    let d = dev(1);
+    let bad = [0xFF; 192];
+
+    let asked = reauth.calls().len();
+    let err = guard
+        .create_grant(Actor::Ui, &d, Preset::MyMachines, &waived(), &bad, false)
+        .unwrap_err();
+    assert_eq!(err.code(), codes::G_PRECONDITION);
+    assert!(store.grant(&d).is_none());
+    assert_eq!(reauth.calls().len(), asked, "a dialog for a broken upload");
+
+    let start = guard.reg_start(Actor::Cli, &d, false, false).unwrap();
+    let finish = |upload: &[u8]| {
+        guard.reg_finish(
+            Actor::Cli,
+            &d,
+            &start.reg_txn,
+            upload,
+            Preset::MyMachines,
+            &waived(),
+            false,
+        )
+    };
+    assert_eq!(finish(&bad).unwrap_err().code(), codes::G_PRECONDITION);
+    assert_eq!(
+        finish(&[0xAB; 100]).unwrap_err().code(),
+        codes::G_PRECONDITION
+    );
+    assert!(store.grant(&d).is_none());
+    finish(&upload()).expect("the transaction outlived the refused uploads");
+
+    let asked = reauth.calls().len();
+    let err = guard
+        .set_password(Actor::Ui, &d, &bad, &GrantOptions::default(), false)
+        .unwrap_err();
+    assert_eq!(err.code(), codes::G_PRECONDITION);
+    assert_eq!(reauth.calls().len(), asked, "a dialog for a broken upload");
+    match &store.grant(&d).unwrap().auth {
+        AuthRecord::Opaque { record } => assert_eq!(record.as_slice(), &upload()[..]),
+        other => panic!("{other:?}"),
+    }
+
+    let refused: Vec<(String, Option<String>)> = env
+        .log_events()
+        .into_iter()
+        .filter(|r| {
+            r.event == SessionEvent::GrantMutationRefused && r.code == Some(codes::G_PRECONDITION)
+        })
+        .map(|r| (r.op.unwrap_or_default(), r.detail))
+        .collect();
+    let not_a_record = Some(format!(
+        "precondition failed: {}",
+        super::guard::UPLOAD_NOT_A_RECORD
+    ));
+    assert_eq!(
+        refused,
+        [
+            ("create_grant".to_owned(), not_a_record.clone()),
+            ("reg_finish".to_owned(), not_a_record.clone()),
+            (
+                "reg_finish".to_owned(),
+                Some("precondition failed: upload must be 192 bytes".to_owned())
+            ),
+            ("set_password".to_owned(), not_a_record),
+        ]
+    );
+    let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+    assert!(
+        !text.to_ascii_lowercase().contains("ffffffff"),
+        "the upload's bytes reached the log"
     );
 }
 

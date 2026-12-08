@@ -1173,15 +1173,21 @@ where
     // once) before it gets one; otherwise a proxying MITM could read a code
     // per throw-away stream, uncharged and unlogged, until one matched its
     // victim's. The admission is held until the pairing is decided, `pair`
-    // uses it (an honest first pairing costs one), and a refusal is the
+    // uses it (an honest first pairing costs one), one that ends before anyone
+    // could answer it is counted (`HelloAdmission`), and a refusal is the
     // `PAIR_REJECT` the key would have got after its `PAIR_REQUEST`, in place
     // of `HELLO_ACK`. A pinned key is not charged here; its re-pair is
     // admitted in `pair`. Pings never get here: `dispatch` routes them on
     // their first frame.
     let admission = match pinned {
         Some(_) => None,
-        None => match admit_pairing(deps, &device, &declared_name) {
-            Ok(admission) => Some(admission),
+        None => match admit_pairing(deps, &device, &declared_name, false) {
+            Ok(slot) => Some(HelloAdmission {
+                slot: Some(slot),
+                deps,
+                device,
+                stage: AdmissionStage::Admitted,
+            }),
             Err(reason) => {
                 send_pair_reject(&mut chan, reason).await?;
                 return Ok(HostOutcome::PairRejected { device, reason });
@@ -1281,8 +1287,11 @@ where
     // signal-protocol-4: the pin was read at `HELLO`, up to a minute ago. A
     // device unpaired since is answered as an unpaired one, as if it had
     // sent this frame where a `PAIR_REQUEST` was due (its client reads a
-    // pairing lost), before it counts as seen or is logged.
+    // pairing lost), before it counts as seen. Its line is aggregated per
+    // device, written before the answer (B11).
     if deps.trusted.get(&device).is_none() {
+        deps.audit
+            .record(AuditEvent::UnpairedSessionRequest { device });
         return Err(chan.fail(codes::E_BAD_STATE, "unpaired").await);
     }
     let unattended = request.unattended.is_some();
@@ -1870,7 +1879,9 @@ fn requester_left(
     popup: SuppressedPopup,
     gone: HandshakeError,
 ) -> HandshakeError {
-    tracing::info!(peer = ?device, popup = popup.name(), error = %gone, "the requester left before the answer");
+    // DEBUG: an unpaired key can leave its card once per admission, and its
+    // `REQUESTER_LEFT` line in `sessions.log` records each (finding C).
+    tracing::debug!(peer = ?device, popup = popup.name(), error = %gone, "the requester left before the answer");
     deps.audit.record(AuditEvent::RequesterLeft {
         device,
         label: label.map(str::to_owned),
@@ -1916,6 +1927,74 @@ where
     })
 }
 
+/// The pairing admission a key this host does not pin takes at its `HELLO`
+/// (signal-protocol-1), held until the pairing is decided. The host-wide
+/// budget paid for it, so every one that ends before anyone could answer it
+/// is counted where the host's person is told that pairing is being refused
+/// ([`PairingPolicy::starved`]); otherwise a stranger could use the budget up
+/// unseen (finding A of the review of the first fix round, and its part (b)
+/// as the review of the follow-ups found it open). Those are:
+///
+/// - the ones dropped before their `PAIR_REQUEST` opened the `HELLO`'s
+///   commitment, however the stream ended (closed or broken, the wait for
+///   the request run out, a violation, the task cancelled). Nobody was
+///   asked, and each is recorded ([`AuditEvent::PairAbandoned`], one
+///   host-wide line per window);
+/// - after it, the ones whose requester left before the owner answered (a
+///   stranger knows its own nonce, opens the commitment and can leave at
+///   once: the window and the terminal show their card only after a paced
+///   derivation, so none came up), or that were answered `BUSY` during a
+///   live session. They write lines of their own: `pair_requested` and
+///   `REQUESTER_LEFT`, or the `BUSY` refusal.
+///
+/// An attempt the owner answered, or whose card's time ran out, is not
+/// counted.
+struct HelloAdmission<'a> {
+    slot: Option<crate::pairing::InFlight>,
+    deps: &'a HostDeps,
+    device: DeviceId,
+    stage: AdmissionStage,
+}
+
+/// How far a [`HelloAdmission`] got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdmissionStage {
+    /// Waiting for its `PAIR_REQUEST`.
+    Admitted,
+    /// Its `PAIR_REQUEST` opened the commitment; nobody answered yet.
+    Asked,
+    /// The owner answered, or the card's time ran out.
+    Answered,
+}
+
+impl HelloAdmission<'_> {
+    /// The `PAIR_REQUEST` came in and opened the commitment: no longer an
+    /// abandoned admission, still one nobody answered.
+    fn asked(&mut self) {
+        self.stage = AdmissionStage::Asked;
+    }
+
+    /// The owner answered, or the card's time ran out.
+    fn answered(&mut self) {
+        self.stage = AdmissionStage::Answered;
+    }
+}
+
+impl Drop for HelloAdmission<'_> {
+    fn drop(&mut self) {
+        drop(self.slot.take());
+        if self.stage == AdmissionStage::Answered {
+            return;
+        }
+        self.deps.policy.note_unanswered();
+        if self.stage == AdmissionStage::Admitted {
+            self.deps.audit.record(AuditEvent::PairAbandoned {
+                device: self.device,
+            });
+        }
+    }
+}
+
 /// `PairRequested → PairAccepted | PairRejected` for the received
 /// `PAIR_REQUEST` `rx`: the pinned label, or the `PAIR_REJECT` reason that
 /// was sent (the stream is closed then). `pinned` is the label of an already
@@ -1938,7 +2017,7 @@ async fn pair<S>(
     device: &DeviceId,
     declared_name: &str,
     pinned: Option<&str>,
-    admission: Option<crate::pairing::InFlight>,
+    mut admission: Option<HelloAdmission<'_>>,
     rx: &Received,
     sas: SasBinding<'_>,
 ) -> Result<Result<String, u16>, HandshakeError>
@@ -1953,6 +2032,9 @@ where
         return Err(chan.fail(codes::E_BAD_LEN, "sas_commit").await);
     }
     chan.absorb(rx);
+    if let Some(admission) = &mut admission {
+        admission.asked();
+    }
     let sas = crate::pairing::Sas::derive(sas.th_hello_ack, &request.sas_nonce);
 
     // Logged before it is answered (B11): a requester whose stream broke
@@ -1963,13 +2045,16 @@ where
     // M1-9, amended): a BUSY answer costs a per-peer and a host-wide token
     // and takes the in-flight slot, so an unpaired key cannot poll whether a
     // remote session is live faster than it could open pairing popups. A key
-    // this host does not pin was admitted at its `HELLO` (signal-protocol-1).
-    let _in_flight = match admission {
-        Some(admission) => admission,
-        None => match admit_pairing(deps, device, declared_name) {
-            Ok(admission) => admission,
+    // this host does not pin was admitted at its `HELLO` (signal-protocol-1)
+    // and holds that admission until the pairing is decided; a pinned one's
+    // re-pair is charged to the saved devices' own budget.
+    let _saved = if admission.is_some() {
+        None
+    } else {
+        match admit_pairing(deps, device, declared_name, pinned.is_some()) {
+            Ok(slot) => Some(slot),
             Err(reason) => return pair_refused(chan, reason).await,
-        },
+        }
     };
     if deps.activity.session_live() {
         deps.audit.record(AuditEvent::PopupSuppressed {
@@ -2004,6 +2089,9 @@ where
             decision = tokio::time::timeout(timeouts::POPUP, deps.consent.pairing(&peer, &sas)) => decision,
         }
     };
+    if let Some(admission) = &mut admission {
+        admission.answered();
+    }
     match decision {
         Err(_) => pair_refused(chan, refuse(messages::pair_reject::TIMEOUT)).await,
         Ok(PairDecision::Reject) => {
@@ -2064,30 +2152,45 @@ where
 }
 
 /// Admit `device` to a pairing (§B.3): its temp-ban, then the pairing
-/// limiter. The in-flight slot, held until the pairing is decided, or the
-/// `PAIR_REJECT` reason, already logged (B11; a refusal any key gets on the
-/// host-wide line, core-storage-1).
+/// limiter, from the saved devices' own budget for the re-pair of a pinned
+/// device (`saved`, [`PairingPolicy::admit_saved`]). The in-flight slot,
+/// held until the pairing is decided, or the `PAIR_REJECT` reason, already
+/// logged (B11; a refusal any key gets on the host-wide line,
+/// core-storage-1).
 fn admit_pairing(
     deps: &HostDeps,
     device: &DeviceId,
     declared_name: &str,
+    saved: bool,
 ) -> Result<crate::pairing::InFlight, u16> {
     use messages::pair_reject::{BANNED, IN_FLIGHT, RATE_LIMITED};
     if let Some(until) = deps.trusted.banned_until(device) {
-        tracing::info!(peer = ?device, until, "pairing refused: temp-banned");
+        // DEBUG: a banned key is refused at every HELLO it sends, and the
+        // aggregated BANNED line of `sessions.log` already records it; at
+        // INFO the daily log file would keep a line per attempt (finding C
+        // of the review of the first fix round).
+        tracing::debug!(peer = ?device, until, "pairing refused: temp-banned");
         return Err(refuse_pairing(deps, device, declared_name, BANNED, false));
     }
-    deps.policy
-        .admit(*device.public_key_bytes())
-        .map_err(|refusal| match refusal {
-            PairRefusal::InFlight => refuse_pairing(deps, device, declared_name, IN_FLIGHT, false),
-            PairRefusal::PeerRateLimited => {
-                refuse_pairing(deps, device, declared_name, RATE_LIMITED, false)
-            }
-            PairRefusal::HostRateLimited => {
-                refuse_pairing(deps, device, declared_name, RATE_LIMITED, true)
-            }
-        })
+    let pk = *device.public_key_bytes();
+    let admitted = if saved {
+        deps.policy.admit_saved(pk)
+    } else {
+        deps.policy.admit(pk)
+    };
+    admitted.map_err(|refusal| match refusal {
+        PairRefusal::InFlight => refuse_pairing(deps, device, declared_name, IN_FLIGHT, false),
+        PairRefusal::PeerRateLimited => {
+            refuse_pairing(deps, device, declared_name, RATE_LIMITED, false)
+        }
+        // Any key can be refused from the strangers' budget, so that line is
+        // host-wide; only a key this host pins reaches the saved devices'
+        // own, so its refusal names the device (aggregated per device and
+        // window, `RejectAggregator::MAX_DEVICE_BUCKETS` at most).
+        PairRefusal::HostRateLimited => {
+            refuse_pairing(deps, device, declared_name, RATE_LIMITED, !saved)
+        }
+    })
 }
 
 /// Log the pairing refusal `reason` of `device` (before it is answered, B11);

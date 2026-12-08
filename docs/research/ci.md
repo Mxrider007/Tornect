@@ -686,3 +686,24 @@ job. `gh` (release smoke) is on every hosted image. Not used, with the reason: `
   zip's version; `BUILD-INFO.txt` must name the tagged commit (`gh api commits/<tag>`, so a dirty build or another slice's zips fail) and a good signature.
 - `cargo fetch --locked` first in every job (the gate also runs `cargo-deny --locked fetch`, because an unlocked deny fetch re-resolves the lock); `rust-cache` saves only on `main`; the M0 checks on macOS
   and Windows test the ID's form.
+
+### Advisories workflow (2026-12-06, audit finding supply-chain-release-7)
+
+`.github/workflows/advisories.yml` (`10ce5125`): `schedule` (cron `17 6 * * *`, off the hour, since
+GitHub delays or drops scheduled runs under load, the start of every hour included) and
+`workflow_dispatch`. The only permission is `contents: read`. There is no `pull_request` or
+`pull_request_target` trigger: a schedule runs only on the default branch's copy of the file, forks'
+scheduled workflows are disabled, and a dispatch needs write access. One job on `ubuntu-26.04`,
+`timeout-minutes: 15`, concurrency group `advisories-<ref>` with cancel-in-progress. Checkout is
+pinned by the same SHA as `ci.yml` (v7.0.1, `persist-credentials: false`). The toolchain comes from
+`rust-toolchain.toml` through rustup, then `cargo fetch --locked`. cargo-deny 0.20.2 is downloaded
+from the same URL and checked against the same SHA-256 (`9f12ed4c…8d5f`) as in the gate, then
+`cargo-deny --locked fetch` and `cargo-deny --offline check advisories` (the gate's `--offline
+check`, xtask `deny()`, limited to advisories; `deny.toml`'s ignores apply). No action besides
+checkout. `dependabot.yml` gets no `cargo` entry, because the exact `=` pins would churn. The
+scheduled run checks out `main`, so it checks `main`'s `Cargo.lock`, which is the published one
+only while `main` is quiet; the published tag's lock is not checked once `main` moves on (security
+review of supply-chain-release-7's fix, 2026-12-06; `docs/RELEASING.md` step 8 gives the check by
+hand). Checked on the build VM: the YAML parses, and actionlint 1.7.12 with `.github/actionlint.yaml`
+reports nothing on `advisories.yml`, `ci.yml` and `release-smoke.yml` (shellcheck is not installed, so
+the shell bodies were not linted). Not verified: it has not run on GitHub.

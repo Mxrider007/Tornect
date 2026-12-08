@@ -1212,6 +1212,12 @@ fn cmd_rotate_id(paths: &Paths, yes: bool) -> anyhow::Result<()> {
         Ok(n) => eprintln!("deleted {n} remembered unattended password(s) from the keychain"),
         Err(e) => eprintln!("the remembered unattended passwords could not all be deleted: {e:#}"),
     }
+    if rotated.logs > 0 {
+        eprintln!(
+            "deleted this computer's daily log files, which could name the old ID ({} file(s))",
+            rotated.logs
+        );
+    }
     println!("New Tornect ID: {}", rotated.id.onion_address());
     Ok(())
 }
@@ -1302,8 +1308,10 @@ fn log_options(cli: &Cli, paths: &Paths) -> LogOptions {
 /// kept, who keeps it and how to turn it off, and how to get a debug log.
 fn log_file_lines(paths: &Paths) -> Vec<String> {
     use tornect_core::telemetry::{
-        LOG_FILE_PREFIX, LOG_FILE_SUFFIX, LOG_FILES_KEPT, NO_LOG_FILE_ENV,
+        LOG_FILE_DAY_CAP, LOG_FILE_PREFIX, LOG_FILE_RESERVE, LOG_FILE_SUFFIX, LOG_FILES_KEPT,
+        NO_LOG_FILE_ENV,
     };
+    const MIB: u64 = 1024 * 1024;
     let (prefix, suffix) = (format!("{LOG_FILE_PREFIX}."), format!(".{LOG_FILE_SUFFIX}"));
     let there = std::fs::read_dir(&paths.log_dir).map_or(0, |dir| {
         dir.filter_map(Result::ok)
@@ -1326,9 +1334,21 @@ fn log_file_lines(paths: &Paths) -> Vec<String> {
             "  written by the window, tornect host and tornect connect; none with --no-log-file \
              or {NO_LOG_FILE_ENV}=1"
         ),
-        "  it holds Tornect's own lines from INFO up and every warning, with names, IDs and \
-         addresses <redacted>; for a debug log run with --log debug, or set TORNECT_LOG=debug in \
-         the environment before opening the window"
+        format!(
+            "  it holds Tornect's own lines from INFO up and every warning, at most {} MiB a day, \
+             then only Tornect's own warnings and errors, up to {} MiB more; Rotate ID deletes it",
+            LOG_FILE_DAY_CAP / MIB,
+            LOG_FILE_RESERVE / MIB
+        ),
+        // The security review of 2026-12-06, note 3: what the redaction
+        // covers, and what it does not.
+        "  the fields of Tornect's lines that name a device, a person or a computer read \
+         <redacted>, but message and error texts are written as they are and can quote a file \
+         path, and a warning of a library Tornect uses (Tor's, for one) can name this home's \
+         folder and the start of this computer's Tornect ID: read it before you send it"
+            .to_owned(),
+        "  for a debug log run with --log debug, or set TORNECT_LOG=debug in the environment \
+         before opening the window; every library then adds its own debug lines, in its own words"
             .to_owned(),
     ]
 }
@@ -1615,6 +1635,35 @@ mod tests {
         ] {
             assert!(text.contains(said), "\"{said}\" missing:\n{text}");
         }
+    }
+
+    /// The security review of 2026-12-06, note 3: `tornect doctor` no longer
+    /// says that names, IDs and addresses read `<redacted>` in the log file:
+    /// only the fields of Tornect's lines do. It says what is written as it
+    /// is (message and error texts, a library's warning naming the folder and
+    /// the start of the ID, every library's debug lines under `--log debug`),
+    /// the file's daily cap and that Rotate ID deletes it.
+    #[test]
+    fn doctor_says_what_the_log_file_does_not_hide() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = tornect_core::Paths::from_home(home.path());
+        let text = super::log_file_lines(&paths).join("\n");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "at most 20 MiB a day, then only Tornect's own warnings and errors, up to 2 MiB more",
+            "Rotate ID deletes it",
+            "the fields of Tornect's lines that name a device, a person or a computer read \
+             <redacted>",
+            "message and error texts are written as they are and can quote a file path",
+            "can name this home's folder and the start of this computer's Tornect ID",
+            "every library then adds its own debug lines, in its own words",
+        ] {
+            assert!(text.contains(said), "\"{said}\" missing:\n{text}");
+        }
+        assert!(
+            !text.contains("names, IDs and addresses <redacted>"),
+            "the overstatement is still there:\n{text}"
+        );
     }
 
     /// Audit core-storage-5: `tornect doctor` and `tornect config show` name

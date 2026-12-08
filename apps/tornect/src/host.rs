@@ -44,7 +44,7 @@ use tornect_signal::fsm::host::{
 use tornect_signal::messages::{self, bye, pair_reject, reject};
 #[cfg(test)]
 use tornect_signal::pairing::TrustedDeviceStore;
-use tornect_signal::pairing::{AutoDeny, Consent};
+use tornect_signal::pairing::{AutoDeny, Consent, PairingPolicy};
 use tornect_signal::ping::{self, ServeLimits};
 use tornect_signal::unattended::{EmergencyStop, GuardAdmin, UnattendedAuth};
 
@@ -1938,6 +1938,118 @@ fn describe_outcome(outcome: &HostOutcome, live: bool) -> Option<String> {
     })
 }
 
+/// How often a host reads whether pairing is being refused for everyone
+/// ([`PairingPolicy::starved`]).
+pub(crate) const STARVED_POLL: Duration = Duration::from_secs(5);
+
+/// The least time between two lines about it ([`StarvedNotice`]).
+pub(crate) const STARVED_EVERY: Duration = Duration::from_secs(60);
+
+/// When the host tells its person that pairing is being refused for
+/// everyone while attempts nobody could answer spent the budget (finding A of
+/// the review of the first fix round): when the state begins, then at most
+/// once a [`STARVED_EVERY`] while it lasts, and only with a count that
+/// changed or after the state had ended. The state is read on a timer,
+/// never per stream, so however a stranger times its attempts the host says
+/// it at most once a minute. Once it has stayed off for a whole
+/// [`STARVED_EVERY`] after a line, it is over, told once (the security review
+/// of the follow-ups): a drain that takes each token back as it refills turns
+/// the state off for moments only, and those are no end.
+#[derive(Debug, Default)]
+pub(crate) struct StarvedNotice {
+    /// When the last line was told, and its count.
+    told: Option<(Instant, u32)>,
+    /// The state ended since that line.
+    ended: bool,
+    /// Since when the state has been off, while it is.
+    off_since: Option<Instant>,
+    /// The end of the state told last was told.
+    over: bool,
+}
+
+/// What [`StarvedNotice`] decides to tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StarvedNews {
+    /// Pairing is being refused: tell it, with this count.
+    Refused(u32),
+    /// The state told last is over.
+    Over,
+}
+
+impl StarvedNotice {
+    /// What to tell now, for the state `starved` read at `now`.
+    pub(crate) fn tell(&mut self, now: Instant, starved: Option<u32>) -> Option<StarvedNews> {
+        let Some(unanswered) = starved else {
+            self.ended = true;
+            let off = *self.off_since.get_or_insert(now);
+            if self.told.is_some()
+                && !self.over
+                && now.saturating_duration_since(off) >= STARVED_EVERY
+            {
+                self.over = true;
+                return Some(StarvedNews::Over);
+            }
+            return None;
+        };
+        self.off_since = None;
+        if let Some((at, told)) = self.told
+            && (now.saturating_duration_since(at) < STARVED_EVERY
+                || (told == unanswered && !self.ended))
+        {
+            return None;
+        }
+        self.told = Some((now, unanswered));
+        self.ended = false;
+        self.over = false;
+        Some(StarvedNews::Refused(unanswered))
+    }
+}
+
+/// How every [`starved_line`] begins.
+pub(crate) const STARVED_LINE_START: &str = "pairing is being refused";
+
+/// The words for the "pairing is being refused" state with `unanswered`
+/// attempts in the last ten minutes that ended before the host's person
+/// could answer them: what is true, what a person can do, and no device, key
+/// or name.
+pub(crate) fn starved_line(unanswered: u32) -> String {
+    let attempts = if unanswered == 1 {
+        "1 attempt".to_owned()
+    } else {
+        format!("{unanswered} attempts")
+    };
+    format!(
+        "{STARVED_LINE_START} for now (the pairing limit is used up): {attempts} in the last \
+         10 minutes ended before you could answer. Paired devices can still connect. To pair a \
+         new device, try again later, or restart Tornect just before pairing (the limit is kept \
+         in memory only). If it keeps happening, someone who knows this computer's Tornect ID \
+         may be using the limit up on purpose."
+    )
+}
+
+/// Read `policy` every [`STARVED_POLL`] and hand `say` what
+/// [`StarvedNotice`] decides on: each line to tell, and `None` once the state
+/// told last is over. The terminal host prints each line; the window puts it
+/// in Recent activity and takes it out again when the state is over.
+pub(crate) fn watch_starved(
+    policy: Arc<PairingPolicy>,
+    say: impl Fn(Option<String>) + Send + 'static,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut notice = StarvedNotice::default();
+        let mut every = tokio::time::interval(STARVED_POLL);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            match notice.tell(Instant::now(), policy.starved()) {
+                Some(StarvedNews::Refused(unanswered)) => say(Some(starved_line(unanswered))),
+                Some(StarvedNews::Over) => say(None),
+                None => {}
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1957,6 +2069,119 @@ mod tests {
     };
 
     use super::*;
+
+    /// Finding A of the review of the first fix round: the "pairing is
+    /// being refused" state is told when it begins, then at most once a
+    /// minute while it lasts and only with a new count; a state that ended
+    /// and begins again is told again, a minute after the last line at the
+    /// earliest. However often strangers try, the host says it at most once
+    /// a minute. Once the state has stayed off for a minute it is over, and
+    /// that is told once (the security review of the follow-ups), so the
+    /// window takes its line out; a gap shorter than that (a token back for
+    /// a moment during a drain) is no end.
+    #[test]
+    fn the_starved_state_is_told_at_most_once_a_minute() {
+        use StarvedNews::{Over, Refused};
+        let t = Instant::from_std(std::time::Instant::now());
+        let at = |secs| t + Duration::from_secs(secs);
+        let mut notice = StarvedNotice::default();
+        assert_eq!(notice.tell(at(0), None), None, "nothing told yet");
+        assert_eq!(notice.tell(at(0), Some(20)), Some(Refused(20)), "begins");
+        assert_eq!(notice.tell(at(5), Some(21)), None, "not twice a minute");
+        assert_eq!(notice.tell(at(59), Some(22)), None);
+        assert_eq!(notice.tell(at(60), Some(22)), Some(Refused(22)), "on");
+        assert_eq!(notice.tell(at(130), Some(22)), None, "the same count");
+        assert_eq!(notice.tell(at(135), None), None, "it ended");
+        assert_eq!(notice.tell(at(140), Some(22)), Some(Refused(22)), "again");
+        assert_eq!(notice.tell(at(145), None), None);
+        assert_eq!(notice.tell(at(150), Some(3)), None, "a flicker");
+        assert_eq!(notice.tell(at(200), Some(3)), Some(Refused(3)));
+        assert_eq!(notice.tell(at(205), None), None);
+        assert_eq!(notice.tell(at(264), None), None, "off for 59 s");
+        assert_eq!(notice.tell(at(265), None), Some(Over), "off for a minute");
+        assert_eq!(notice.tell(at(300), None), None, "told once");
+        assert_eq!(notice.tell(at(305), Some(4)), Some(Refused(4)), "anew");
+    }
+
+    /// Finding A: the line says what is true (pairing is refused, how many
+    /// attempts ended before anyone could answer them, in what time), what a
+    /// person can do, and names nothing that could identify a device. Waiting
+    /// does not help against someone who keeps the limit used up, and the
+    /// line says so (the security review of the follow-ups).
+    #[test]
+    fn the_starved_line_says_what_is_true_and_what_to_do() {
+        let line = starved_line(21);
+        assert!(line.starts_with("pairing is being refused"), "{line}");
+        assert!(
+            line.contains("21 attempts in the last 10 minutes ended before you could answer"),
+            "{line}"
+        );
+        assert!(line.contains("Paired devices can still connect"), "{line}");
+        assert!(
+            line.contains("try again later, or restart Tornect"),
+            "{line}"
+        );
+        assert!(
+            line.contains(
+                "If it keeps happening, someone who knows this computer's Tornect ID may be \
+                 using the limit up on purpose"
+            ),
+            "{line}"
+        );
+        assert!(
+            starved_line(1).contains(" 1 attempt in "),
+            "{}",
+            starved_line(1)
+        );
+    }
+
+    /// Finding A: a host reads the state on its timer and tells it through
+    /// `say`: the first line within a poll of its beginning, nothing more
+    /// within the minute however the count grows, the new count after it;
+    /// and once the attempts are ten minutes old and the state has stayed
+    /// off for a minute, that it is over.
+    #[tokio::test(start_paused = true)]
+    async fn the_host_reads_the_starved_state_on_a_timer() {
+        let policy = Arc::new(PairingPolicy::new(tornect_signal::pairing::PairingLimits {
+            host_burst: 1,
+            host_refill: Duration::from_secs(3600),
+            ..tornect_signal::pairing::PairingLimits::default()
+        }));
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&said);
+        let task = watch_starved(Arc::clone(&policy), move |line| {
+            sink.lock().unwrap().push(line);
+        });
+        tokio::time::sleep(STARVED_POLL * 3).await;
+        assert!(said.lock().unwrap().is_empty());
+        drop(policy.admit([1; 32]).unwrap());
+        policy.note_unanswered();
+        tokio::time::sleep(STARVED_POLL * 2).await;
+        assert_eq!(*said.lock().unwrap(), [Some(starved_line(1))]);
+        for _ in 0..4 {
+            policy.note_unanswered();
+        }
+        tokio::time::sleep(STARVED_POLL * 2).await;
+        assert_eq!(said.lock().unwrap().len(), 1, "not twice a minute");
+        tokio::time::sleep(STARVED_EVERY).await;
+        assert_eq!(
+            *said.lock().unwrap(),
+            [Some(starved_line(1)), Some(starved_line(5))]
+        );
+        // The first attempt is ten minutes old (the count told again, a
+        // minute on), then all are, and the state stays off for a minute.
+        tokio::time::sleep(tornect_signal::pairing::UNANSWERED_WINDOW + STARVED_EVERY).await;
+        assert_eq!(
+            *said.lock().unwrap(),
+            [
+                Some(starved_line(1)),
+                Some(starved_line(5)),
+                Some(starved_line(4)),
+                None
+            ]
+        );
+        task.abort();
+    }
 
     /// The monitors design §2: the host's `SHARING VIEW` line names the
     /// session and the screen its pictures show by number, `all` for every
