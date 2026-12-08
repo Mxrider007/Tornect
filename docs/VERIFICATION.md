@@ -2536,13 +2536,13 @@ test fail without its fix, and answers for the whole follow-up range (`fixup:<gr
 reading covers that whole range. Group r2-host-cli-3 had no follow-ups: neither its review nor its
 second check blocked anything. Every agent's full result, with the real output of each check, is in
 `docs/audit/2026-12-05/results/second-round.json`; the logs named below are on the build VM, under
-`target/tmp/logs/`. Each lane ran the whole suite, the Windows lint (`x86_64-pc-windows-gnullvm`
+`target/tmp/logs/`. Each lane ran the whole suite and the Windows lint (`x86_64-pc-windows-gnullvm`
 clippy, `-D warnings`) on its own head, never on the merge, and the follow-ups and group
 r2-host-cli-3 also the documentation step (`cargo doc --workspace --no-deps` with
 `RUSTDOCFLAGS=-D warnings`), which the first authors of the other three groups did not run; the gate on the merge
 is its own row. **`main`'s native Windows tests are red in one test** since `d8dada4b` of group
 followups-b2 (CI run 47776879282 on `b0116371`; the row *The gate on the merge (`20630ae9`)* above);
-none of these groups touches it, and its fix is not merged.
+none of these groups changes `crates/tornect-core/src/keystore.rs`, and the fix is not merged.
 
 | Check | Status | Evidence |
 |---|---|---|
