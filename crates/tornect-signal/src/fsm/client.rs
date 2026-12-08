@@ -1010,11 +1010,18 @@ where
             }
             (name, host_device_pk)
         }
+        // A label pinned before the label rules applied here is named by
+        // them too (app-ui-consent-5).
         Some(k) if intent == Intent::PairOnly => {
             chan.bye(messages::bye::USER).await?;
-            return Ok(ClientOutcome::Paired { host_name: k.label });
+            return Ok(ClientOutcome::Paired {
+                host_name: tornect_core::trusted::host_label(&cfg.host, &k.label),
+            });
         }
-        Some(k) => (k.label, k.host_device_pk),
+        Some(k) => (
+            tornect_core::trusted::host_label(&cfg.host, &k.label),
+            k.host_device_pk,
+        ),
     };
 
     // §B.8: the unattended branch has its own request, its own AUTH exchange and
@@ -1151,7 +1158,10 @@ where
     if VerifyingKey::from_bytes(&accept.host_device_pk).is_err() {
         return Err(chan.fail(codes::E_BAD_LEN, "host_device_pk").await);
     }
-    let host_name = normalize_label(&accept.host_name);
+    // The host's name as the host side takes a requester's: the code question
+    // and the pin never quote one the label rules refuse (app-ui-consent-5).
+    let host_name =
+        tornect_core::trusted::host_label(&cfg.host, &normalize_label(&accept.host_name));
     if !deps.ui.confirm(&cfg.host, &host_name, &sas).await {
         chan.bye(messages::bye::USER).await?;
         return Err(HandshakeError::Aborted("pairing not confirmed"));

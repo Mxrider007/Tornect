@@ -3726,7 +3726,11 @@ fn forget(
     let named =
         tornect_core::trusted::KnownHosts::load(&tornect_core::trusted::known_hosts_file(paths))
             .ok()
-            .and_then(|known| known.get(id).map(|pin| format!("\"{}\"", pin.label)))
+            .and_then(|known| {
+                known
+                    .get(id)
+                    .map(|pin| format!("\"{}\"", tornect_core::trusted::host_label(id, &pin.label)))
+            })
             .unwrap_or_else(|| format!("{}…", id.short()));
     let note = book::apply(paths, &Change::Forget(*id));
     match kept {
@@ -4208,7 +4212,11 @@ async fn viewed(
             failed(b, Failure::Other);
             anyhow::bail!("This computer is not paired with it: Knock first.");
         }
-        (_, known) => known,
+        // Its pinned label as the label rules name it (app-ui-consent-5).
+        (_, known) => known.map(|mut known| {
+            known.label = tornect_core::trusted::host_label(&id, &known.label);
+            known
+        }),
     };
     // One isolation group: the media stream rides the signaling circuit.
     let isolation = Isolation::new();

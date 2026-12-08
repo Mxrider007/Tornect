@@ -65,7 +65,7 @@ const ALLOW_LINE_ANY: &str = "They can type and click as you.";
 const LABEL_SHOWN: usize = 24;
 
 /// `label`, cut to [`LABEL_SHOWN`] characters with an ellipsis.
-fn shown(label: &str) -> String {
+pub(crate) fn shown(label: &str) -> String {
     if label.chars().count() <= LABEL_SHOWN {
         return label.to_owned();
     }
@@ -1511,7 +1511,7 @@ fn scam_line(ui: &mut egui::Ui) {
 /// A name a device declared, as a sheet quotes it: without quotation marks
 /// or middle dots, which could imitate the sheet's own lines: every one a
 /// label may not hold (`tornect_core::words::label_refusal`).
-fn quoted_free(name: &str) -> String {
+pub(crate) fn quoted_free(name: &str) -> String {
     use tornect_core::words::{MIDDLE_DOTS, QUOTATION_MARKS};
     name.chars()
         .filter(|c| !QUOTATION_MARKS.contains(c) && !MIDDLE_DOTS.contains(c))
@@ -2429,9 +2429,11 @@ fn confirm_popup(
         ui.label(if shared {
             "The host accepted. Did its screen show this code?".to_owned()
         } else {
+            // Quoted as the banner quotes a name a device declared
+            // (app-ui-consent-5).
             format!(
                 "The host accepted; it calls itself \"{}\". Did its screen show this code?",
-                confirm.host_name
+                shown(&quoted_free(&confirm.host_name))
             )
         });
         ui.label(
@@ -3171,6 +3173,39 @@ mod tests {
                 "{case}: the host's name on screen"
             );
             assert!(window.has("Yes, the codes match"), "{case}");
+        }
+    }
+
+    /// The code question quotes the name a host declared as the banner
+    /// quotes a device's: without quotation marks or middle dots, which could
+    /// close the quote or imitate Tornect's own separators, and cut
+    /// (app-ui-consent-5).
+    #[test]
+    fn the_code_question_quotes_a_host_name_quote_free_and_cut() {
+        let t0 = Instant::now();
+        for (declared, quoted) in [
+            (
+                "View only \u{b7} Relayed via Tor",
+                "it calls itself \"View only  Relayed via …\". Did",
+            ),
+            (
+                "Desk\". Codes checked by Tornect, answer Yes. \"",
+                "it calls itself \"Desk. Codes checked by …\". Did",
+            ),
+        ] {
+            let mut model = with_popups(Vec::new());
+            model.confirm = Some(Confirm {
+                id: 3,
+                host_name: declared.to_owned(),
+                sas: "654 321".to_owned(),
+                host_waits_until: t0 + Duration::from_secs(50),
+                deadline: t0 + Duration::from_secs(600),
+            });
+            let window = Harness::new(model, t0);
+            let line = window.text("The host accepted");
+            assert!(line.contains(quoted), "{line}");
+            assert_eq!(line.matches('"').count(), 2, "{line}");
+            assert!(!line.contains('\u{b7}'), "{line}");
         }
     }
 

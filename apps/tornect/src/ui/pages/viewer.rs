@@ -46,7 +46,7 @@ use super::super::model::{Ewma, RouteView, ScreenNote, ScreensView, ViewerServic
 use super::super::screenshot;
 use super::super::services::ServicesState;
 use super::super::theme::{self, Face, Tokens};
-use super::super::view::{Action, clock};
+use super::super::view::{Action, clock, quoted_free, shown};
 use super::super::widgets;
 
 /// How near the window's top edge, in points, the pointer brings the toolbar
@@ -1710,9 +1710,6 @@ fn toolbar(
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if !viewer.shared {
-                            ui.label(RichText::new(&v.host).strong());
-                        }
                         if !viewer.badge_off {
                             let badge = badge_text(v, rate);
                             let color = match v.route {
@@ -1741,6 +1738,13 @@ fn toolbar(
                             }
                         } else {
                             ui.label(chip);
+                        }
+                        // The host's label after the badge and the chip, cut
+                        // and quote-free as the banner shows a declared name:
+                        // it can neither pass for them nor push them out of
+                        // sight (app-ui-consent-5).
+                        if !viewer.shared {
+                            ui.label(RichText::new(shown(&quoted_free(&v.host))).strong());
                         }
                         if v.control {
                             ui.label(RichText::new(PAUSE).small());
@@ -3267,6 +3271,28 @@ mod tests {
             !texts.iter().any(|t| t.contains("administrator")),
             "{texts:?}"
         );
+    }
+
+    /// The host's label, which the host chose, comes after the badge and the
+    /// mode chip, quote-free and cut as the banner shows a declared name: a
+    /// label that imitates them neither passes for them nor pushes them out
+    /// of sight (app-ui-consent-5).
+    #[test]
+    fn the_host_label_comes_after_the_badge_and_the_chip_cut() {
+        let mut w = Window::new(true);
+        w.viewing.host = "Tor relay \u{b7} 60 fps \u{b7} \"control\" desk upstairs".to_owned();
+        w.pass(ms(0), Vec::new());
+        w.pass(ms(0), Vec::new());
+        let texts = w.texts();
+        let label = "Tor relay  60 fps  cont…";
+        assert!(texts.iter().any(|t| t == label), "{texts:?}");
+        let whole = w.viewing.host.clone();
+        assert!(!texts.contains(&whole), "{texts:?}");
+        let badge = w.centre("Tor relay \u{b7} ");
+        let chip = w.centre(chip_text(&w.viewing));
+        let host = w.centre(label);
+        assert!(host.x > badge.x, "{host:?} {badge:?}");
+        assert!(host.x > chip.x, "{host:?} {chip:?}");
     }
 
     /// Whether any text on screen says a screenshot was saved.

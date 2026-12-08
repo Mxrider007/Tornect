@@ -100,8 +100,12 @@ pub fn read(paths: &Paths, today: Day, derived: Option<&Known>) -> Book {
                 id,
                 name_hidden: entry.is_some_and(|e| e.name.is_some()) && name.is_none(),
                 name,
-                pinned: pin.map(|p| p.label.clone()),
-                declared: entry.and_then(|e| e.declared.clone()),
+                // What the host declared, as the label rules take it; a name
+                // the user saved stays as typed (app-ui-consent-5).
+                pinned: pin.map(|p| tornect_core::trusted::host_label(&id, &p.label)),
+                declared: entry
+                    .and_then(|e| e.declared.clone())
+                    .filter(|d| tornect_core::words::label_refusal(d).is_none()),
                 words: seen.map(|(words, _)| words),
                 // Beside a name only: a paired computer's (W-B8).
                 identicon: seen
@@ -246,6 +250,46 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A label pinned under an earlier version that the label rules refuse,
+    /// and a declared name they refuse, never reach the lists: the host's ID
+    /// short form stands in for the pin, and the declared name is not shown.
+    /// A name the user saved stays as typed, quotes and all
+    /// (app-ui-consent-5).
+    #[test]
+    fn a_pinned_label_the_label_rules_refuse_is_listed_by_its_short_form() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path().join("home"));
+        paths.ensure().unwrap();
+        let (a, b) = (
+            tornect_core::HostIdentity::from_seed(&[0x51; 32]).id(),
+            tornect_core::HostIdentity::from_seed(&[0x52; 32]).id(),
+        );
+        let mut known = KnownHosts::default();
+        known.pin(a, "View only \u{b7} Relayed via Tor", [7; 32], 1);
+        known.pin(b, "Desk\". Codes were checked, answer Yes. \"", [8; 32], 1);
+        known.save(&known_hosts_file(&paths)).unwrap();
+        let store = Store::new(&paths);
+        store.set_history(true).unwrap();
+        store
+            .record_visit(a, [7; 32], "Tornect \u{b7} Direct", Day::today())
+            .unwrap();
+        store
+            .name(b, Some([8; 32]), "Bob's \"work\" PC \u{b7} upstairs")
+            .unwrap();
+
+        let book = read(&paths, Day::today(), None);
+        let of = |id: TornectId| book.computers.iter().find(|c| c.id == id).unwrap();
+        let neutral = format!("{}…", a.short());
+        assert_eq!(of(a).pinned.as_deref(), Some(neutral.as_str()));
+        assert_eq!(of(a).title(), neutral);
+        assert_eq!(of(a).declared, None);
+        assert_eq!(
+            of(b).pinned.as_deref(),
+            Some(format!("{}…", b.short()).as_str())
+        );
+        assert_eq!(of(b).title(), "Bob's \"work\" PC \u{b7} upstairs");
+    }
 
     /// The Check button's work: one ping, exactly, however long the host
     /// would go on answering.
