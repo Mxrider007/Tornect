@@ -35,7 +35,7 @@ to see its test fail; where they stand is in the section after the tables, and t
 merged the same way: release-tooling-2 (the compiler pin; with r2-host-cli-3, `11260ae1`), r2-windows
 (`0dcade00`) and portal-token (`f695fc93`); their rows below say so, and their checks are in
 `docs/VERIFICATION.md` (*The fix groups merged into `main` on 2026-12-08*). Later that day group
-followups-b3 (four lows of the review of group followups-b2 and three notes of its second check, `7a81c31a`), group tor (tor-embedding-1 and
+followups-b3 (four lows of the review of group followups-b2 and note 9's first test gap, and three notes of its second check, `7a81c31a`), group tor (tor-embedding-1 and
 -2, and so premortem-e2e-2 in part, `73857aed`) and the update of serde_json to 1.0.157 for three
 advisories (`5f39ce7b`) were merged the same way; their checks are in `docs/VERIFICATION.md` (*The
 groups followups-b3 and tor, and the serde_json update*). CI run 47776879282 on `b0116371`
@@ -87,7 +87,7 @@ with, a script reading each row's last cell; premortem-e2e-3, "the same defect a
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
-| `tor-embedding-1` † | medium | confirmed | A rendezvous circuit slot can be held for the host's whole lifetime by opening a new stream every <30 s, so 64 rendezvous lock every client out | **fixed** (c53599fa, dac8aa02, defcb826; docs b421f9df; idle race 7e75ced5; decision M1-125): only signaling streams pause a circuit's idle clock; at most 2 signaling and 8 streams per circuit over its life; a stranger's rendezvous holds a slot at most 460 s when its streams are answered at once (450 s / 480 s if a peer could slow each answer to its 10 s limit, not shown); the live Tor tests passed on the lane on 2026-12-08 |
+| `tor-embedding-1` † | medium | confirmed | A rendezvous circuit slot can be held for the host's whole lifetime by opening a new stream every <30 s, so 64 rendezvous lock every client out | **fixed** (c53599fa, dac8aa02, defcb826; docs b421f9df; idle race 7e75ced5; decision M1-125): only signaling streams pause a circuit's idle clock; at most 2 signaling and 8 streams per circuit over its life; a stranger's rendezvous holds a slot at most 460 s when its streams are answered at once (480 s for the slot, 450 s for the circuit, if a peer could slow each answer to its 10 s limit, not shown); the live Tor tests passed on the lane on 2026-12-08 |
 | `tor-embedding-2` † | medium | confirmed | One transient direct-Tor failure makes a bridge sticky: direct Tor goes last on every later start, so every session is silently tor_only | **fixed** (bf5966c3, ca9f6302; doctor wiring tested 3f7d27ae; note wording 4c0051d7; decision M1-126): a bridge goes first only after direct Tor failed on 2 starts in a row; an old one-word file keeps its bridge order; `tornect --bridges off tor-check` resets it; `tornect doctor` explains it; the reset not run live |
 | `tor-embedding-3` † | medium | partly | The embedded Tor is 4 Arti releases behind (0.45.0 vs 0.49.0) and the bundled lyrebird/bridge lines date from Tor Browser 15.0.23 | **done**: by the dependency updates: Arti 0.49.0 (92d124ec) and lyrebird 0.10.0 (628bf0d6) |
 | `tor-embedding-4` | low | confirmed | On Windows the window-subsystem tornect.exe starts the console program lyrebird.exe without CREATE_NO_WINDOW: a console window pops up, and closing it kills the bridge | put off: the same defect as premortem-windows-3; the release notes will say so |

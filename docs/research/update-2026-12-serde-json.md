@@ -362,8 +362,9 @@ tree (only `default` and `std`).
   author and its second reader ran tests with 1.0.157 afterwards; `docs/VERIFICATION.md` lists
   them. The gate as one command, CI on the update's commits and the fuzz targets were not run.)
 - 1.0.155 and 1.0.156 crate files were not downloaded or compared with the repository.
-- The exposure result of section 7 rests on text searches (limits stated there); no
-  type-level analysis.
+- The exposure result of section 7 for RUSTSEC-2026-0659 rests on text searches (limits
+  stated there); no type-level analysis. The result for -0649/-0650 is cargo's feature
+  resolution (section 7, last paragraph).
 - The CI jobs "Test (macOS, native arm64)" and "Test (Windows, native msvc)" of run
   48030430038 were still in progress when read; only the Linux gate's log was read.
 - The rustsec.org pages and GitHub issue pages were read through a page summarizer; the
