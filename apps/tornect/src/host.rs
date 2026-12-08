@@ -2047,6 +2047,19 @@ pub(crate) fn watch_starved(
     })
 }
 
+/// [`watch_starved`] for a host whose person can be asked (`asks`); `None`
+/// for one that cannot (`tornect host` without a terminal, whose consent is
+/// [`AutoDeny`]): every attempt there ends unanswered, its start said why
+/// ([`no_terminal_line`]), and the advice of [`starved_line`] to restart just
+/// before pairing would be wrong there (review of group r2-host-cli-1).
+pub(crate) fn watch_starved_if_asking(
+    asks: bool,
+    policy: Arc<PairingPolicy>,
+    say: impl Fn(Option<String>) + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    asks.then(|| watch_starved(policy, say))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -2178,6 +2191,38 @@ mod tests {
             ]
         );
         task.abort();
+    }
+
+    /// Review of group r2-host-cli-1: a host that cannot ask (no terminal)
+    /// is never told that pairing is being refused, whose advice (restart
+    /// before pairing) is wrong there; a host that can ask is, as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_cannot_ask_is_not_told_that_pairing_is_refused() {
+        for asks in [false, true] {
+            let policy = Arc::new(PairingPolicy::new(tornect_signal::pairing::PairingLimits {
+                host_burst: 1,
+                host_refill: Duration::from_secs(3600),
+                ..tornect_signal::pairing::PairingLimits::default()
+            }));
+            drop(policy.admit([1; 32]).unwrap());
+            policy.note_unanswered();
+            let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&said);
+            let task = watch_starved_if_asking(asks, Arc::clone(&policy), move |line| {
+                sink.lock().unwrap().push(line);
+            });
+            tokio::time::sleep(STARVED_POLL * 3).await;
+            let expected = if asks {
+                vec![Some(starved_line(1))]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*said.lock().unwrap(), expected, "asks={asks}");
+            assert_eq!(task.is_some(), asks);
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
     }
 
     /// The monitors design §2: the host's `SHARING VIEW` line names the

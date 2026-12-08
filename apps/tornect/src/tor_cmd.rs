@@ -373,6 +373,7 @@ async fn run_host(
         let missing = crate::prompt::this_terminal_missing().unwrap_or("stdin is not a terminal");
         eprintln!("{}", crate::host::no_terminal_line(missing));
     }
+    let asks = prompter.is_some();
     let control = ControlChannel::default();
     // An administrator session's input goes through its administrator
     // helper (§B.8.7.5), started between the answer and the accept.
@@ -483,8 +484,9 @@ async fn run_host(
     );
     let status = spawn_status_reporter(listener.status());
     // Pairing refused for everyone while attempts nobody could answer spent
-    // the budget (finding A): a line when it begins, at most one a minute.
-    let starved = crate::host::watch_starved(Arc::clone(&deps.policy), |line| {
+    // the budget (finding A): a line when it begins, at most one a minute;
+    // never on a host that cannot ask, whose start said why.
+    let starved = crate::host::watch_starved_if_asking(asks, Arc::clone(&deps.policy), |line| {
         if let Some(line) = line {
             crate::host::note(format_args!("{line}"));
         }
@@ -577,7 +579,9 @@ async fn run_host(
     }
     audit.flush();
     status.abort();
-    starved.abort();
+    if let Some(starved) = &starved {
+        starved.abort();
+    }
     // The `BYE`s just written still have to leave through Tor: the listener
     // closes its circuits only after a bounded drain (`SHUTDOWN_DRAIN`).
     listener.shutdown().await;
