@@ -711,6 +711,79 @@ impl SecondStream for ServicesSlot {
     }
 }
 
+/// The one handle on `sessions.log` of a host that runs without its
+/// unattended store (decision M1-46: another command held it at the start).
+/// Once this home has a `K_master` every line must carry its `K_log` tag
+/// (§B.8.13), and that command may create one while this host runs, so each
+/// append reads the key from `keys/` once it holds the log's lock: tagged
+/// where a `K_master` exists, untagged where none does or its entry does not
+/// parse (as the store appends then), and not written where it exists but
+/// cannot be read, which the handle says once, with the count.
+fn storeless_log(paths: &Paths) -> SessionLog {
+    let log = SessionLog::new(paths.sessions_log());
+    log.read_key_at_each_append(home_log_key(paths));
+    log
+}
+
+/// The handle on `sessions.log` through which a host's writers beside its
+/// unattended store append (the FSM's, the router mappings', the services',
+/// the window's own through `ctx.log`), on the store's chain. A store that
+/// failed closed installs its `K_log` where `K_master` can be read; where it
+/// could not be (`KeystoreLocked`) it installs none and holds its own lines
+/// back until the recovery load can tag them (§B.8.13), and lines beside it
+/// written untagged past the chain's start would break the chain for good. So
+/// beside a store that failed closed, while no key is installed, each append
+/// reads the key from `keys/` once it holds the log's lock: tagged where it can
+/// be read, before the recovery load as after it; not written where it cannot,
+/// which the handle says once, with the count (those lines are lost for the
+/// run); untagged where no `K_master` exists, as the store appends then. Any
+/// other status gets the store's own handle, as before: a loaded store has
+/// installed its key, an attended-only one has none to install (its bootstrap
+/// installs the one it makes), and neither fails closed later in the run (only
+/// a store that failed closed on the keystore is loaded again).
+fn beside_the_store(
+    paths: &Paths,
+    store: &tornect_core::unattended::store::GrantStore,
+    log: &SessionLog,
+) -> SessionLog {
+    use tornect_core::unattended::store::StoreStatus;
+    match store.status() {
+        StoreStatus::FailedClosed(_) => log.with_key_fallback(home_log_key(paths)),
+        _ => log.clone(),
+    }
+}
+
+/// The `K_log` of this home's `keys/`, read at an append of a writer outside
+/// the unattended store once it holds the log's lock (decision M1-46's host
+/// without its store, [`storeless_log`]; the writers beside a store that
+/// failed closed, [`beside_the_store`]): the key where a `K_master` exists,
+/// `None` where none does or its entry does not parse, `KeyUnreadable` where
+/// it exists but cannot be read. It takes no lock of the store, and the read
+/// is one file's ([`crate::ua_client::log_key`]).
+fn home_log_key(paths: &Paths) -> tornect_core::session_log::LogKeySource {
+    use tornect_core::keystore::FileSecretStore;
+    use tornect_core::session_log::KeyUnreadable;
+    let dir = paths.keys_dir();
+    // Opened here, not under the log's lock (the open sweeps the folder), and
+    // again at an append only where it failed here. Where it cannot be opened
+    // nobody can tell whether a `K_master` exists: the line is withheld, as an
+    // untagged one past the chain's start would break it for good.
+    let keys = std::sync::OnceLock::new();
+    if let Ok(opened) = FileSecretStore::open(&dir) {
+        let _ = keys.set(opened);
+    }
+    Arc::new(move || {
+        let keys = match keys.get() {
+            Some(keys) => keys,
+            None => match FileSecretStore::open(&dir) {
+                Ok(opened) => keys.get_or_init(|| opened),
+                Err(_) => return Err(KeyUnreadable),
+            },
+        };
+        crate::ua_client::log_key(keys)
+    })
+}
+
 /// Wire the host FSM for `paths`: `consent` answers the popups, `identity`
 /// signs, `direct` holds the host's device key (its QUIC identity, §B.6),
 /// the knobs and the machine its sessions' direct paths run with (design
@@ -764,6 +837,9 @@ pub fn wire_window(
     let ctx = match crate::unattended::host_context(paths, live.clone(), kill.clone()) {
         Ok(mut ctx) => {
             ctx.indicator = background.clone();
+            // Every writer that is not the store appends through `ctx.log`
+            // (the window's copy of the context included).
+            ctx.log = beside_the_store(paths, ctx.guard.store(), &ctx.log);
             Ok(ctx)
         }
         Err(e) => {
@@ -781,13 +857,14 @@ pub fn wire_window(
     // memory only; the start writes them to the file once (P-L4).
     pins.write_back_to_the_day();
     let trusted = pins.store();
-    // One handle on `sessions.log` for the whole host: the log is a hash chain
-    // whose lock lives in the handle, and the grant store keys it. A second
-    // handle writing concurrently could fork the chain.
-    let log = ctx.as_ref().map_or_else(
-        |_| SessionLog::new(paths.sessions_log()),
-        |ctx| ctx.log.clone(),
-    );
+    // One chain on `sessions.log` for the whole host: the grant store keys it,
+    // and the writers beside the store share it ([`beside_the_store`]); without
+    // the store, the one handle reads the home's log key at each append. A
+    // second chain in the process would read each other's lines as another
+    // writer's.
+    let log = ctx
+        .as_ref()
+        .map_or_else(|_| storeless_log(paths), |ctx| ctx.log.clone());
     let audit = Arc::new(HostAudit::new(Arc::new(log)));
 
     let mut deps = HostDeps::headless(identity, trusted);
@@ -887,11 +964,13 @@ pub fn wire_window(
     // `TOR_FALLBACK{}` at once, as to an older host. Offered whatever the
     // policy: the accept signs the policy, and the viewer reads it there.
     host_cfg.feats.push(messages::feats::DIR1.to_owned());
-    // This process's router mappings are told through the one handle on
-    // `sessions.log` (keyed by the store), and the sweep of an earlier run's
-    // leftovers, whose lines go there too, starts only now: a second handle
-    // would write untagged lines past the chain's start, or fork it
-    // (design `direct` §8.1, §B.8.13).
+    // This process's router mappings are told through the host's handle on
+    // `sessions.log` (on the store's chain and keyed by it, reading the home's
+    // log key while the store has none installed beside a store that failed
+    // closed, or at each append where the host runs without it), and the sweep of an
+    // earlier run's leftovers, whose lines go there too, starts only now: a
+    // second handle would write untagged lines past the chain's start, or
+    // fork it (design `direct` §8.1, §B.8.13).
     if let Some(router) = &direct.router {
         router.hosting(audit.log());
     }
@@ -4604,6 +4683,380 @@ mod tests {
         for line in router {
             let chain = tornect_core::session_log::parse_line_chain(line).unwrap();
             assert!(chain.tag.is_some(), "{line}");
+        }
+    }
+
+    /// The unattended store of `env`'s home as an offline command holds it
+    /// (`tornect install` while it asks about the start at sign-in, an
+    /// offline `tornect unattended` command): a host that starts meanwhile
+    /// runs without it (decision M1-46).
+    fn held_offline(env: &Env) -> tornect_core::unattended::store::GrantStore {
+        use tornect_core::keystore::FileSecretStore;
+        use tornect_core::unattended::clock::SystemClock;
+        use tornect_core::unattended::store::GrantStore;
+        GrantStore::open_offline(
+            &env.paths,
+            Arc::new(FileSecretStore::open(env.paths.keys_dir()).unwrap()),
+            Arc::new(SystemClock::default()),
+            SessionLog::new(env.paths.sessions_log()),
+        )
+        .unwrap()
+    }
+
+    /// What the load of the next host start with its store finds in
+    /// `sessions.log`, before it appends anything.
+    fn found_at_the_next_start(env: &Env) -> tornect_core::session_log::ChainReport {
+        use tornect_core::keystore::FileSecretStore;
+        use tornect_core::unattended::clock::SystemClock;
+        use tornect_core::unattended::store::GrantStore;
+        let store = GrantStore::open(
+            &env.paths,
+            Arc::new(FileSecretStore::open(env.paths.keys_dir()).unwrap()),
+            Arc::new(SystemClock::default()),
+            SessionLog::new(env.paths.sessions_log()),
+        )
+        .unwrap();
+        store.take_found_log().expect("a loaded store").unwrap()
+    }
+
+    /// A host start over `env`'s home while [`held_offline`] holds its
+    /// store, its router mappings' lines through `ports`.
+    fn start_storeless(env: &Env, ports: &crate::direct::RouterPorts) -> HostWiring {
+        let mut direct = DirectWiring::for_test(0x33);
+        direct.router = Some(ports.clone());
+        let wiring = wire(
+            &env.paths,
+            &Config::default(),
+            Arc::clone(&env.identity),
+            direct,
+            Arc::new(ScriptedConsent::new()),
+            media(),
+            ControlChannel::default(),
+        )
+        .unwrap();
+        assert!(wiring.ctx.is_err(), "the store is held: no store here");
+        wiring
+    }
+
+    /// The three kinds of line a host without its store writes through its
+    /// one handle: the FSM's (a stranger's pairing refused host-wide, written
+    /// at the end of the run), a router mapping's and a services line.
+    fn write_storeless_lines(wiring: &HostWiring, ports: &crate::direct::RouterPorts) {
+        use tornect_net::{MapEvent, MapEvents as _, MapVia};
+        use tornect_signal::fsm::{AuditEvent, HandshakeAudit as _};
+        wiring.audit.record(AuditEvent::PairRejected {
+            device: DeviceId::from_bytes([0x5E; 32]),
+            declared_name: "Stranger".to_owned(),
+            reason: pair_reject::RATE_LIMITED,
+            host_wide: true,
+        });
+        ports.log().on_event(MapEvent::Opened(MapVia::Upnp));
+        assert!(ports.log().flush(Duration::from_secs(10)));
+        wiring
+            .audit
+            .log()
+            .append(&crate::services::turned_off_record("0011", None, 0x0002))
+            .unwrap();
+    }
+
+    /// Integration review, files and locks (medium): a host that starts
+    /// while another command holds the unattended store (M1-46; the window
+    /// opened from the menu entry `tornect install` has just written, while
+    /// it asks about the start at sign-in: design case B21) tags its lines
+    /// with the home's log key, whichever writer they come from (the FSM's,
+    /// a stranger's refusal among them; the router mappings'; the services'),
+    /// so the next start with the store finds the log intact past the stored
+    /// head. They were written untagged, and every later start read
+    /// "untagged line after the chain started" and checked no line after it:
+    /// the readiness row "Session log intact" red until Rotate ID.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_storeless_hosts_lines_keep_a_keyed_log_intact() {
+        use crate::direct::RouterPorts;
+        use tornect_core::session_log::{ChainStatus, parse_line_chain};
+
+        let env = env();
+        grant_unattended(&env, &DeviceId::from_bytes([3; 32]), "quiet verdant otter");
+        assert_eq!(found_at_the_next_start(&env).status, ChainStatus::Valid);
+        let before = std::fs::read_to_string(env.paths.sessions_log())
+            .unwrap()
+            .lines()
+            .count();
+        let held = held_offline(&env);
+        let ports = RouterPorts::new(&env.paths);
+        let wiring = start_storeless(&env, &ports);
+        write_storeless_lines(&wiring, &ports);
+        drop((wiring, ports, held));
+
+        let found = found_at_the_next_start(&env);
+        assert_eq!(
+            (&found.status, found.tagged_beyond_head),
+            (&ChainStatus::Valid, 3),
+            "{found:?}"
+        );
+        let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+        let written: Vec<&str> = text.lines().skip(before).collect();
+        assert_eq!(written.len(), 3, "{text}");
+        for line in written {
+            assert!(parse_line_chain(line).unwrap().tag.is_some(), "{line}");
+        }
+        assert_eq!(
+            start_host(&env)
+                .ctx
+                .as_ref()
+                .unwrap()
+                .readiness
+                .get()
+                .session_log,
+            tornect_core::unattended::readiness::Probe::Ok
+        );
+    }
+
+    /// The second reader of that finding: the command that holds the store
+    /// can turn unattended access on (`K_master` created, the chain's key
+    /// epoch set) after a host without its store has started. That host's
+    /// lines from then on carry the new key's tag, since each append reads
+    /// the key once it holds the log's lock; read once at the start, the key
+    /// was none, and the next start read the log as modified.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_storeless_host_tags_its_lines_once_the_key_appears() {
+        use crate::direct::RouterPorts;
+        use tornect_core::session_log::{ChainStatus, parse_line_chain};
+        use tornect_core::unattended::guard::{
+            AllowAllReAuth, MutationGuard, NoSessionActivity, RandomServerSetupSource,
+        };
+
+        let env = env();
+        let held = held_offline(&env);
+        let ports = RouterPorts::new(&env.paths);
+        let wiring = start_storeless(&env, &ports);
+        wiring
+            .audit
+            .log()
+            .append(&crate::services::turned_off_record("0011", None, 0x0002))
+            .unwrap();
+        let guard = MutationGuard::new(
+            held,
+            Arc::new(AllowAllReAuth::default()),
+            Arc::new(NoSessionActivity),
+            Arc::new(tornect_core::levels::FixedFacts::linux()),
+        )
+        .with_server_setup_source(Arc::new(RandomServerSetupSource));
+        guard
+            .master_on(
+                tornect_core::session_log::Actor::Cli,
+                env.identity.id().public_key_bytes(),
+            )
+            .unwrap();
+        write_storeless_lines(&wiring, &ports);
+        drop((wiring, ports, guard));
+
+        let found = found_at_the_next_start(&env);
+        assert_eq!(
+            (&found.status, found.tagged_beyond_head),
+            (&ChainStatus::Valid, 3),
+            "{found:?}"
+        );
+        let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            parse_line_chain(lines[0]).unwrap().tag,
+            None,
+            "no key yet: {text}"
+        );
+        for line in &lines[lines.len() - 3..] {
+            assert!(parse_line_chain(line).unwrap().tag.is_some(), "{line}");
+        }
+    }
+
+    /// In a home that never had unattended access (no `K_master`), a host
+    /// without its store writes its lines untagged, byte for byte as a plain
+    /// handle writes them, as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_storeless_host_without_a_key_writes_as_before() {
+        use tornect_core::session_log::{SessionEvent, SessionRecord};
+
+        let lines = [
+            SessionRecord::at(1_800_000_000, SessionEvent::PairRejected).detail("RATE_LIMITED"),
+            crate::services::turned_off_record("0011", None, 0x0002),
+            SessionRecord::at(1_800_000_060, SessionEvent::SessionEnded).session("0011"),
+        ];
+        let env = env();
+        let held = held_offline(&env);
+        let ports = crate::direct::RouterPorts::new(&env.paths);
+        let wiring = start_storeless(&env, &ports);
+        for line in &lines {
+            wiring.audit.log().append(line).unwrap();
+        }
+        drop((wiring, ports, held));
+
+        let plain = tempfile::tempdir().unwrap();
+        let log = SessionLog::new(plain.path().join("sessions.log"));
+        for line in &lines {
+            log.append(line).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(env.paths.sessions_log()).unwrap(),
+            std::fs::read(log.path()).unwrap()
+        );
+    }
+
+    /// Where this home's `K_master` exists but cannot be read, a host without
+    /// its store writes nothing through its handle rather than an untagged
+    /// line: its writers get an error the handle says once, with the count,
+    /// and the lines are lost for that run. Once the key can be read again,
+    /// its lines are tagged and the log stays intact.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_storeless_host_writes_nothing_while_the_key_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tornect_core::session_log::{ChainStatus, SessionEvent, SessionRecord};
+        use tornect_core::unattended::codec::MASTER_KEY_ENTRY;
+
+        let env = env();
+        grant_unattended(&env, &DeviceId::from_bytes([3; 32]), "quiet verdant otter");
+        let held = held_offline(&env);
+        let ports = crate::direct::RouterPorts::new(&env.paths);
+        let wiring = start_storeless(&env, &ports);
+        let key = env
+            .paths
+            .keys_dir()
+            .join(format!("{MASTER_KEY_ENTRY}.secret"));
+        let mode = std::fs::metadata(&key).unwrap().permissions();
+        let before = std::fs::read(env.paths.sessions_log()).unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = wiring
+            .audit
+            .log()
+            .append(&SessionRecord::now(SessionEvent::SessionEnded));
+        std::fs::set_permissions(&key, mode).unwrap();
+        let refused = refused.unwrap_err();
+        assert!(SessionLog::withheld(&refused), "{refused}");
+        assert_eq!(std::fs::read(env.paths.sessions_log()).unwrap(), before);
+        wiring
+            .audit
+            .log()
+            .append(&SessionRecord::now(SessionEvent::SessionEnded))
+            .unwrap();
+        drop((wiring, ports, held));
+        let found = found_at_the_next_start(&env);
+        assert_eq!(
+            (&found.status, found.tagged_beyond_head),
+            (&ChainStatus::Valid, 1),
+            "{found:?}"
+        );
+    }
+
+    /// Review of integration-1 (medium): a host whose store opened failed
+    /// closed because this home's `K_master` could not be read
+    /// (`KeystoreLocked`: a mode changed by a restore, an I/O error, while
+    /// the identity's own file reads fine) writes no untagged line beside its
+    /// store: not the FSM's (a stranger's host-wide refusal among them), the
+    /// router mappings', the services' or the window's own through `ctx.log`
+    /// (*Remove device*'s line). They are withheld while the key cannot be
+    /// read and tagged once it can, before the recovery load as after it, so
+    /// that load and the next start find the log whole. They went out
+    /// untagged through the store's own handle, which has no key in that
+    /// state, and from the recovery load on every start read "untagged line
+    /// after the chain started" until Rotate ID.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_whose_keystore_was_locked_writes_no_untagged_line() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tornect_core::session_log::{
+            ChainStatus, SessionEvent, SessionRecord, parse_line_chain,
+        };
+        use tornect_core::unattended::codec::{MASTER_KEY_ENTRY, StoreLoadError};
+        use tornect_core::unattended::readiness::Probe;
+        use tornect_core::unattended::store::StoreStatus;
+        use tornect_net::{MapEvent, MapEvents as _, MapVia};
+        use tornect_signal::fsm::{AuditEvent, HandshakeAudit as _};
+
+        let env = env();
+        grant_unattended(&env, &DeviceId::from_bytes([3; 32]), "quiet verdant otter");
+        let key = env
+            .paths
+            .keys_dir()
+            .join(format!("{MASTER_KEY_ENTRY}.secret"));
+        let mode = std::fs::metadata(&key).unwrap().permissions();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let ports = crate::direct::RouterPorts::new(&env.paths);
+        let mut direct = DirectWiring::for_test(0x33);
+        direct.router = Some(ports.clone());
+        let wiring = wire(
+            &env.paths,
+            &Config::default(),
+            Arc::clone(&env.identity),
+            direct,
+            Arc::new(ScriptedConsent::new()),
+            media(),
+            ControlChannel::default(),
+        )
+        .unwrap();
+        let ctx = wiring.ctx.as_ref().expect("the identity loads");
+        let store = ctx.guard.store().clone();
+        assert!(
+            matches!(
+                store.status(),
+                StoreStatus::FailedClosed(StoreLoadError::KeystoreLocked(_))
+            ),
+            "{:?}",
+            store.status()
+        );
+        let row = ctx.readiness.get().session_log;
+        let before = std::fs::read(env.paths.sessions_log()).unwrap();
+
+        // While the key cannot be read.
+        wiring.audit.record(AuditEvent::PairRejected {
+            device: DeviceId::from_bytes([0x5E; 32]),
+            declared_name: "Stranger".to_owned(),
+            reason: pair_reject::RATE_LIMITED,
+            host_wide: true,
+        });
+        wiring.audit.flush();
+        ports.log().on_event(MapEvent::Opened(MapVia::Upnp));
+        assert!(ports.log().flush(Duration::from_secs(10)));
+        let services = wiring
+            .audit
+            .log()
+            .append(&crate::services::turned_off_record("0011", None, 0x0002));
+        let unpin = ctx
+            .log
+            .append(&SessionRecord::now(SessionEvent::DeviceUnpaired));
+        let locked = std::fs::read(env.paths.sessions_log()).unwrap();
+
+        // Readable again: a line before the recovery load, the load, a line after.
+        std::fs::set_permissions(&key, mode).unwrap();
+        wiring
+            .audit
+            .log()
+            .append(&crate::services::turned_off_record("0012", None, 0x0002))
+            .unwrap();
+        let row = periodic_upkeep(&store, row);
+        assert_eq!(store.status(), StoreStatus::Loaded);
+        assert_eq!(row, Probe::Ok, "the recovery load's verdict");
+        wiring
+            .audit
+            .log()
+            .append(&SessionRecord::now(SessionEvent::SessionEnded))
+            .unwrap();
+        drop((wiring, ports, store));
+        let found = found_at_the_next_start(&env);
+        assert_eq!(found.status, ChainStatus::Valid, "{found:?}");
+
+        for written in [services, unpin] {
+            let e = written.expect_err("written while the key could not be read");
+            assert!(SessionLog::withheld(&e), "{e}");
+        }
+        assert_eq!(
+            locked, before,
+            "nothing written while the key could not be read"
+        );
+        let text = std::fs::read_to_string(env.paths.sessions_log()).unwrap();
+        let kept = String::from_utf8(before).unwrap().lines().count();
+        let after: Vec<&str> = text.lines().skip(kept).collect();
+        assert!(!after.is_empty(), "{text}");
+        for line in after {
+            assert!(parse_line_chain(line).unwrap().tag.is_some(), "{line}");
         }
     }
 

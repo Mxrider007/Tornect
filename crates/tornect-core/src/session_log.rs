@@ -952,12 +952,68 @@ fn rename_unless_gone(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
+/// What an append's key provider answers where `K_master` exists but cannot be read
+/// (`KeystoreLocked`): the append writes nothing ([`SessionLog::append_keyed_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyUnreadable;
+
+/// Where an append reads `K_log` once it holds the sidecar lock
+/// ([`SessionLog::append_keyed_by`]): `Ok(Some)` tags the line, `Ok(None)` writes it
+/// untagged (no `K_master` exists), [`KeyUnreadable`] writes nothing. It runs while
+/// the append holds the handle's chain mutex and the sidecar lock, so it must take no
+/// lock of the unattended store (its mutex or `unattended.lock`) and wait on no other
+/// process.
+pub type LogKeyRead<'a> =
+    dyn Fn() -> std::result::Result<Option<Zeroizing<[u8; 32]>>, KeyUnreadable> + 'a;
+
+/// A [`LogKeyRead`] a handle keeps for every append
+/// ([`SessionLog::read_key_at_each_append`]), or for those made while no key is
+/// installed ([`SessionLog::with_key_fallback`]).
+pub type LogKeySource =
+    Arc<dyn Fn() -> std::result::Result<Option<Zeroizing<[u8; 32]>>, KeyUnreadable> + Send + Sync>;
+
+/// Where one append takes its tag's key from.
+#[derive(Clone, Copy)]
+enum KeyFrom<'k> {
+    /// The key [`SessionLog::set_log_key`] installed.
+    Installed,
+    /// Read under the sidecar lock ([`SessionLog::append_keyed_by`]).
+    Read(&'k LogKeyRead<'k>),
+    /// The installed key; while none is installed, read under the sidecar lock
+    /// ([`SessionLog::with_key_fallback`]).
+    InstalledElse(&'k LogKeyRead<'k>),
+}
+
+/// The error of an append whose key provider answered [`KeyUnreadable`]
+/// ([`SessionLog::withheld`]). No path: it would name the account.
+const KEY_UNREADABLE: &str = "this home's log key exists but cannot be read, so the line was not \
+                              written to sessions.log (untagged, it would read as tampering at \
+                              every later start)";
+
 struct ChainState {
     /// Hash of the last line this handle wrote or saw (`None` until the first append);
     /// compared with the file's real tail before every append, which tells whether
     /// another writer appended since (the link itself is always to the real tail).
     last_hash: Option<Option<[u8; 32]>>,
     key: Option<Zeroizing<[u8; 32]>>,
+    /// Read at each append instead of `key` ([`SessionLog::read_key_at_each_append`]).
+    source: Option<LogKeySource>,
+    /// Lines `source`, or a handle's key fallback, withheld since a handle with
+    /// either last wrote one: said once when the first is withheld, and their count
+    /// when a line is written again or the last clone of the handle goes.
+    withheld: u64,
+}
+
+impl Drop for ChainState {
+    fn drop(&mut self) {
+        if self.withheld > 0 {
+            tracing::warn!(
+                lines = self.withheld,
+                "lines were not written to sessions.log because this home's log key could not \
+                 be read"
+            );
+        }
+    }
 }
 
 /// The lock files (see [`SessionLog::lock_path`]) whose last wait in this process ran
@@ -1051,6 +1107,36 @@ impl Drop for AppendLock {
     }
 }
 
+/// What one append has to say, said once it has let the sidecar lock go: the
+/// stderr layer writes synchronously, and a stderr that blocks (a terminal
+/// paused with Ctrl+S, a full pipe) must hold no other writer's append up,
+/// which would fail after [`APPEND_LOCK_WAIT`].
+#[derive(Default)]
+struct AppendNotes {
+    /// Another writer appended since this handle's last line: the chain was
+    /// re-synced to the file.
+    resynced: bool,
+    /// The file ended with a torn line, which this append terminated.
+    healed: bool,
+}
+
+impl AppendNotes {
+    fn say(&self, path: &Path) {
+        if self.resynced {
+            tracing::warn!(
+                path = %path.display(),
+                "sessions.log was appended to by another writer; chain re-synced to the file"
+            );
+        }
+        if self.healed {
+            tracing::warn!(
+                path = %path.display(),
+                "sessions.log ends with a torn line; terminating it before appending"
+            );
+        }
+    }
+}
+
 /// Open the sidecar lock file at `path`, creating it owner-only (`0600` on Unix; on
 /// Windows it takes the log folder's ACL, the account's own). A link or anything
 /// else that is not a regular file in its place is refused, never followed: a new
@@ -1123,13 +1209,19 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 pub struct SessionLog {
     path: PathBuf,
     chain: Arc<Mutex<ChainState>>,
+    /// Read while no key is installed ([`Self::with_key_fallback`]): this handle's
+    /// and its clones' own, never the chain's.
+    key_fallback: Option<LogKeySource>,
 }
 
 impl std::fmt::Debug for SessionLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let st = self.chain.lock();
         f.debug_struct("SessionLog")
             .field("path", &self.path)
-            .field("keyed", &self.chain.lock().key.is_some())
+            .field("keyed", &st.key.is_some())
+            .field("reads_key_at_each_append", &st.source.is_some())
+            .field("key_fallback", &self.key_fallback.is_some())
             .finish()
     }
 }
@@ -1143,7 +1235,31 @@ impl SessionLog {
             chain: Arc::new(Mutex::new(ChainState {
                 last_hash: None,
                 key: None,
+                source: None,
+                withheld: 0,
             })),
+            key_fallback: None,
+        }
+    }
+
+    /// A handle on this one's chain (the cached tail, the installed key and the
+    /// withheld count are shared, so lines of the two never read as another
+    /// writer's) whose appends, and its clones', tag with the key
+    /// [`Self::set_log_key`] installed and, while none is installed, read `K_log`
+    /// from `fallback` once they hold the sidecar lock, as [`Self::append_keyed_by`]
+    /// does; a line `fallback` withholds is said as on a handle that [reads its key
+    /// at each append](Self::read_key_at_each_append). For the writers beside an
+    /// unattended store that failed closed, which installs no key where `K_master`
+    /// could not be read and holds its own lines back until it can (§B.8.13):
+    /// theirs, untagged past the chain's start, would break it for good. `self`,
+    /// the store's handle, and every other clone of it keep appending with the
+    /// installed key only, so the store's lines never wait on `fallback`.
+    #[must_use]
+    pub fn with_key_fallback(&self, fallback: LogKeySource) -> Self {
+        Self {
+            path: self.path.clone(),
+            chain: Arc::clone(&self.chain),
+            key_fallback: Some(fallback),
         }
     }
 
@@ -1156,6 +1272,25 @@ impl SessionLog {
     /// Install (or remove) `K_log`; lines appended from now on carry a tag.
     pub fn set_log_key(&self, k_log: Option<Zeroizing<[u8; 32]>>) {
         self.chain.lock().key = k_log;
+    }
+
+    /// Read `K_log` from `source` at each append of this handle and its clones, once
+    /// the append holds the sidecar lock ([`Self::append_keyed_by`]), instead of the
+    /// key [`Self::set_log_key`] installs: for a writer outside the unattended store
+    /// that lives long, whose home may get its `K_master` (another process turns
+    /// unattended access on) after the handle was made. A line the source withholds
+    /// ([`KeyUnreadable`]) fails its append with an error [`Self::withheld`] knows,
+    /// and is said here, once for a run of them, with their count when a line is
+    /// written again or the handle goes, so that its writers need not say it per line.
+    pub fn read_key_at_each_append(&self, source: LogKeySource) {
+        self.chain.lock().source = Some(source);
+    }
+
+    /// Whether `e`, an append's error, says that its key provider withheld the line:
+    /// `K_master` exists but could not be read, and nothing was written.
+    #[must_use]
+    pub fn withheld(e: &CoreError) -> bool {
+        matches!(e, CoreError::KeychainLocked(m) if m == KEY_UNREADABLE)
     }
 
     /// Whether a `K_log` is installed.
@@ -1328,8 +1463,79 @@ impl SessionLog {
     /// Append one record with `prev`/`tag`, fsync, and return the line hash — the
     /// value to store as `log_chain_head` *after* this call returns (§B.8.13). Fails,
     /// writing nothing, when another writer holds the log's lock past
-    /// [`APPEND_LOCK_WAIT`].
+    /// [`APPEND_LOCK_WAIT`]. The tag's key is the one [`Self::set_log_key`]
+    /// installed, or, on a handle that [reads it at each
+    /// append](Self::read_key_at_each_append), the source's, or, on one [with a
+    /// fallback](Self::with_key_fallback) while none is installed, the fallback's.
     pub fn append_chained(&self, record: &SessionRecord) -> Result<[u8; 32]> {
+        let source = self.chain.lock().source.clone();
+        let written = match (&source, &self.key_fallback) {
+            (Some(source), _) => self.append_with(record, KeyFrom::Read(&**source)),
+            (None, Some(fallback)) => self.append_with(record, KeyFrom::InstalledElse(&**fallback)),
+            (None, None) => return self.append_with(record, KeyFrom::Installed),
+        };
+        // Said with no lock held: a blocked stderr must hold no other writer up.
+        let mut st = self.chain.lock();
+        match &written {
+            Err(e) if Self::withheld(e) => {
+                st.withheld = st.withheld.saturating_add(1);
+                let first = st.withheld == 1;
+                drop(st);
+                if first {
+                    tracing::warn!(
+                        "this home's log key exists but cannot be read, so lines are not \
+                         written to sessions.log until it can (untagged, they would read as \
+                         tampering at every later start); how many is said then"
+                    );
+                }
+            }
+            Ok(_) if st.withheld > 0 => {
+                let lines = std::mem::take(&mut st.withheld);
+                drop(st);
+                tracing::warn!(
+                    lines,
+                    "this home's log key can be read again; lines were not written to \
+                     sessions.log while it could not be"
+                );
+            }
+            _ => {}
+        }
+        written
+    }
+
+    /// [`Self::append_chained`] with the tag's key read from `key` by this append
+    /// once it holds the sidecar lock, and before it builds the tag (or rotates the
+    /// file): a key another process creates while this append waits for the lock (up
+    /// to [`APPEND_LOCK_WAIT`]) tags this line, since that process's first tagged line
+    /// needs the same lock. Where `key` answers [`KeyUnreadable`] nothing is written
+    /// and the error is one [`Self::withheld`] knows. The way a writer outside the
+    /// unattended store appends once a home may have a `K_master` (§B.8.13): every
+    /// line after the first one tagged with a key must carry that key's tag.
+    pub fn append_keyed_by(
+        &self,
+        record: &SessionRecord,
+        key: &LogKeyRead<'_>,
+    ) -> Result<[u8; 32]> {
+        self.append_with(record, KeyFrom::Read(key))
+    }
+
+    /// The one append, its tag's key taken as `key` says.
+    fn append_with(&self, record: &SessionRecord, key: KeyFrom<'_>) -> Result<[u8; 32]> {
+        let mut notes = AppendNotes::default();
+        let written = self.append_locked(record, key, &mut notes);
+        // Said once the chain mutex and the sidecar lock are let go.
+        notes.say(&self.path);
+        written
+    }
+
+    /// [`Self::append_with`] under the chain mutex and the sidecar lock, which are
+    /// let go when it returns; what it has to say goes into `notes`.
+    fn append_locked(
+        &self,
+        record: &SessionRecord,
+        key: KeyFrom<'_>,
+        notes: &mut AppendNotes,
+    ) -> Result<[u8; 32]> {
         if let Some(parent) = self.path.parent() {
             crate::keystore::create_private_dir(parent)?;
         }
@@ -1337,27 +1543,25 @@ impl SessionLog {
         // Every writer of this file, in this process or another, holds the sidecar
         // lock from here to the fsync, so no two link to the same tail.
         let _lock = self.lock_for_append()?;
+        let read;
+        let key = match key {
+            KeyFrom::Installed => st.key.as_ref(),
+            KeyFrom::InstalledElse(_) if st.key.is_some() => st.key.as_ref(),
+            KeyFrom::Read(read_key) | KeyFrom::InstalledElse(read_key) => {
+                read = read_key()
+                    .map_err(|KeyUnreadable| CoreError::KeychainLocked(KEY_UNREADABLE.into()))?;
+                read.as_ref()
+            }
+        };
         self.rotate_if_needed()?;
         // Link to the file's real tail, not to a cached one: another handle or process
         // may have appended since (the cache only tells us whether that happened).
         let prev = self.tail_hash()?;
-        if let Some(cached) = st.last_hash
-            && cached != prev
-        {
-            tracing::warn!(
-                path = %self.path.display(),
-                "sessions.log was appended to by another writer; chain re-synced to the file"
-            );
-        }
+        notes.resynced = st.last_hash.is_some_and(|cached| cached != prev);
         // A torn last line (crash mid-append) becomes its own line: `prev` already
         // hashes the fragment, so the chain stays intact and the verifier tolerates it.
         let heal = Self::ends_without_newline(&self.path)?;
-        if heal {
-            tracing::warn!(
-                path = %self.path.display(),
-                "sessions.log ends with a torn line; terminating it before appending"
-            );
-        }
+        notes.healed = heal;
 
         let body = serde_json::to_string(record)
             .map_err(|e| CoreError::SessionLog(format!("serialize: {e}")))?;
@@ -1376,7 +1580,7 @@ impl SessionLog {
             None => without_tag.push_str("null"),
         }
         without_tag.push('}');
-        let tag = st.key.as_ref().map(|k| line_tag(k, without_tag.as_bytes()));
+        let tag = key.map(|k| line_tag(k, without_tag.as_bytes()));
         let mut line = without_tag;
         // `without_tag` ends with `}`; splice the tag member in before it.
         line.pop();
@@ -3197,5 +3401,323 @@ mod tests {
             rename_unless_gone(&gone, &dir.path().join("a-folder")).is_err(),
             "another failure is still one"
         );
+    }
+
+    /// The warnings one test thread writes.
+    #[derive(Clone, Default)]
+    struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Said {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Run `f` with this thread's log lines written to a buffer; what it said.
+    fn saying<T>(f: impl FnOnce() -> T) -> (T, String) {
+        let said = Said::default();
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let out = tracing::subscriber::with_default(subscriber, || {
+            // A call site another test's thread reached first, with no
+            // subscriber, may be cached as "never"; this thread's answers now.
+            tracing::callsite::rebuild_interest_cache();
+            f()
+        });
+        let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+        (out, text)
+    }
+
+    /// Integration review, files and locks: an append given a key provider
+    /// reads the key only once it holds the sidecar lock, so a key that
+    /// appears while it waits for the lock (another process turned
+    /// unattended access on) tags its line.
+    #[test]
+    fn the_key_is_read_once_the_lock_is_held() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::new(dir.path().join("sessions.log"));
+        log.append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        let held = open_lock_file(&log.lock_path()).unwrap();
+        held.lock().unwrap();
+        let key = Arc::new(Mutex::new(None::<[u8; 32]>));
+        let read = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (log, key, read) = (log.clone(), Arc::clone(&key), Arc::clone(&read));
+            std::thread::spawn(move || {
+                log.append_keyed_by(&SessionRecord::now(SessionEvent::SessionEnded), &|| {
+                    read.store(true, Ordering::SeqCst);
+                    Ok((*key.lock()).map(Zeroizing::new))
+                })
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!read.load(Ordering::SeqCst), "read before the lock");
+        *key.lock() = Some([7; 32]);
+        held.unlock().unwrap();
+        drop(held);
+        writer.join().unwrap().unwrap();
+        assert!(read.load(Ordering::SeqCst));
+        let lines = log.read_lines().unwrap();
+        assert_eq!(lines.len(), 2);
+        let chain = parse_line_chain(&lines[1]).unwrap();
+        assert_eq!(chain.tag, Some(line_tag(&[7; 32], &chain.without_tag)));
+    }
+
+    /// Integration review, files and locks: a handle that reads its key at
+    /// each append writes nothing while the key exists but cannot be read,
+    /// and fails the append with an error [`SessionLog::withheld`] knows (no
+    /// other error is one). The handle says so once for a run of such lines,
+    /// then their count when a line is written again, tagged, or when it goes.
+    #[test]
+    fn a_withheld_line_writes_nothing_and_is_said_once_with_the_count() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        assert!(!SessionLog::withheld(&CoreError::KeychainLocked(
+            "locked".into()
+        )));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let log = SessionLog::new(&path);
+        log.append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        let unreadable = Arc::new(AtomicBool::new(true));
+        log.read_key_at_each_append({
+            let unreadable = Arc::clone(&unreadable);
+            Arc::new(move || {
+                if unreadable.load(Ordering::SeqCst) {
+                    Err(KeyUnreadable)
+                } else {
+                    Ok(Some(Zeroizing::new([5; 32])))
+                }
+            })
+        });
+        let reader = SessionLog::new(&path);
+        let before = std::fs::read(&path).unwrap();
+        let ((), said) = saying(move || {
+            for _ in 0..3 {
+                let e = log
+                    .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                    .unwrap_err();
+                assert!(SessionLog::withheld(&e), "{e}");
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), before, "nothing written");
+            unreadable.store(false, Ordering::SeqCst);
+            log.append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+            unreadable.store(true, Ordering::SeqCst);
+            let e = log
+                .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap_err();
+            assert!(SessionLog::withheld(&e), "{e}");
+            drop(log);
+        });
+        assert_eq!(said.matches("WARN").count(), 4, "{said}");
+        assert_eq!(
+            said.matches("cannot be read, so lines are not written")
+                .count(),
+            2,
+            "{said}"
+        );
+        assert_eq!(said.matches("can be read again").count(), 1, "{said}");
+        assert!(said.contains("lines=3"), "{said}");
+        assert!(
+            said.contains("because this home's log key could not be read lines=1"),
+            "{said}"
+        );
+        let lines = reader.read_lines().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let chain = parse_line_chain(&lines[1]).unwrap();
+        assert_eq!(chain.tag, Some(line_tag(&[5; 32], &chain.without_tag)));
+    }
+
+    /// Review of integration-1: a handle with a key fallback, on the chain of
+    /// a store's handle that installed no key (its `K_master` could not be
+    /// read), reads the fallback under the sidecar lock while no key is
+    /// installed, writes nothing it cannot tag and says so once, while the
+    /// store's own handle never reads it; once the store installs its key,
+    /// both tag with that key and the fallback is not read again. The two
+    /// share one chain, so their lines in turn are never said as another
+    /// writer's.
+    #[test]
+    fn a_handle_with_a_key_fallback_reads_it_only_while_no_key_is_installed() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let store = SessionLog::new(&path);
+        store
+            .append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let readable = Arc::new(AtomicBool::new(false));
+        let beside = store.with_key_fallback({
+            let (reads, readable, lock) =
+                (Arc::clone(&reads), Arc::clone(&readable), store.lock_path());
+            Arc::new(move || {
+                let other = open_lock_file(&lock).unwrap();
+                assert!(other.try_lock().is_err(), "read without the lock");
+                reads.fetch_add(1, Ordering::SeqCst);
+                if readable.load(Ordering::SeqCst) {
+                    Ok(Some(Zeroizing::new([6; 32])))
+                } else {
+                    Err(KeyUnreadable)
+                }
+            })
+        });
+        let reader = SessionLog::new(&path);
+        let ((), said) = saying(|| {
+            for log in [&beside, &beside.clone()] {
+                let e = log
+                    .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                    .unwrap_err();
+                assert!(SessionLog::withheld(&e), "{e}");
+            }
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+            store
+                .append(&SessionRecord::now(SessionEvent::StoreLoadFailed))
+                .unwrap();
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                2,
+                "the store's line read the fallback"
+            );
+            readable.store(true, Ordering::SeqCst);
+            beside
+                .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+            assert_eq!(reads.load(Ordering::SeqCst), 3);
+            // The store's recovery load installs its key.
+            readable.store(false, Ordering::SeqCst);
+            store.set_log_key(Some(Zeroizing::new([9; 32])));
+            beside
+                .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+            store
+                .append(&SessionRecord::now(SessionEvent::SessionStarted))
+                .unwrap();
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                3,
+                "the fallback was read beside an installed key"
+            );
+        });
+        let lines = reader.read_lines().unwrap();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        let tagged = |n: usize, key: Option<[u8; 32]>| {
+            let chain = parse_line_chain(&lines[n]).unwrap();
+            assert_eq!(
+                chain.tag,
+                key.map(|k| line_tag(&k, &chain.without_tag)),
+                "line {n}"
+            );
+        };
+        tagged(0, None);
+        tagged(1, None);
+        tagged(2, Some([6; 32]));
+        tagged(3, Some([9; 32]));
+        tagged(4, Some([9; 32]));
+        assert_eq!(
+            said.matches("cannot be read, so lines are not written")
+                .count(),
+            1,
+            "{said}"
+        );
+        assert!(said.contains("can be read again"), "{said}");
+        assert!(said.contains("lines=2"), "{said}");
+        assert!(!said.contains("another writer"), "{said}");
+        // Linked whole (no stored head is given, hence not `Valid`).
+        assert_eq!(
+            reader.verify_links().unwrap().status,
+            ChainStatus::MissingHead
+        );
+    }
+
+    /// Integration review, files and locks (low): an append says its warnings
+    /// (the chain re-synced after another writer's line, a torn last line
+    /// terminated) once it has let `sessions.log.lock` go, so a stderr that
+    /// blocks (a terminal paused with Ctrl+S, a full pipe) holds no other
+    /// writer up: each of those waits [`APPEND_LOCK_WAIT`] for the lock, then
+    /// fails, and a refused line refuses an unattended change. They were said
+    /// while the lock was held.
+    #[test]
+    fn an_appends_warnings_are_said_after_it_lets_the_lock_go() {
+        use std::io::Write as _;
+
+        /// Notes, for each line written, whether the log's lock was held then.
+        #[derive(Clone)]
+        struct Probe {
+            lock: PathBuf,
+            held: Arc<std::sync::Mutex<Vec<bool>>>,
+            text: Said,
+        }
+        impl std::io::Write for Probe {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let lock = open_lock_file(&self.lock)?;
+                // A lock this probe took is let go by name: Windows lets one go
+                // when its handle closes only as soon as "available system
+                // resources" allow, and the next line's probe would find it.
+                let held = match lock.try_lock() {
+                    Ok(()) => {
+                        lock.unlock()?;
+                        false
+                    }
+                    Err(_) => true,
+                };
+                self.held.lock().unwrap().push(held);
+                self.text.write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let (a, b) = (SessionLog::new(&path), SessionLog::new(&path));
+        a.append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        b.append(&SessionRecord::now(SessionEvent::SessionStarted))
+            .unwrap();
+        // A crash in the middle of the next line.
+        let mut torn = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        torn.write_all(br#"{"ts":"2026-12-08T"#).unwrap();
+        drop(torn);
+        let probe = Probe {
+            lock: a.lock_path(),
+            held: Arc::default(),
+            text: Said::default(),
+        };
+        let writer = probe.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // A call site another test's thread reached first, with no
+            // subscriber, may be cached as "never"; this thread's answers now.
+            tracing::callsite::rebuild_interest_cache();
+            a.append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+        });
+        let said = String::from_utf8(probe.text.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("appended to by another writer"), "{said}");
+        assert!(said.contains("torn line"), "{said}");
+        let held = probe.held.lock().unwrap().clone();
+        assert!(
+            !held.is_empty() && held.iter().all(|held| !held),
+            "said while the lock was held: {held:?}\n{said}"
+        );
+        assert_eq!(a.verify_links().unwrap().torn_lines, 1);
     }
 }

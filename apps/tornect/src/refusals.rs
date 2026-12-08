@@ -11,7 +11,7 @@
 //! [`REFUSALS_CLEARED`] in `sessions.log` (an event kind the published
 //! v0.1.0-slice.2 reader knows; a kind it does not know would make it skip
 //! the line), written before the file changes and tagged with the home's
-//! log key where one exists ([`keyed_log`]).
+//! log key where one exists ([`KeyedLog`]).
 
 use anyhow::Context as _;
 use tornect_core::Paths;
@@ -72,18 +72,16 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
     if gone.is_empty() {
         return Ok(vec![NOTHING_TO_CLEAR.to_owned()]);
     }
-    // The key before anything is written, then the lines, then the file
-    // (as the unattended store logs a change before it saves it): a
-    // refusal is never lifted without its line.
-    let log = keyed_log(paths)?;
+    // The lines, then the file (as the unattended store logs a change
+    // before it saves it): a refusal is never lifted without its line.
+    let log = KeyedLog::open(paths)?;
     for ban in &gone {
         log.append(
             &SessionRecord::now(SessionEvent::PairRejected)
                 .device(ban.device)
                 .detail(REFUSALS_CLEARED)
                 .by(Actor::Cli),
-        )
-        .context("sessions.log could not record it, so nothing was cleared")?;
+        )?;
     }
     devices.coarsen(now);
     devices
@@ -106,27 +104,42 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
 /// `K_log` of `keys/` where a `K_master` exists, since every line past the
 /// key's epoch must carry its tag or each later host start reads the log as
 /// modified there (and checks no line after it); untagged where none exists
-/// or its entry does not parse, as the store appends then. Where it exists
-/// but cannot be read this is an error, and the caller changes nothing: an
-/// untagged line would break the chain, and this process cannot hold it
-/// back until the key can be read, as the host's store does.
-fn keyed_log(paths: &Paths) -> anyhow::Result<SessionLog> {
-    use tornect_core::keystore::FileSecretStore;
-    use tornect_core::unattended::codec::StoreLoadError;
-    use tornect_core::unattended::store::GrantStore;
-    let secrets = FileSecretStore::open(paths.keys_dir())?;
-    let key = match GrantStore::current_log_key(&secrets) {
-        Ok(key) => key,
-        Err(StoreLoadError::KeystoreLocked(_)) => anyhow::bail!(
-            "this home's log key could not be read, so nothing was cleared: sessions.log must \
-             record the change with it. Check that {} is readable, then run this again",
-            paths.keys_dir().display()
-        ),
-        Err(_) => None,
-    };
-    let log = SessionLog::new(paths.sessions_log());
-    log.set_log_key(key);
-    Ok(log)
+/// or its entry does not parse, as the store appends then. Each append reads
+/// the key once it holds the log's lock ([`SessionLog::append_keyed_by`]), so
+/// a key the window's host creates while the append waits for that lock tags
+/// the line. Where it exists but cannot be read the append is an error and
+/// writes nothing, and the caller changes nothing: an untagged line would
+/// break the chain, and this process cannot hold it back until the key can
+/// be read, as the host's store does.
+struct KeyedLog {
+    log: SessionLog,
+    keys: tornect_core::keystore::FileSecretStore,
+    keys_dir: std::path::PathBuf,
+}
+
+impl KeyedLog {
+    fn open(paths: &Paths) -> anyhow::Result<Self> {
+        Ok(Self {
+            log: SessionLog::new(paths.sessions_log()),
+            keys: tornect_core::keystore::FileSecretStore::open(paths.keys_dir())?,
+            keys_dir: paths.keys_dir(),
+        })
+    }
+
+    fn append(&self, record: &SessionRecord) -> anyhow::Result<()> {
+        match self
+            .log
+            .append_keyed_by(record, &|| crate::ua_client::log_key(&self.keys))
+        {
+            Ok(_) => Ok(()),
+            Err(e) if SessionLog::withheld(&e) => anyhow::bail!(
+                "this home's log key could not be read, so nothing was cleared: sessions.log \
+                 must record the change with it. Check that {} is readable, then run this again",
+                self.keys_dir.display()
+            ),
+            Err(e) => Err(e).context("sessions.log could not record it, so nothing was cleared"),
+        }
+    }
 }
 
 /// The record `which` names: a fingerprint (with or without its dashes, in
@@ -394,6 +407,54 @@ mod tests {
             .map(|r| r.peer_device)
             .collect();
         assert_eq!(cleared, [Some(dev(2)), Some(dev(3))]);
+    }
+
+    /// Integration review, files and locks (low): each of the command's lines
+    /// reads the home's log key once its append holds the log's lock, so a key
+    /// that appears while it waits for that lock (the window's host turning
+    /// unattended access on, whose first tagged line waits for the same lock)
+    /// tags it. Read once before the first append, the key was none, and the
+    /// lines went in untagged after that host's first tagged one, which every
+    /// later start read as "untagged line after the chain started".
+    #[test]
+    fn lines_that_wait_for_the_lock_are_keyed_with_a_key_made_meanwhile() {
+        use tornect_core::keystore::{FileSecretStore, SecretStore as _};
+        use tornect_core::session_log::{line_tag, parse_line_chain};
+        use tornect_core::unattended::codec::{MASTER_KEY_ENTRY, MasterKey};
+
+        let (_dir, paths) = home();
+        // Another writer's append holds the log's lock.
+        std::fs::create_dir_all(&paths.log_dir).unwrap();
+        let held = std::fs::File::create(paths.sessions_log().with_file_name("sessions.log.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let clearing = {
+            let paths = paths.clone();
+            std::thread::spawn(move || clear(&paths, ALL, NOW))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let master = MasterKey::generate().unwrap();
+        FileSecretStore::open(paths.keys_dir())
+            .unwrap()
+            .put(MASTER_KEY_ENTRY, &master.to_entry())
+            .unwrap();
+        // Let go by name: Windows lets a lock go when its handle closes only
+        // as soon as "available system resources" allow.
+        held.unlock().unwrap();
+        drop(held);
+        assert_eq!(clearing.join().unwrap().unwrap().len(), 3);
+
+        let log = std::fs::read_to_string(paths.sessions_log()).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        for line in lines {
+            let chain = parse_line_chain(line).unwrap();
+            assert_eq!(
+                chain.tag,
+                Some(line_tag(&master.k_log(), &chain.without_tag)),
+                "{line}"
+            );
+        }
     }
 
     /// Where the home's log key exists but cannot be read (here: its file
