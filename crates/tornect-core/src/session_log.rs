@@ -1094,6 +1094,36 @@ impl Drop for AppendLock {
     }
 }
 
+/// What one append has to say, said once it has let the sidecar lock go: the
+/// stderr layer writes synchronously, and a stderr that blocks (a terminal
+/// paused with Ctrl+S, a full pipe) must hold no other writer's append up,
+/// which would fail after [`APPEND_LOCK_WAIT`].
+#[derive(Default)]
+struct AppendNotes {
+    /// Another writer appended since this handle's last line: the chain was
+    /// re-synced to the file.
+    resynced: bool,
+    /// The file ended with a torn line, which this append terminated.
+    healed: bool,
+}
+
+impl AppendNotes {
+    fn say(&self, path: &Path) {
+        if self.resynced {
+            tracing::warn!(
+                path = %path.display(),
+                "sessions.log was appended to by another writer; chain re-synced to the file"
+            );
+        }
+        if self.healed {
+            tracing::warn!(
+                path = %path.display(),
+                "sessions.log ends with a torn line; terminating it before appending"
+            );
+        }
+    }
+}
+
 /// Open the sidecar lock file at `path`, creating it owner-only (`0600` on Unix; on
 /// Windows it takes the log folder's ACL, the account's own). A link or anything
 /// else that is not a regular file in its place is refused, never followed: a new
@@ -1454,6 +1484,21 @@ impl SessionLog {
         record: &SessionRecord,
         key: Option<&LogKeyRead<'_>>,
     ) -> Result<[u8; 32]> {
+        let mut notes = AppendNotes::default();
+        let written = self.append_locked(record, key, &mut notes);
+        // Said once the chain mutex and the sidecar lock are let go.
+        notes.say(&self.path);
+        written
+    }
+
+    /// [`Self::append_with`] under the chain mutex and the sidecar lock, which are
+    /// let go when it returns; what it has to say goes into `notes`.
+    fn append_locked(
+        &self,
+        record: &SessionRecord,
+        key: Option<&LogKeyRead<'_>>,
+        notes: &mut AppendNotes,
+    ) -> Result<[u8; 32]> {
         if let Some(parent) = self.path.parent() {
             crate::keystore::create_private_dir(parent)?;
         }
@@ -1474,23 +1519,11 @@ impl SessionLog {
         // Link to the file's real tail, not to a cached one: another handle or process
         // may have appended since (the cache only tells us whether that happened).
         let prev = self.tail_hash()?;
-        if let Some(cached) = st.last_hash
-            && cached != prev
-        {
-            tracing::warn!(
-                path = %self.path.display(),
-                "sessions.log was appended to by another writer; chain re-synced to the file"
-            );
-        }
+        notes.resynced = st.last_hash.is_some_and(|cached| cached != prev);
         // A torn last line (crash mid-append) becomes its own line: `prev` already
         // hashes the fragment, so the chain stays intact and the verifier tolerates it.
         let heal = Self::ends_without_newline(&self.path)?;
-        if heal {
-            tracing::warn!(
-                path = %self.path.display(),
-                "sessions.log ends with a torn line; terminating it before appending"
-            );
-        }
+        notes.healed = heal;
 
         let body = serde_json::to_string(record)
             .map_err(|e| CoreError::SessionLog(format!("serialize: {e}")))?;
@@ -3466,5 +3499,76 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         let chain = parse_line_chain(&lines[1]).unwrap();
         assert_eq!(chain.tag, Some(line_tag(&[5; 32], &chain.without_tag)));
+    }
+
+    /// Integration review, files and locks (low): an append says its warnings
+    /// (the chain re-synced after another writer's line, a torn last line
+    /// terminated) once it has let `sessions.log.lock` go, so a stderr that
+    /// blocks (a terminal paused with Ctrl+S, a full pipe) holds no other
+    /// writer up: each of those waits [`APPEND_LOCK_WAIT`] for the lock, then
+    /// fails, and a refused line refuses an unattended change. They were said
+    /// while the lock was held.
+    #[test]
+    fn an_appends_warnings_are_said_after_it_lets_the_lock_go() {
+        use std::io::Write as _;
+
+        /// Notes, for each line written, whether the log's lock was held then.
+        #[derive(Clone)]
+        struct Probe {
+            lock: PathBuf,
+            held: Arc<std::sync::Mutex<Vec<bool>>>,
+            text: Said,
+        }
+        impl std::io::Write for Probe {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let lock = open_lock_file(&self.lock)?;
+                self.held.lock().unwrap().push(lock.try_lock().is_err());
+                self.text.write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let (a, b) = (SessionLog::new(&path), SessionLog::new(&path));
+        a.append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        b.append(&SessionRecord::now(SessionEvent::SessionStarted))
+            .unwrap();
+        // A crash in the middle of the next line.
+        let mut torn = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        torn.write_all(br#"{"ts":"2026-12-08T"#).unwrap();
+        drop(torn);
+        let probe = Probe {
+            lock: a.lock_path(),
+            held: Arc::default(),
+            text: Said::default(),
+        };
+        let writer = probe.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // A call site another test's thread reached first, with no
+            // subscriber, may be cached as "never"; this thread's answers now.
+            tracing::callsite::rebuild_interest_cache();
+            a.append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+        });
+        let said = String::from_utf8(probe.text.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("appended to by another writer"), "{said}");
+        assert!(said.contains("torn line"), "{said}");
+        let held = probe.held.lock().unwrap().clone();
+        assert!(
+            !held.is_empty() && held.iter().all(|held| !held),
+            "said while the lock was held: {held:?}\n{said}"
+        );
+        assert_eq!(a.verify_links().unwrap().torn_lines, 1);
     }
 }
