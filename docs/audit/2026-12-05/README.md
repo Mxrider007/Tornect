@@ -50,7 +50,7 @@ their checks are in `docs/VERIFICATION.md` (*The groups r2-host-cli-1 and r2-ui*
 (capture-input-ffi-2, platform-linux-ipc-1 and -3 fixed, and notes of the security review of the portal update,
 `7bd8af2f`) was merged the same way, except that one conflict in `apps/tornect/src/host.rs` was resolved by hand, a
 resolution no reviewer has read; its checks are in `docs/VERIFICATION.md` (*Group linux-host-1*). The integration
-security review of 2026-12-08 read the merged groups together; its first three parts are in the section at the end.
+security review of 2026-12-08 read the merged groups together; its four parts are in the section at the end.
 Group integration-1 (that review's first medium finding and two of its lows, `751f1e1f`, merged without a conflict)
 closes no row of these tables; its checks are in `docs/VERIFICATION.md` (*Group integration-1*). Then group
 followups-b4 (notes 3, 4 and 6 of the security review of group followups-b3 and notes 2 and 4 of its second check:
