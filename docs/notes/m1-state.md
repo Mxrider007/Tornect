@@ -650,7 +650,9 @@ local when it was written, for push 2.
   autorepeat, Arti's dead-circuit detection); `SystemBackend::view_only` (read, not tested); the
   first picture of a fully static screen; the runtime default of "Remember This Selection"; how a
   non-Flatpak token binds to the app id; whether zbus logs message bodies at trace level; O1 (a
-  store-less host's untagged `sessions.log` lines) and the cross-process log race.
+  store-less host's untagged `sessions.log` lines) and the cross-process log race. (Added
+  2026-12-08: O1 was confirmed by the integration security review of that day, finding
+  `storeless-host-untagged-log`, medium, open, `docs/VERIFICATION.md`.)
 - Before unattended connects on Wayland: the §B.8.8 5 s dialog budget, no dialog without a valid
   token, and (M4) the block window and indicator.
 

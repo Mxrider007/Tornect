@@ -28,7 +28,7 @@ const HOUSE = `WHERE AND HOW YOU WORK (binding; this overrides any "own worktree
     ${T}/winlint                          the Windows lint (clippy for x86_64-pc-windows-gnullvm, -D warnings), as CI runs it
   Three heavy commands run at once on this machine and the others wait, so a command that prints nothing for many minutes ("Blocking waiting for file lock on build directory", or no output at all) is normal: never kill a waiting command. This worktree's target directory was built once before you started, so your builds recompile the workspace's own crates (some minutes), not the Tor stack; if a first build does compile the whole dependency tree, it takes 20 to 40 minutes and that is normal too. A foreground shell command is cut off after 10 minutes: start anything that can take longer in the background with its output in ${LOGS}/${A.key}-<name>.log, wait for it, and read the log's tail. Never start a second cargo while one of yours runs. Do not run "cargo xtask" in a lane: the full gate runs on main after the merge.
 - Filtered tests: "${T}/cg test --workspace -- <filter>" (a "-p <crate>" run rebuilds the Tor stack with other features: do not use -p). Ignored tests: "-- --ignored <filter>". The live Tor tests, only when your brief asks for them: "${T}/cg test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1" (the bare filter "live" also matches tests that open desktop dialogs: never run those). X11 tests only under Xvfb, never against the live display: xvfb-run -a -s "-screen 0 2304x768x24" env XDG_SESSION_TYPE=x11 ${T}/cg test --workspace -- x11::
-- Economy: after each item run the tests of what you touched, with a filter. Run the whole-workspace test suite ("${T}/cg test --workspace", in the background with its output in ${LOGS}/${A.key}-full.log; 15 to 30 minutes) once, at the end, on your last commit, and ${T}/winlint once at the end as well (earlier too if you touch code under cfg(windows)). "${T}/sumtests <log>" totals a log's "test result" lines. A test that fails in the whole run and passes alone is a finding: say which, and how often over several runs.
+- Economy: after each item run the tests of what you touched, with a filter. Run the whole-workspace test suite ("${T}/cg test --workspace", in the background with its output in ${LOGS}/${A.key}-full.log; 15 to 30 minutes) once, at the end, on your last commit, and ${T}/winlint once at the end as well (earlier too if you touch code under cfg(windows)). Once at the end as well, the gate's documentation step, which the lint does not cover: RUSTDOCFLAGS="-D warnings" ${T}/cg doc --workspace --no-deps (it refuses, among other things, a public item whose comment links to a private one: on 2026-12-07 exactly that failed the gate on main after a merge). "${T}/sumtests <log>" totals a log's "test result" lines. A test that fails in the whole run and passes alone is a finding: say which, and how often over several runs.
 - Before each commit: "${T}/cg clippy --workspace --all-targets -- -D warnings" and "${T}/cg fmt --all -- --check".
 - Commits: small conventional commits ("fix(signal): ...", "feat(core): ...", "test(net): ...", "chore(ci): ..."), each compiling, one finding or one closely related group per commit, the finding's id in the body, the body in plain words (what was wrong, what the code does now). NO trailer of any kind (no Co-Authored-By, no Signed-off-by, no "Generated with") and no tool, vendor or model name anywhere in a message. "git add" by path only (never "git add -A" or "git add ."). For a commit that touches only .md or .yml files: TORNECT_SKIP_HOOKS=1 git commit ...
 - This machine stopped without warning once today and lost everything that was not committed. Commit each item as soon as it compiles, its lint passes and its test is green; do not hold an hour of work uncommitted. If a build fails in a way that looks like a damaged artifact (invalid or truncated metadata or rlib, an internal compiler error while loading a crate), run "${T}/cg clean -p <that crate>" and build again, and say so. A command that ends with "Killed" or signal 9 ran out of memory: run it again by itself and say so.
@@ -152,7 +152,7 @@ Steps:
    c. Take the fix away and keep the test. When the test lives in other files than the fix: "git checkout <commit>^ -- <the product files>". When they share a file: reverse only the product hunks (save "git show <commit> -- <file>" as a patch under ${MAIN}/target/tmp/${A.key}-qa/, delete the test hunks from it, "git apply -R" it), or edit the fix out by hand. When a later commit of the range builds on this one, take away the smallest part the test is about. Build and run the test: it must FAIL, in the assertion that states the finding, not somewhere unrelated. If the test does not compile without the fix, that proves nothing by itself: say so, and try a minimal stub so that the assertion itself is reached; if that is not reasonable, report the fix as covered only by a test that cannot fail on its own.
    d. Restore the tree: "git checkout HEAD -- ." and delete files you created; "git status --porcelain" must print nothing before you go on.
    Order the work so that each rebuild is small. Never run two cargo commands at once.
-2. What broke: if the author's result does not show the whole-workspace test suite ("cargo test --workspace") and the Windows lint run on exactly ${head}, with their last lines and a log file you can read, run what is missing (the suite in the background with its output in ${LOGS}/${A.key}-qa-full.log; "${T}/sumtests <log>" totals it). A test that fails in the whole run but passes alone is a finding: give its rate over 10 runs alone and 3 runs of its whole test binary.
+2. What broke: if the author's result does not show the whole-workspace test suite ("cargo test --workspace"), the Windows lint and the gate's documentation step (RUSTDOCFLAGS="-D warnings" ${T}/cg doc --workspace --no-deps) run on exactly ${head}, with their last lines and a log file you can read, run what is missing (the suite in the background with its output in ${LOGS}/${A.key}-qa-full.log; "${T}/sumtests <log>" totals it). A test that fails in the whole run but passes alone is a finding: give its rate over 10 runs alone and 3 runs of its whole test binary.
 3. Hostile cases the author's tests do not try: for each item, think of the two inputs or moments most likely to break the new code (a count of zero or an enormous one, a clock that jumps, a write that fails at the worst moment, two streams at once, an older peer, a full disk), write them as throw-away tests in the tree, run them, and DELETE them again. Report one as a finding only if it shows a real defect, and put the test's text into the finding so that the author can keep it.
 4. Finish with the tree clean at ${head}: "git status --porcelain" prints nothing, "git rev-parse HEAD" is ${head}.
 
@@ -170,12 +170,12 @@ function fixupPrompt(start, head, blocking, notes) {
   return `Two independent reviews of the fixes of group "${A.key}" in Tornect (branch ${A.branch}, the commits ${start}..${head}, lane worktree ${WT}) returned findings that block the beta v0.1.0-slice.3. Fix each one, with a test that fails without the fix; or, if after reading the code a finding is wrong, say exactly why, with file and function, and leave the code alone. Then run the lints and the tests that cover what you touched, the whole-workspace suite once at the end, and commit. Today is ${TODAY}.
 
 The group's brief is the file ${A.brief}: read it first, for what the fixes were meant to do.
-
-THE BLOCKING FINDINGS:
+${A.fixupNote ? '\nNOTE FROM THE ORCHESTRATOR (where it differs from the rules below, the note wins):\n' + A.fixupNote + '\n' : ''}
+${blocking ? `THE BLOCKING FINDINGS:
 ${JSON.stringify(blocking, null, 1)}
 
 ALSO REPORTED, NOT BLOCKING (take those that are small and clearly right in the same pass, each in its own commit; leave the others and say which and why):
-${JSON.stringify(notes, null, 1)}
+${JSON.stringify(notes, null, 1)}` : `THE BLOCKING FINDINGS AND THE NOTES are in the JSON file ${A.resume.findings} (outside your tree; reading that one file is allowed). Read all of it, with python3 or jq: "blocking" is the list that must be answered (each entry: who reported it, its title, the file, the scenario in detail, and the fix its reviewer would accept); "notes" is the list that does not block: take those that are small and clearly right in the same pass, each in its own commit, and leave the others, saying which and why.`}
 
 ${TEXTS}
 
@@ -191,8 +191,8 @@ Read with git (git -C ${SNAP} log --stat ${fixHead}..${head}; git -C ${SNAP} sho
 
 The group's brief: ${A.brief}. The published v0.1.0-slice.2 is commit a141b29d.
 
-THE FINDINGS THAT BLOCKED:
-${JSON.stringify(blocking, null, 1)}
+${blocking ? `THE FINDINGS THAT BLOCKED:
+${JSON.stringify(blocking, null, 1)}` : `THE FINDINGS THAT BLOCKED are the "blocking" list of the JSON file ${A.resume.findings} (read it with python3 or jq; its "notes" list did not block). The machine stopped in the middle of the follow-ups once: the range ${fixHead}..${head} can hold commits of two authors, and the report below is the second author's, who answers for all of them.`}
 
 WHAT THE AUTHOR OF THE FOLLOW-UPS REPORTS:
 ${JSON.stringify(fixup, null, 1)}
@@ -206,6 +206,31 @@ async function run(prompt, opts) {
   } catch (e) {
     log(`${opts.label}: ${String(e).slice(0, 300)}`)
     return null
+  }
+}
+
+if (A.resume) {
+  // An earlier run of this group was cut off after its two reviews: go on at the follow-up fixes.
+  const R = A.resume
+  log(`${A.key}: resuming at the follow-up fixes, ${R.blockingCount} blocking finding(s) recorded by run ${R.run}`)
+  phase('Fixup')
+  const fx = await run(fixupPrompt(A.base, R.fixHead, null, null), { label: `fixup:${A.key}`, phase: 'Fixup', schema: FIXRESULT, agentType: A.agent, model: 'opus', effort: 'xhigh' })
+  let rc = null
+  if (fx && fx.head !== R.fixHead) {
+    rc = await run(recheckPrompt(A.base, fx.head, R.fixHead, null, fx), { label: `recheck:${A.key}`, phase: 'Fixup', schema: REVIEW, agentType: 'security-reviewer', model: 'opus', effort: 'high' })
+  }
+  const cutr = (s, n) => (s && s.length > n ? s.slice(0, n) + ' […]' : s)
+  return {
+    key: A.key,
+    lane: A.lane,
+    branch: A.branch,
+    start: A.base,
+    fix_head: R.fixHead,
+    head: fx && fx.head ? fx.head : R.fixHead,
+    resumed_from: R.run,
+    fixup: fx ? { head: fx.head, outcomes: fx.outcomes.map(o => ({ id: cutr(o.id, 160), outcome: o.outcome, commits: o.commits, notes: cutr(o.notes, 400) })), open_items: fx.open_items.map(x => cutr(x, 400)), doc_changes: fx.doc_changes_needed.length } : 'MISSING: no follow-up result',
+    recheck: rc ? { verdict: cutr(rc.verdict, 1500), blocking: rc.blocking, nonblocking: rc.nonblocking.map(n => n.title) } : null,
+    unresolved: R.blockingCount > 0 && (!fx || !rc || rc.blocking.length > 0),
   }
 }
 
