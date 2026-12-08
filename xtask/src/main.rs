@@ -1067,16 +1067,46 @@ mod tests {
         jobs
     }
 
+    /// A job's lines without its comment lines, the workflow's and the scripts'
+    /// alike: what the test below looks for must be in what runs.
+    fn without_comments(body: &str) -> String {
+        body.lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .flat_map(|l| [l, "\n"])
+            .collect()
+    }
+
+    /// The steps of a job's text ([`workflow_jobs`]), each from its `- ` line at
+    /// the steps' indentation to the next, named or not.
+    fn job_steps(body: &str) -> Vec<String> {
+        let mut steps: Vec<String> = Vec::new();
+        for line in body.lines() {
+            if line.starts_with("      - ") {
+                steps.push(String::new());
+            }
+            if let Some(step) = steps.last_mut() {
+                step.push_str(line);
+                step.push('\n');
+            }
+        }
+        steps
+    }
+
     /// Item 4 of the compiler-pin review: every CI job prints the toolchain it
     /// installed, a job without `cargo xtask verify` (whose first check is
     /// `toolchain::check`) compares rustc's release with rust-toolchain.toml's
-    /// channel before it runs cargo, and the gate runs the fake portal's tests
-    /// with a `dbus-daemon` and `TORNECT_FAKE_BUS`, so that they cannot skip.
+    /// channel before it runs cargo, in a step whose own line fails the job when
+    /// they differ, and the gate runs the fake portal's tests with a `dbus-daemon`
+    /// and `TORNECT_FAKE_BUS`, so that they cannot skip. Comment lines count for
+    /// nothing (release-tooling-2 review).
     #[test]
     fn every_ci_job_prints_and_checks_its_toolchain() {
         let root = workspace_root().unwrap();
         let text = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
-        let jobs = workflow_jobs(&text);
+        let jobs: Vec<(String, String)> = workflow_jobs(&text)
+            .into_iter()
+            .map(|(name, body)| (name, without_comments(&body)))
+            .collect();
         let names: Vec<&str> = jobs.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"gate") && jobs.len() >= 4, "{names:?}");
         for (name, body) in &jobs {
@@ -1102,6 +1132,20 @@ mod tests {
             assert!(
                 compared < first_cargo,
                 "job {name} runs cargo before it checks the compiler"
+            );
+            // The step that reads rustc's release fails the job when it is not the pin: a
+            // line of its own, the whole line, so that an `|| true` after it does not pass.
+            let step = job_steps(body)
+                .into_iter()
+                .find(|s| s.contains("sed -n 's/^release: //p'") || s.contains("'^release: (.*)$'"))
+                .unwrap_or_default();
+            assert!(
+                step.lines().map(str::trim).any(|l| {
+                    l == "test \"$release\" = \"$pin\""
+                        || (l.starts_with("if (-not $pin -or $release -cne $pin) { throw \"")
+                            && l.ends_with("\" }"))
+                }),
+                "job {name} does not fail on a different release"
             );
             assert!(
                 body.contains("rust-toolchain.toml -Pattern '^channel = \"(.*)\"$'")
