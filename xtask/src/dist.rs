@@ -3150,7 +3150,8 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             (BETA_NOTES, "@@TODO-GROUPS@@"),
             (BETA_CHANGES, "@@"),
         ] {
-            let text = fs::read_to_string(root.join(name)).unwrap();
+            let text =
+                fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let lines: Vec<String> = text
                 .lines()
                 .enumerate()
@@ -3196,8 +3197,8 @@ tornect v0.1.0 (/w/apps/tornect) (*)
              move text into {BETA_CHANGES} and summarise it on the page"
         );
         assert!(
-            text.contains(LINK),
-            "{BETA_NOTES} does not link its full text: `{LINK}`"
+            text[start..].contains(LINK),
+            "{BETA_NOTES} does not link its full text in its body: `{LINK}`"
         );
         assert!(
             root.join(BETA_CHANGES).is_file(),
@@ -3375,7 +3376,8 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             BETA_NOTES,
             BETA_CHANGES,
         ] {
-            let text = fs::read_to_string(root.join(name)).unwrap();
+            let text =
+                fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let text = text
                 .split_whitespace()
                 .collect::<Vec<_>>()
