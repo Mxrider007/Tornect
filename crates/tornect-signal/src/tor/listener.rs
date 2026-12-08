@@ -102,12 +102,17 @@
 //! after the last one opened (`RETAIN_CIRCUIT_AFTER_LAST_USE`, 104); a
 //! session opens all of them within its accept and bind waits. The longest
 //! gap is the first: the media stream is opened at the accept, after the
-//! client's handshake waits, at most `HELLO_ACK` (20 s) + `PAIR_ACCEPT`
-//! (90 s) + `AUTH_CHALLENGE` (30 s) + `SESSION_ACCEPT` (110 s) = 250 s after
-//! the signaling stream, well inside those 10 minutes (a stream opened past
-//! them would get a circuit of its own, with no signaling stream to keep
-//! it; the test `an_honest_sessions_streams_follow_one_another_within_arti_s_retention`
-//! holds the sum to half of them). On the Tor
+//! client's handshake waits. A first pairing waits longest: `HELLO_ACK`
+//! (20 s) + `PAIR_ACCEPT` (90 s) + the viewer's check of the code, which the
+//! client does not bound but the host's `SESSION_REQUEST` (60 s from its
+//! `PAIR_ACCEPT`) cuts, + `SESSION_ACCEPT` (110 s) = 280 s after the
+//! signaling stream, well inside those 10 minutes (a stream opened past them
+//! would get a circuit of its own, with no signaling stream to keep it; the
+//! test `an_honest_sessions_streams_follow_one_another_within_arti_s_retention`
+//! holds that sum to half of them). An unattended session's `AUTH_CHALLENGE`
+//! (30 s) does not follow a pairing in the app, which sends an unattended
+//! request only to a paired host; the protocol would allow it, 310 s and the
+//! PAKE's own work, still inside them. On the Tor
 //! path these are up to two `BEGIN`s on [`MEDIA_PORT`] (the stream opened
 //! beside the path phase, decision M1-79, and a fresh one when that one
 //! failed or is older than 8 s) and one on [`SERVICES_PORT`] after the media
@@ -143,13 +148,18 @@
 //! sooner). The listener holds the stream's guard
 //! exactly as long as the stream exists. With [`MAX_SIGNALING_BEGINS_PER_CIRCUIT`]
 //! of them, and the idle clock running before, between and after them, one
-//! rendezvous holds a circuit slot for at most 3 × [`CIRCUIT_IDLE_TIMEOUT`] +
-//! 2 × 170 s = 430 s, about 7 minutes, whatever its peer does, where before it
-//! held it for the host's whole life (the test
+//! rendezvous keeps its circuit for at most 3 × [`CIRCUIT_IDLE_TIMEOUT`] +
+//! 2 × 170 s = 430 s once it is up, and its slot, which it takes before the
+//! rendezvous handshake ([`RENDEZVOUS_TIMEOUT`], 30 s, a wait a stranger
+//! that names a slow rendezvous point can fill), for at most 460 s, under 8
+//! minutes, whatever its peer does, where before it held it for the host's
+//! whole life (the test
 //! `a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most`
-//! plays that stranger). A peer whose pairing or session the owner
-//! accepted is no stranger, and its session keeps its circuit for as long as
-//! the session lasts. Promoting authenticated streams out of the
+//! plays that stranger). The idle deadline is checked between `BEGIN`s, not
+//! while one is answered; each answer goes out through the circuit
+//! reactor's control channel and is bounded by [`ACCEPT_TIMEOUT`] besides.
+//! A peer whose pairing or session the owner accepted is no stranger, and
+//! its session keeps its circuit for as long as the session lasts. Promoting authenticated streams out of the
 //! unauthenticated budget and the per-device temp-ban list remain the
 //! envelope track's (`docs/PLAN.md` §B.3).
 //!
@@ -158,8 +168,8 @@
 //! until Arti's circuit-build attempts give up (`hs_service_rendezvous_failures_max`
 //! = 2) or [`RENDEZVOUS_TIMEOUT`] fires, so ≈ [`MAX_CONCURRENT_HANDSHAKES`] /
 //! [`RENDEZVOUS_TIMEOUT`] ≈ 1 such introduction per second keeps it full — far
-//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.15
-//! rendezvous per second (64 per the ≈ 430 s one rendezvous can hold a slot,
+//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.14
+//! rendezvous per second (64 per the ≈ 460 s one rendezvous can hold a slot,
 //! above). Without proof-of-work
 //! that is a lockout of every later client, which is why `tor.pow_defense` is
 //! on by default and refused rather than ignored when it cannot be honoured
@@ -1815,12 +1825,18 @@ mod tests {
     /// before the idle clock runs out and kept as long as a stranger's
     /// handshake can last, a media stream opened just before each one
     /// closes, and round after round of that) holds its rendezvous circuit
-    /// for three idle periods and two such handshakes at most, 430 s.
+    /// for three idle periods and two such handshakes at most, 430 s; its
+    /// slot, which it takes before the rendezvous handshake, at most
+    /// [`RENDEZVOUS_TIMEOUT`] longer, 460 s (the module docs' figures).
     #[tokio::test(start_paused = true)]
     async fn a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most() {
         let hold = strangers_signaling_stream();
         assert_eq!(hold, Duration::from_secs(170));
         let bound = IDLE * 3 + hold * MAX_SIGNALING_BEGINS_PER_CIRCUIT;
+        assert_eq!(
+            (bound, bound + RENDEZVOUS_TIMEOUT),
+            (Duration::from_secs(430), Duration::from_secs(460))
+        );
         let tick = Duration::from_millis(1);
         let mut circuit = Circuit::start(IDLE);
         circuit.close_each_after(hold);
@@ -1854,17 +1870,29 @@ mod tests {
     /// (`tor-hsclient-0.49.0/src/state.rs` 104, 304–335); one opened later
     /// would get a circuit with no signaling stream, which the idle clock
     /// would end under a live session. The media stream is opened at the
-    /// accept, after every wait of the client's handshake: their sum stays
-    /// within half of that retention.
+    /// accept, after every wait of the client's handshake: a first
+    /// pairing's waits, the longest (the viewer's check of the code, which
+    /// the client does not bound, is cut by the host's `SESSION_REQUEST`),
+    /// stay within half of that retention; an unattended session's
+    /// `AUTH_CHALLENGE`, which the app never sends after a pairing, would
+    /// still fit within it.
     #[test]
     fn an_honest_sessions_streams_follow_one_another_within_arti_s_retention() {
-        use crate::fsm::timeouts::{AUTH_CHALLENGE, HELLO_ACK, PAIR_ACCEPT, SESSION_ACCEPT};
+        use crate::fsm::timeouts::{
+            AUTH_CHALLENGE, HELLO_ACK, PAIR_ACCEPT, SESSION_ACCEPT, SESSION_REQUEST,
+        };
         const RETAIN_CIRCUIT_AFTER_LAST_USE: Duration = Duration::from_secs(10 * 60);
-        let handshake = HELLO_ACK + PAIR_ACCEPT + AUTH_CHALLENGE + SESSION_ACCEPT;
-        assert_eq!(handshake, Duration::from_secs(250));
+        let first_pairing = HELLO_ACK + PAIR_ACCEPT + SESSION_REQUEST + SESSION_ACCEPT;
+        assert_eq!(first_pairing, Duration::from_secs(280));
         assert!(
-            handshake * 2 <= RETAIN_CIRCUIT_AFTER_LAST_USE,
-            "{handshake:?}"
+            first_pairing * 2 <= RETAIN_CIRCUIT_AFTER_LAST_USE,
+            "{first_pairing:?}"
+        );
+        let unattended = HELLO_ACK + AUTH_CHALLENGE + SESSION_ACCEPT;
+        assert!(unattended < first_pairing, "{unattended:?}");
+        assert!(
+            first_pairing + AUTH_CHALLENGE < RETAIN_CIRCUIT_AFTER_LAST_USE,
+            "{first_pairing:?}"
         );
     }
 
