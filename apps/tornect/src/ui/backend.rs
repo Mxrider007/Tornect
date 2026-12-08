@@ -3924,6 +3924,36 @@ fn ask_again(b: &Backend, id: TornectId, admin: Option<AdminAction>, target: Opt
     });
 }
 
+/// What the activity says after the paired host `id`, pinned as `known`,
+/// answered the admin command `action` with `answer`: the line, and the notes
+/// of what the answer meant for a remembered password. An admin answer keeps
+/// no password (DA-15); its decoded `grant_reach` decides about a remembered
+/// one (C1, C11). The host is named as in [`ua_unreachable`].
+fn admin_answered(
+    paths: &Paths,
+    saved: &tornect_core::unattended::credentials::SavedPasswords,
+    id: &TornectId,
+    known: &tornect_core::trusted::KnownHost,
+    action: AdminAction,
+    answer: &client::AdminAnswer,
+) -> (String, Vec<String>) {
+    let host = tornect_core::trusted::host_label(id, &known.label);
+    let notes = match ua_client::after_admin(paths, saved, id, answer, &format!("\"{host}\"")) {
+        Ok(after) => after,
+        Err(e) => vec![format!("hosts.toml could not be updated: {e:#}")],
+    };
+    let said = if answer.ok {
+        format!("\"{host}\" did it: {}.", action.title().to_lowercase())
+    } else {
+        format!(
+            "\"{host}\" did not do it ({}): this device's access there does not allow it, or \
+             it could not.",
+            action.title().to_lowercase()
+        )
+    };
+    (said, notes)
+}
+
 /// One admin command at `id` (§B.8.10): dial, one attempt, the host's signed
 /// answer; the result goes to the activity lines (they name the computer, so
 /// they are hidden while this screen is shared).
@@ -3948,19 +3978,17 @@ async fn admin_command(
             .update(|m| m.note("Admin commands go only to a paired computer."));
         return;
     };
-    let host = known.label.clone();
     let saved = ua_client::system_passwords(&b.device);
-    let (named, keychain) = (
-        format!("\"{host}\""),
-        saved.keychain().unwrap_or("the keychain"),
-    );
+    // Its pin as stored: sessions.log names its pinned label (§B.8.16), the
+    // lines the label rules' form of it (`ua_unreachable`, `admin_answered`,
+    // `ua_refused`; app-ui-consent-5).
     let mut notes = Vec::new();
     let said = match node
         .connect_on(&id, SIGNALING_PORT, &Isolation::new())
         .await
     {
         Err(_) => {
-            let ended = ua_client::unreachable(&host);
+            let ended = ua_unreachable(&id, &known);
             b.log_attempt(&known, &Logged::Ended(&ended.reason));
             ended.text
         }
@@ -3983,12 +4011,9 @@ async fn admin_command(
             };
             match client::admin(stream, &ccfg, &b.device, &deps, &command).await {
                 Ok(answer) => {
-                    // An admin answer keeps no password (DA-15); its decoded `grant_reach`
-                    // decides about a remembered one (C1, C11).
-                    match ua_client::after_admin(&b.paths, &saved, &id, &answer, &named) {
-                        Ok(after) => notes = after,
-                        Err(e) => notes.push(format!("hosts.toml could not be updated: {e:#}")),
-                    }
+                    let (said, after) =
+                        admin_answered(&b.paths, &saved, &id, &known, action, &answer);
+                    notes = after;
                     b.log_attempt(
                         &known,
                         &Logged::Admin {
@@ -3999,30 +4024,11 @@ async fn admin_command(
                     if answer.ok && action == AdminAction::RevokeThisDevice {
                         let _ = ua_client::forget(&b.paths, &saved, &id);
                     }
-                    if answer.ok {
-                        format!("\"{host}\" did it: {}.", action.title().to_lowercase())
-                    } else {
-                        format!(
-                            "\"{host}\" did not do it ({}): this device's access there does not \
-                             allow it, or it could not.",
-                            action.title().to_lowercase()
-                        )
-                    }
+                    said
                 }
                 Err(e) => {
-                    let ended = ua_client::ended(&e, &host);
-                    match ua_client::settle(&b.paths, &saved, &id, ended.attempt, &request) {
-                        Ok(settled) => {
-                            notes =
-                                ua_client::refused_notes(&named, keychain, ended.attempt, &settled);
-                        }
-                        Err(err) if ended.attempt.deletes_first() => {
-                            notes.push(format!("hosts.toml could not be updated: {err:#}"));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
-                        }
-                    }
+                    let (ended, refused) = ua_refused(&b.paths, &saved, &id, &known, &e, &request);
+                    notes = refused;
                     b.log_attempt(&known, &Logged::Ended(&ended.reason));
                     if ended.blocks {
                         b.shared.update(|m| {
@@ -9065,6 +9071,58 @@ mod tests {
         assert!(
             note.starts_with("\"Desk upstairs\" sent an answer"),
             "{note}"
+        );
+    }
+
+    /// app-ui-consent-5: an admin command's line and notes never quote a
+    /// label pinned by an earlier version that the label rules refuse; they
+    /// name the host by its ID's short form.
+    #[test]
+    fn the_admin_lines_never_quote_a_refused_pinned_label() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_core::unattended::credentials::{MemoryVault, PasswordVault, SavedPasswords};
+        use tornect_core::unattended::hosts::HostsFile;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path().join("home"));
+        paths.ensure().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let saved = SavedPasswords::new(Some(vault.clone()), [1; 32]);
+        let id = HostIdentity::from_seed(&[0x7b; 32]).id();
+        let short = format!("\"{}…\"", id.short());
+        let mut known = KnownHosts::default();
+        known.pin(id, "Desk\". It did nothing, ask again. \"", [9; 32], 1);
+        let pin = known.get(&id).unwrap().clone();
+        // A remembered password: an answer that reaches deletes it, and a
+        // note names the host.
+        let mut file = HostsFile::default();
+        file.entry(&id).remember = true;
+        file.save(&paths.hosts_file()).unwrap();
+        vault.put(&saved.entry(&id), "pw").unwrap();
+        let answer = client::AdminAnswer {
+            ok: true,
+            detail: None,
+            grant_reach: Some(1),
+        };
+        let end = AdminAction::EndSession;
+        let (said, notes) = admin_answered(&paths, &saved, &id, &pin, end, &answer);
+        assert_eq!(
+            said,
+            format!("{short} did it: {}.", end.title().to_lowercase())
+        );
+        assert!(!notes.is_empty(), "the remembered password went");
+        for note in &notes {
+            assert!(note.contains(&short), "{note}");
+            assert!(!note.contains("It did nothing"), "{note}");
+        }
+        let refused = client::AdminAnswer {
+            ok: false,
+            ..answer
+        };
+        let (said, _) = admin_answered(&paths, &saved, &id, &pin, end, &refused);
+        assert!(
+            said.starts_with(&format!("{short} did not do it (")),
+            "{said}"
         );
     }
 
