@@ -1004,8 +1004,8 @@ pub(crate) mod hot_key_mods {
 /// those within [`PAIR_WITHIN`] of a hook's report and makes at most one
 /// end of every [`PAIR_WITHIN`] of the rest, and ending sessions already
 /// ended ends nothing (the kill switch ends only armed sessions). A viewer
-/// gains nothing by it: injected keys do not auto-repeat, and a viewer
-/// could always send the chord again.
+/// gains nothing by it: it could always send the chord's key-down as often
+/// as it liked.
 #[cfg(any(windows, test))]
 pub(crate) fn hot_key_registrations(chord: Chord) -> Vec<(i32, u32)> {
     use hot_key_mods::{ALT, CONTROL, SHIFT, WIN};
