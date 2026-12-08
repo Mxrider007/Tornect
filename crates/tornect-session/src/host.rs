@@ -1361,7 +1361,7 @@ impl MediaHost {
             Some(Ok(Ok(source))) => source,
             Some(Ok(Err(e))) => {
                 tracing::warn!(error = %e, session = %session_id, "screen capture could not start");
-                return not_started(&mut wr, MediaEnd::Pipeline(reason::CAPTURE_FAILED)).await;
+                return not_started(&mut wr, MediaEnd::Pipeline(capture_reason(&e))).await;
             }
             Some(Err(e)) => {
                 tracing::warn!(error = %e, session = %session_id, "the capture backend failed");
@@ -2816,9 +2816,19 @@ enum PipelineError {
 impl PipelineError {
     fn reason(&self) -> u16 {
         match self {
-            Self::Capture(_) => reason::CAPTURE_FAILED,
+            Self::Capture(e) => capture_reason(e),
             Self::Encoder(_) => reason::ENCODER_FAILED,
         }
+    }
+}
+
+/// The reason a capture error is told to the viewer as: a locked screen and
+/// an unanswered dialog say what a person can do (capture-input-ffi-2).
+fn capture_reason(e: &CaptureError) -> u16 {
+    match e {
+        CaptureError::Locked => reason::HOST_LOCKED,
+        CaptureError::NotAnswered(_) => reason::NOT_ANSWERED,
+        _ => reason::CAPTURE_FAILED,
     }
 }
 

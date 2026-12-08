@@ -5,7 +5,9 @@
 //! The call sequence is the report's: `CreateSession`, `SelectDevices`
 //! (keyboard and pointer, persistence "until revoked" with the stored restore
 //! token), `SelectSources` (one monitor, the cursor embedded in the picture),
-//! `Start` (the dialog), then `OpenPipeWireRemote`. Input goes through the
+//! `Start` (the dialog), then `OpenPipeWireRemote`; before them, GNOME's lock
+//! screen is asked about, since a locked GNOME shares nothing
+//! (capture-input-ffi-2). Input goes through the
 //! `Notify*` methods; `ConnectToEIS` is never called, because once it is, every
 //! `Notify*` call fails (RemoteDesktop.xml 446–448).
 //!
@@ -59,6 +61,9 @@ const STEPS: u32 = 6;
 const CLIPBOARD_STEPS: u32 = 3;
 /// How long closing the session may take.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long the desktop's lock screen is asked about (before the start, and
+/// once more after one that failed).
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long one input call may take before it is given up.
 const INPUT_WAIT: Duration = Duration::from_secs(1);
 /// Input calls queued for the portal thread; one beyond that is dropped.
@@ -275,6 +280,7 @@ impl Portal {
         // `OpenPipeWireRemote` or two.
         let wait = setup.dialog_wait
             + RESTORE_GRACE
+            + LOCK_WAIT * 2
             + STEP_WAIT
                 * (STEPS
                     + 1
@@ -745,6 +751,15 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         }
         Err(_) => return Err(unavailable("the D-Bus session bus did not answer")),
     };
+    // A locked GNOME refuses remote access, restore token or not, and its
+    // portal says only "failed" (xdg-desktop-portal-gnome's
+    // `handle_create_session` answers response 2 and keeps mutter's "Session
+    // creation inhibited" for its own log): refused here, before any portal
+    // call, so the desktop shows nothing and the stored grant is not looked
+    // up (capture-input-ffi-2).
+    if screen_locked(&connection).await == Some(true) {
+        return Err(CaptureError::Locked);
+    }
     let remote = step(
         "RemoteDesktop",
         RemoteDesktop::with_connection(connection.clone()),
@@ -758,7 +773,7 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
     // A desktop without the clipboard's portal shares no clipboard; the
     // session goes on without one.
     let clipboard = if setup.clipboard {
-        step("Clipboard", Clipboard::with_connection(connection))
+        step("Clipboard", Clipboard::with_connection(connection.clone()))
             .await
             .inspect_err(|e| {
                 tracing::debug!(error = %e, "no clipboard portal; the session shares no clipboard")
@@ -767,11 +782,15 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
     } else {
         None
     };
-    let session = step(
+    let session = match step(
         "CreateSession",
         remote.create_session(CreateSessionOptions::default()),
     )
-    .await?;
+    .await
+    {
+        Ok(session) => session,
+        Err(e) => return Err(told(&connection, setup, e).await),
+    };
     match negotiate(setup, &remote, &screencast, clipboard.as_ref(), &session).await {
         Ok((reply, ready)) => Ok(Started {
             remote,
@@ -783,9 +802,56 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         }),
         Err(e) => {
             close(&session).await;
-            Err(e)
+            Err(told(&connection, setup, e).await)
         }
     }
+}
+
+/// Whether the desktop's lock screen is up: GNOME's `org.gnome.ScreenSaver`
+/// `GetActive`, which answers `true` exactly while gnome-shell's shield is
+/// up, and putting the shield up switches the shell to its `unlock-dialog`
+/// mode, which refuses remote access (gnome-shell `screenShield.js`
+/// `activate`; `docs/research/wayland.md` §7). A screen only dimmed, with the
+/// lock off, answers `false`. The call never starts the service: the name has
+/// a service file wherever gnome-shell is installed, and on a desktop that is
+/// not GNOME (or a test's private bus) asking would launch GNOME's helper.
+/// `None` where nothing answers in time: the start goes on, and the portal
+/// decides.
+async fn screen_locked(connection: &zbus::Connection) -> Option<bool> {
+    use zbus::proxy::{Builder, CacheProperties, MethodFlags};
+    let ask = async {
+        let saver: zbus::Proxy<'_> = Builder::new(connection)
+            .destination("org.gnome.ScreenSaver")
+            .path("/org/gnome/ScreenSaver")
+            .interface("org.gnome.ScreenSaver")
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        saver
+            .call_with_flags::<_, _, bool>("GetActive", MethodFlags::NO_AUTO_START, &())
+            .await
+    };
+    match tokio::time::timeout(LOCK_WAIT, ask).await {
+        Ok(Ok(active)) => active,
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
+/// A failed start, as it is told: [`CaptureError::Locked`] when the lock
+/// screen is up now (it came up during the start, so the desktop refused it
+/// or nobody could answer its dialog), `e` otherwise, and always for a
+/// session that is already over. What became of the restore token was
+/// settled before, by the start's own answer.
+async fn told(connection: &zbus::Connection, setup: &Setup, e: CaptureError) -> CaptureError {
+    let over = setup.cancel.as_ref().is_some_and(|cancel| *cancel.borrow());
+    if over || matches!(e, CaptureError::Locked) {
+        return e;
+    }
+    if screen_locked(connection).await == Some(true) {
+        tracing::debug!(error = %e, "the start failed while the desktop's lock screen is up");
+        return CaptureError::Locked;
+    }
+    e
 }
 
 async fn negotiate(
@@ -877,14 +943,11 @@ async fn negotiate(
             if let Some(file) = token_file {
                 forget_spent(file, token.as_deref(), read_from);
             }
-            return Err(unavailable(if matches!(answer, Dialog::Cancelled) {
-                "the session ended while the screen-sharing dialog was open".to_owned()
+            return Err(if matches!(answer, Dialog::Cancelled) {
+                unavailable("the session ended while the screen-sharing dialog was open")
             } else {
-                format!(
-                    "nobody answered the screen-sharing dialog within {} s",
-                    setup.dialog_wait.as_secs()
-                )
-            }));
+                CaptureError::NotAnswered(setup.dialog_wait)
+            });
         }
     };
     let started = match started {
@@ -2181,6 +2244,204 @@ mod tests {
                 "{ends:?}: {calls:?}"
             );
             assert_eq!(calls.last().map(String::as_str), Some("Session.Close"));
+        }
+    }
+
+    fn locking_bus(start_delay: Duration, start_response: u32) -> Option<FakeBus> {
+        FakeBus::start(Script {
+            start_delay,
+            start_response,
+            screen_saver: true,
+            ..Script::default()
+        })
+    }
+
+    /// capture-input-ffi-2: GNOME refuses remote access while its lock
+    /// screen is up, restore token or not, and its portal says only "failed"
+    /// (response 2, xdg-desktop-portal-gnome's `handle_create_session`). A
+    /// start on a locked screen is refused as [`CaptureError::Locked`]
+    /// before any portal call: no session, nothing shown, and the stored
+    /// grant is not looked up, so it still holds once someone has unlocked.
+    #[test]
+    fn fake_bus_a_locked_screen_is_refused_before_any_portal_call() {
+        for restored in [true, false] {
+            let Some(bus) = locking_bus(Duration::ZERO, 0) else {
+                return;
+            };
+            bus.lock_screen(true);
+            let dir = tempfile::tempdir().unwrap();
+            let token = dir.path().join("portal-restore-token");
+            if restored {
+                remember_token(&token, Some("old-token"));
+            }
+            let refused = Portal::open(bus_setup(&bus, Some(&token), false));
+            assert!(
+                matches!(&refused, Err(CaptureError::Locked)),
+                "{restored}: {refused:?}"
+            );
+            assert_eq!(bus.calls(), Vec::<String>::new(), "{restored}");
+            assert!(bus.lock_queries() > 0, "{restored}");
+            assert_eq!(
+                read_token(&token).as_deref(),
+                restored.then_some("old-token"),
+                "{restored}"
+            );
+            // Unlocked, the same start goes through.
+            bus.lock_screen(false);
+            let (portal, opened) = Portal::open(bus_setup(&bus, Some(&token), false)).unwrap();
+            drop(opened);
+            drop(portal);
+            assert_eq!(
+                read_token(&token).as_deref(),
+                Some(FRESH_TOKEN),
+                "{restored}"
+            );
+        }
+    }
+
+    /// A screen that locks while `Start` waits (the desktop then refuses it,
+    /// or nobody can answer its dialog) is told as [`CaptureError::Locked`],
+    /// not as a bare failure or an unanswered dialog; the token is treated
+    /// exactly as for any start refused or not answered (forgotten: the
+    /// lookup at `SelectDevices` took the grant away).
+    #[test]
+    fn fake_bus_a_screen_locked_during_the_start_is_told_as_locked() {
+        // (how long `Start` takes, its response, the dialog's wait)
+        let cases = [
+            (Duration::from_secs(2), 2, Duration::from_secs(10)),
+            (Duration::from_secs(30), 0, Duration::from_secs(2)),
+        ];
+        for (start_delay, response, dialog_wait) in cases {
+            for restored in [true, false] {
+                let Some(bus) = locking_bus(start_delay, response) else {
+                    return;
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let token = dir.path().join("portal-restore-token");
+                if restored {
+                    remember_token(&token, Some("old-token"));
+                }
+                let mut setup = bus_setup(&bus, Some(&token), false);
+                setup.dialog_wait = dialog_wait;
+                let open = std::thread::spawn(move || Portal::open(setup).err());
+                bus.wait_for("Start", |bus| {
+                    bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+                });
+                bus.lock_screen(true);
+                let failed = open.join().unwrap();
+                let case = format!("{response} {restored}");
+                assert!(
+                    matches!(failed, Some(CaptureError::Locked)),
+                    "{case}: {failed:?}"
+                );
+                assert!(!token.exists(), "{case}");
+                assert_eq!(
+                    bus.calls().last().map(String::as_str),
+                    Some("Session.Close"),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// Asking about the lock screen never starts a service: wherever
+    /// gnome-shell is installed `org.gnome.ScreenSaver` has a service file,
+    /// which a bus without the name (a desktop that is not GNOME) would
+    /// otherwise launch. Here a bus of its own carries such a file, whose
+    /// program leaves a mark: unanswered, the lock is unknown, at once, and
+    /// nothing was started.
+    #[test]
+    fn the_lock_screen_is_asked_without_starting_a_service() {
+        use std::io::BufRead as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let services = dir.path().join("services");
+        std::fs::create_dir(&services).unwrap();
+        let started = dir.path().join("started");
+        std::fs::write(
+            services.join("org.gnome.ScreenSaver.service"),
+            format!(
+                "[D-BUS Service]\nName=org.gnome.ScreenSaver\nExec=/usr/bin/touch {}\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        let config = dir.path().join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\
+                 <type>session</type><listen>unix:path={}</listen><servicedir>{}</servicedir>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+                dir.path().join("bus").display(),
+                services.display()
+            ),
+        )
+        .unwrap();
+        let spawned = std::process::Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let mut daemon = match spawned {
+            Ok(daemon) => daemon,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::env::var_os("TORNECT_FAKE_BUS").is_none() =>
+            {
+                return;
+            }
+            Err(e) => panic!("dbus-daemon runs (this test needs it on the PATH): {e}"),
+        };
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let asked = Instant::now();
+        let locked = runtime.block_on(async {
+            let bus = Bus::Address(address.trim().to_owned());
+            let connection = connect(&bus).await.unwrap();
+            screen_locked(&connection).await
+        });
+        let took = asked.elapsed();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        assert_eq!(locked, None);
+        assert!(took < LOCK_WAIT, "{took:?}");
+        assert!(
+            !started.exists(),
+            "asking started the screen saver's service"
+        );
+    }
+
+    /// A dialog nobody answers in time, on a screen that is not locked (or
+    /// a desktop that cannot say), is [`CaptureError::NotAnswered`], so the
+    /// viewer can be told to have someone answer it.
+    #[test]
+    fn fake_bus_an_unanswered_dialog_is_told_as_not_answered() {
+        for screen_saver in [true, false] {
+            let Some(bus) = FakeBus::start(Script {
+                start_delay: Duration::from_secs(30),
+                screen_saver,
+                ..Script::default()
+            }) else {
+                return;
+            };
+            let mut setup = bus_setup(&bus, None, false);
+            setup.dialog_wait = Duration::from_secs(1);
+            let failed = Portal::open(setup).err();
+            assert!(
+                matches!(failed, Some(CaptureError::NotAnswered(wait)) if wait == Duration::from_secs(1)),
+                "{screen_saver}: {failed:?}"
+            );
         }
     }
 

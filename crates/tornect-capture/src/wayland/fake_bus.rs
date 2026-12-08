@@ -3,7 +3,8 @@
 //! which calls a portal session makes in which order, and the clipboard's
 //! signals and pipes end to end. It answers `RemoteDesktop`, `ScreenCast`,
 //! `Session` and (unless told not to) `Clipboard`, and records every method
-//! call. The tests using it run with every `cargo test` (and so with `cargo
+//! call; on request also GNOME's `org.gnome.ScreenSaver`, whose lock screen
+//! the tests put up and take down. The tests using it run with every `cargo test` (and so with `cargo
 //! xtask verify`) wherever `dbus-daemon` is on the `PATH`, and pass without
 //! checking anything where it is not ([`FakeBus::start`] gives `None`);
 //! with `TORNECT_FAKE_BUS=1` set, a missing `dbus-daemon` fails them
@@ -45,6 +46,11 @@ pub(super) struct Script {
     /// Answer `Start` with results the caller cannot read (`devices` as a
     /// string): started at the desktop, an error here.
     pub(super) start_garbled: bool,
+    /// Serve GNOME's `org.gnome.ScreenSaver` (its `GetActive` answers
+    /// [`FakeBus::lock_screen`]'s last word, unlocked at first), as
+    /// gnome-shell does; without it the name is not on the bus at all, as
+    /// on a desktop that is not GNOME.
+    pub(super) screen_saver: bool,
 }
 
 impl Default for Script {
@@ -55,6 +61,7 @@ impl Default for Script {
             start_delay: Duration::ZERO,
             start_response: 0,
             start_garbled: false,
+            screen_saver: false,
         }
     }
 }
@@ -74,6 +81,10 @@ struct Record {
     selection: Vec<u8>,
     /// What each paste got, by serial.
     pasted: Vec<(u32, Vec<u8>)>,
+    /// What `org.gnome.ScreenSaver.GetActive` answers.
+    locked: bool,
+    /// How often it was asked.
+    lock_queries: usize,
 }
 
 type Shared = Arc<Mutex<Record>>;
@@ -158,6 +169,14 @@ impl FakeBus {
                         },
                     );
                 }
+                if script.screen_saver {
+                    builder = builder.name("org.gnome.ScreenSaver").serve_at(
+                        "/org/gnome/ScreenSaver",
+                        Saver {
+                            shared: Arc::clone(&shared),
+                        },
+                    );
+                }
                 builder.build().await
             })
             .unwrap();
@@ -184,6 +203,17 @@ impl FakeBus {
     /// The path of the session the portal made.
     pub(super) fn session(&self) -> String {
         lock(&self.shared).session.clone().expect("a session")
+    }
+
+    /// Put the lock screen up (`true`) or take it down, as
+    /// `org.gnome.ScreenSaver.GetActive` reports it from now on.
+    pub(super) fn lock_screen(&self, locked: bool) {
+        lock(&self.shared).locked = locked;
+    }
+
+    /// How often the lock screen's state was asked for.
+    pub(super) fn lock_queries(&self) -> usize {
+        lock(&self.shared).lock_queries
     }
 
     /// What `SelectionRead` answers from now on.
@@ -529,6 +559,19 @@ impl PortalSession {
 
     fn close(&self) {
         note(&self.shared, "Session.Close");
+    }
+}
+
+struct Saver {
+    shared: Shared,
+}
+
+#[interface(name = "org.gnome.ScreenSaver", crate = "ashpd::zbus")]
+impl Saver {
+    fn get_active(&self) -> bool {
+        let mut record = lock(&self.shared);
+        record.lock_queries += 1;
+        record.locked
     }
 }
 

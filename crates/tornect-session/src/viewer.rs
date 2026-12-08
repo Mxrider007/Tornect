@@ -866,6 +866,10 @@ pub fn media_reason(reason: u16) -> &'static str {
         r::PROTOCOL => "protocol error",
         r::ENCODER_FAILED => "the video encoder failed",
         r::TRANSPORT => "the session's transport policy forbids this path",
+        r::HOST_LOCKED => "the host's screen is locked; someone must unlock it at that computer",
+        r::NOT_ANSWERED => {
+            "nobody answered the screen-sharing question at the host; someone there must answer it"
+        }
         _ => "unknown reason",
     }
 }
@@ -1035,6 +1039,8 @@ mod tests {
             r::PROTOCOL,
             r::ENCODER_FAILED,
             r::TRANSPORT,
+            r::HOST_LOCKED,
+            r::NOT_ANSWERED,
         ];
         let words: Vec<&str> = codes.iter().map(|&code| media_reason(code)).collect();
         for (code, said) in codes.iter().zip(&words) {
@@ -1044,9 +1050,9 @@ mod tests {
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(distinct.len(), codes.len(), "{words:?}");
-        // The codes are 1 to 8, with no gap: anything beside them is unknown.
-        assert_eq!(codes.to_vec(), (1..=8).collect::<Vec<u16>>());
-        for code in [0, 9, u16::MAX] {
+        // The codes are 1 to 10, with no gap: anything beside them is unknown.
+        assert_eq!(codes.to_vec(), (1..=10).collect::<Vec<u16>>());
+        for code in [0, 11, u16::MAX] {
             assert_eq!(media_reason(code), "unknown reason");
         }
         assert_eq!(
