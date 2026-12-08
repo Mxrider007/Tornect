@@ -1822,7 +1822,7 @@ unlockable at autostart (canary entry), empty OS account password (detected — 
 cannot judge the strength of your OS password; unattended access is only as safe as it" (Tornect
 can detect only the empty case), idle-lock policy (`InactivityTimeoutSecs` /
 `askForPassword` / `lock-enabled`) + current lock state, console ownership, Tor self-connect,
-panic key bound, tray, administrator helper registered (r7, Windows, while an admin grant exists), indicator shown (r7, §B.1.1); red rows need "Enable anyway — it will not work until fixed"; ⑦ summary +
+panic key bound, tray, administrator helper registered (r7, Windows, while an admin grant exists), indicator shown (r7, §B.1.1); a red row needs the tick "Enable anyway — …", whose words say what the red rows do as last read (the gate rule of §B.8.14): a red capture, input, lock-state or console-owner row "unattended sessions are refused while the row "…" is red"; any other red row "the red row "…" does not stop unattended sessions"; a red panic key adds ", and while the panic key is unavailable it may end none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)", and one not yet known ", and the panic key may not end them (…)" (decision M1-146); ⑦ summary +
 stop-code card. Readiness re-runs at host start and every 10 min (macOS 15+ periodic
 screen-recording re-consent, Wayland token loss) ⇒ sticky in-app badge + `HOST_NOT_READY`.
 
