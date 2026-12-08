@@ -323,9 +323,12 @@ pub(in super::super) const REFUSING_ROWS: [&str; 4] =
 /// them: what its red rows do (§B.8.14; the integration review's
 /// enable-anyway-says-wont-work-for-non-gating-rows). A red row of
 /// [`REFUSING_ROWS`] refuses unattended sessions while it stays red; any
-/// other red row does not stop them, and a red panic key does not end them
-/// (`Unknown` may not). The rows are read again every ten minutes, so the
-/// words describe these rows, nothing later.
+/// other red row does not stop them, and a red panic key may end none of
+/// them: not "ends none", since on Windows the helper of an
+/// administrator-level session watches Ctrl+Alt+End itself and ends every
+/// session with the panic's reason, whatever the host's key does (the
+/// security review of integration-3). The rows are read again every ten
+/// minutes, so the words describe these rows, nothing later.
 #[must_use]
 pub(in super::super) fn enable_anyway(rows: &[(&'static str, Probe)]) -> String {
     let mut refusing = Vec::new();
@@ -370,7 +373,7 @@ pub(in super::super) fn enable_anyway(rows: &[(&'static str, Probe)]) -> String 
         let mut part = format!("the red {rows} {} {does} not stop {them}", titles(&others));
         let ending = match key {
             Some(Probe::Unknown) => Some("the panic key may not end them"),
-            Some(_) => Some("while the panic key is unavailable it ends none of them"),
+            Some(_) => Some("while the panic key is unavailable it may end none of them"),
             None => None,
         };
         if let Some(ending) = ending {
@@ -2872,15 +2875,19 @@ mod tests {
     /// review, enable-anyway-says-wont-work-for-non-gating-rows): a red
     /// capture, input, lock-state or console-owner row refuses unattended
     /// sessions; any other red row does not stop them, and with the panic key
-    /// unavailable the key ends none of them while Stop and `tornect panic`
-    /// do. It no longer says that nothing works until fixed.
+    /// unavailable the key may end none of them while Stop and `tornect
+    /// panic` do. It no longer says that nothing works until fixed. Nor does
+    /// it say that the key ends none (the security review of integration-3):
+    /// on Windows the helper of an administrator-level session watches
+    /// Ctrl+Alt+End itself and ends every session with the panic's reason,
+    /// whatever the host's own key does.
     #[test]
     fn a_red_row_needs_enable_anyway() {
         let failed = |name: &'static str| (name, Probe::Fail("not bound".to_owned()));
         const REFUSED: &str = "unattended sessions are refused while";
-        const KEY_DEAD: &str = "while the panic key is unavailable it ends none of them (Stop in the \
-                        sharing bar or the sharing indicator, or tornect panic in a terminal, \
-                        still does)";
+        const KEY_DEAD: &str = "while the panic key is unavailable it may end none of them (Stop in \
+                        the sharing bar or the sharing indicator, or tornect panic in a \
+                        terminal, still does)";
         // The rows; what the tick says; what it never says.
         type Case = (
             Vec<(&'static str, Probe)>,
@@ -2901,7 +2908,7 @@ mod tests {
                     "Enable anyway — the red row \"Panic key\" does not stop unattended sessions",
                     KEY_DEAD,
                 ],
-                &["will not work", "refused"],
+                &["will not work", "refused", "it ends none"],
             ),
             (
                 vec![("panic_key", Probe::Ok), failed("capture")],
