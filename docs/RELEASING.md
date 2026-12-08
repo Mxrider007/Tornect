@@ -65,7 +65,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
 ## Steps
 
 1. `git status` (clean); the advisory database, over the network:
-   `target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny fetch`; then the gate. On
+   `target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny fetch`; then the gate. The
+   gate's first check refuses a `rustc` or `cargo` other than the release `rust-toolchain.toml` pins
+   (1.96.1, its commit hash included) and a `RUSTUP_TOOLCHAIN` that names another toolchain; when it
+   passes it prints `toolchain: rustc and cargo 1.96.1, the release rust-toolchain.toml pins`
+   (decision M1-118). Run it without `+toolchain`, `RUSTUP_TOOLCHAIN` or a `rustup override`, with
+   rustup's `rustc` first on `PATH`: rustup reads `rust-toolchain.toml` by itself. On
    the build VM every heavy cargo command runs in its own transient scope, so that systemd-oomd can kill
    only the build:
    `systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo xtask verify`
@@ -75,8 +80,17 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    nasm, `zip`/`unzip`, binutils (`strip`, `readelf`, `objdump`), `gpg` + `gpgv`, cargo-deny with
    the fetched advisory database, the pinned rustup toolchain (its `rustc` component installs
    `share/doc/rust/COPYRIGHT-library.html`, the standard library's notices), and `curl` and the
-   network the first time (the tor-expert-bundles). First it runs the gate's `cargo deny
-   --offline check` and refuses to go on without an advisory database, or with one more than 7
+   network the first time (the tor-expert-bundles). Before it fetches or builds anything, and
+   again right before each platform's build, it refuses a compiler other than the pinned one,
+   exactly as the gate does (decision M1-118): `rustc -vV` (`$RUSTC_WRAPPER $RUSTC`, else the
+   `rustc` on `PATH`, run in the workspace) must report `rust-toolchain.toml`'s channel as
+   `release:` and that release's `commit-hash:` (`PINNED_COMMIT` in `xtask/src/toolchain.rs`),
+   `cargo -vV` the same release, and a set `RUSTUP_TOOLCHAIN` must be the channel or the channel
+   followed by `-` (rustup's own full name, `1.96.1-x86_64-unknown-linux-gnu`). For Windows it also
+   refuses an llvm-mingw `bin` that holds `rustc`, `rustdoc` or `cargo` (the Windows build puts that
+   `bin` first on `PATH`), when it finds llvm-mingw and again right before the Windows build. The
+   pin is checked before the refusals below, so a wrong compiler is named first. Then it runs the
+   gate's `cargo deny --offline check` and refuses to go on without an advisory database, or with one more than 7
    days old (review note I-2; `--allow-old-advisory-db` overrides that, and the release notes
    must then say so); it prints the database's age. It refuses to run with a
    `CARGO_PROFILE_RELEASE_*` variable set: `BUILD-INFO.txt`'s profile line is read from
@@ -140,8 +154,16 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
      looked for in the two lyrebird files pinned by SHA-256; audit finding B28), and writes
      `target/dist/tornect-<version>-<os>-x86_64.zip`, tested with `unzip -t`;
    - last, `target/dist/SHA256SUMS` over the zips of this run.
-3. Check: `cd target/dist && sha256sum -c SHA256SUMS`; read both `BUILD-INFO.txt` (the
-   `advisories` line names the database the release was checked against, and its age; the
+3. Check: `cd target/dist && sha256sum -c SHA256SUMS`; read both `BUILD-INFO.txt` (under
+   *Toolchain*, the `rustc` line must read `rustc 1.96.1 (31fca3adb 2026-06-26)` and the
+   `commit-hash:` line under it `31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd`, the release
+   `rust-toolchain.toml` pins: dist refused any other; in the Windows one, the llvm-mingw lines
+   name the release asset's SHA-256 as the pin's name only, not checked by dist, which checks
+   clang's version line, and list under "static files the link names, hashed by dist:" the SHA-256
+   of the nine files `LLVM_MINGW_LINKED` names: `crt2.o`, `crtbegin.o`, `crtend.o`, `libc++.a`,
+   `libmingw32.a`, `libmingwex.a`, `libmsvcrt.a`, `libunwind.a` and
+   `lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a`, recorded, not compared with known
+   values; the `advisories` line names the database the release was checked against, and its age; the
    `ignored` lines name each advisory `deny.toml` ignores, with its reason) and the first lines of
    both `THIRD_PARTY_LICENSES.txt`. dist's last lines repeat the database and the ignores for the
    release notes. The Linux `BUILD-INFO.txt`'s `newest versions` line names the oldest glibc the
