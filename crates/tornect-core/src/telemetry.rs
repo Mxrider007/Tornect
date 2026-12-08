@@ -283,7 +283,8 @@ pub struct PurgedLogs {
     pub purged: usize,
     /// Daily log files that could not be deleted or emptied (one an
     /// antivirus holds on Windows, a folder this account may not change):
-    /// they are still there.
+    /// they are still there. A file another process deleted first, between
+    /// the listing and the removal, is in neither count.
     pub failed: usize,
 }
 
@@ -320,18 +321,32 @@ pub fn purge_log_files(dir: &std::path::Path) -> PurgedLogs {
             continue;
         }
         let path = entry.path();
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_REMOVAL.with(std::cell::Cell::get) {
+            hook(&path);
+        }
         let done = if name == today {
-            daily::empty(&path).is_ok()
+            daily::empty(&path)
         } else {
-            std::fs::remove_file(&path).is_ok()
+            std::fs::remove_file(&path)
         };
-        if done {
-            purged.purged += 1;
-        } else {
-            purged.failed += 1;
+        match done {
+            Ok(()) => purged.purged += 1,
+            // Another process deleted it first (its prune at a change of
+            // day): gone, as wanted, but not by this call.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => purged.failed += 1,
         }
     }
     purged
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Run by [`purge_log_files`] on a file's path just before it deletes or
+    /// empties it: where a test plays another process that got there first.
+    static BEFORE_REMOVAL: std::cell::Cell<Option<fn(&std::path::Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The daily log file in `dir` ([`LogOptions::file_dir`]), or why it could
@@ -946,6 +961,40 @@ mod tests {
                 failed: 2
             }
         );
+    }
+
+    /// The security review of followups-b3, note 6: a day's file another
+    /// process deleted first (its prune at a change of day) between the
+    /// listing and the removal is gone, as Rotate ID wants it, and is not
+    /// counted as one the user must delete by hand; nor as one this call
+    /// deleted. Today's file, which is emptied rather than deleted, the same.
+    #[test]
+    fn a_log_file_another_process_deleted_first_is_not_counted_as_failed() {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                BEFORE_REMOVAL.with(|hook| hook.set(None));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let today = daily::file_name(time::OffsetDateTime::now_utc().date());
+        for name in ["tornect.2026-11-01.log", today.as_str()] {
+            std::fs::write(logs.join(name), "a day\n").unwrap();
+        }
+        BEFORE_REMOVAL.with(|hook| {
+            hook.set(Some(|path| std::fs::remove_file(path).unwrap()));
+        });
+        let _clear = Clear;
+        assert_eq!(
+            purge_log_files(&logs),
+            PurgedLogs {
+                purged: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 0);
     }
 
     /// Audit core-storage-6 (g): a log file that cannot be opened (here its
