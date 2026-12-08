@@ -1161,8 +1161,8 @@ these nine) and 109 that change only documents (8 inside reviewed ranges, 101 re
 the commits of groups r2-ui, linux-host-1 and integration-1 were read by their own groups' reviews (above); the
 integration review read group r2-ui's merged code where it meets its themes at `9a2aa8cb`, and at `ff91ed42` group
 linux-host-1's merged code, the merge `7bd8af2f` and `4c74489c`, and the plan's and the decisions' commits since
-slice.2 as one diff (to `6dbfb840`). No review has read: `bf7d9f44`, `7b451860` and `6154ce8d` (xtask's tests of the
-release documents) and `0bc9b117` (`tests/live/upgrade-check.py`), none in the zips; the merge `751f1e1f` (the
+slice.2 as one diff (to `6dbfb840`). No review has read: `bf7d9f44`, `7b451860`, `6154ce8d` and `f8409463` (xtask's tests of
+the release documents) and `0bc9b117` (`tests/live/upgrade-check.py`), none in the zips; the merge `751f1e1f` (the
 group's reviews read its commits on the lane); and the documentation commits after `ff91ed42` that change the plan
 or the decisions, `5a4c3a5b` and `9934d574` (decision M1-141), `685e8211` and `4da8bb1e` (the plan and decision M1-142
 for group integration-1, and the third part's corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
