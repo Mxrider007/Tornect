@@ -191,7 +191,17 @@ deleting their setup pain (pairing PINs on a web UI, port forwarding, VPNs).
    recoverable *Locked* state (`HOST_NOT_READY{locked}` / `BYE{HOST_LOCKED}`, §B.8.8)
    and says so in the client copy (that "<host>" is offline, asleep or locked); Tornect cannot
    wake or unlock it; KDE/wlroots lock behaviour is unverified (`NEEDS-DEVICE`).
-   (docs/research/wayland.md §7)
+   (docs/research/wayland.md §7) As built since 2026-12-08 (decision M1-136, the pre-beta audit's
+   finding capture-input-ffi-2): xdg-desktop-portal-gnome answers a refused `CreateSession` with
+   response 2 and no text, so the host does not read "Session creation inhibited"; before any
+   portal call it asks GNOME's `org.gnome.ScreenSaver` `GetActive` (no auto-start, at most 2 s),
+   which is true while the lock screen is up, and GNOME puts it up when the screen blanks for
+   idleness even with automatic lock off (read in gnome-shell's sources). A locked or blanked host refuses the media `Bind` with
+   reason 9 (`HOST_LOCKED`, "locked or asleep"), makes no portal call and keeps its grant; a
+   screen-sharing dialog nobody answered ends with reason 10 (`NOT_ANSWERED`). The unattended
+   gate does not read the lock yet: `HOST_NOT_READY{locked}` is not sent, so a grant holder is
+   accepted and refused at the media bind. Desktops without `org.gnome.ScreenSaver` (KDE,
+   wlroots) are not detected. The live behaviour: NEEDS-DEVICE(gnome-wayland).
 
 ---
 
@@ -523,7 +533,13 @@ only right after "Allow as administrator…" is clicked.
   UNVERIFIED by name, the "authority changed" semantics are UNVERIFIED, and "current session" depends on the process
   context the app runs in (NEEDS-DEVICE(gnome, kde) under XDG autostart, §B.1.1). It only makes the local person type a
   password again: the Linux help discloses it and never describes it as enforcement. Not reachable: a `sudo` credential
-  cached in an open terminal (stated in the Linux help).
+  cached in an open terminal (stated in the Linux help). As built since 2026-12-08 (decision M1-137, the pre-beta
+  audit's finding platform-linux-ipc-1): the revocation names the host process's own logind session, whatever its type,
+  and the user's `Display` session, each once, and looks them up again at every revocation; logind elects a text session
+  as `Display` for a user with nothing graphical, so only a process in no session, of a user with no display session, is
+  told that the approvals could not be cleared. That the display session's approvals are cleared for a host started
+  from SSH or a text console: NEEDS-DEVICE(gnome-wayland). The revocation has no time limit (a low of the integration
+  security review of 2026-12-08, open).
 
 Platform truth: the per-session UAC helper path, the standard-account credential path (the helper then runs as the
 administrator whose password was typed, on the user's desktop), WGC/GDI capture of elevated windows at medium integrity
@@ -1839,7 +1855,10 @@ Ctrl+Alt+End) ends any session and, if it was unattended, suspends that grant; p
 within 2 s** ⇒ master off (persisted) + toast (hold-to-disable is NEEDS-DEVICE where key-up is
 unavailable). A press is detected from physical events only (Windows low-level hook filtering
 `LLKHF_INJECTED`; macOS `CGEventTap` with source-PID filter; Wayland GlobalShortcuts portal bound
-in the wizard, readiness row "Panic key: bound / unavailable"). On Windows the chord is also a
+in the wizard, readiness row "Panic key: bound / unavailable"). On Linux each of the portal's two
+steps (the session, then `BindShortcuts`) waits at most 60 s; then the portal session is closed and
+the key stays unbound ("unavailable") until the host is started again, and the terminal host says
+at start that it asks (decision M1-138). On Windows the chord is also a
 system hot key (`RegisterHotKey`, both hosts), which injected keys may fire. It is an **end-only
 path**: alone it ends every session as Stop does (`BYE{USER}`); it is never a press and never
 counts toward the second one; it suspends no grant and never turns unattended access off. The
