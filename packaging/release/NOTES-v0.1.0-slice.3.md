@@ -2,10 +2,13 @@
      The notes of v0.1.0-slice.3, the beta (docs/RELEASING.md step 4a; the title on the release page says "beta", the tag
      keeps its form). Written 2026-12-08 for the tree of main at 5b863474, and brought up to date the same day for
      groups followups-b3 and tor and the serde_json update (merged by 7a81c31a, 73857aed and 5f39ce7b), for
-     ee887049, and for groups r2-host-cli-1 and r2-ui (merged by 130f77a9 and 9a2aa8cb). The beta holds the groups
-     merged up to 9a2aa8cb. Groups linux-host-1 and followups-b4 (in work) and r2-host-cli-2 and linux-host-2 (not
-     started) come after the beta; these notes describe the tree without them (if linux-host-1 or followups-b4 is
-     through its reviews before the tag after all, a small documentation pass adds it).
+     ee887049, for groups r2-host-cli-1 and r2-ui (merged by 130f77a9 and 9a2aa8cb), and for group linux-host-1
+     (merged by 7bd8af2f, whose one conflict was resolved by hand) and the first two parts of the integration security
+     review. Pending when this was written: groups integration-1 and integration-2, which answer the integration
+     review's two medium findings, were in work, and the beta waits for both (a later documentation pass adds them);
+     group followups-b4 was in its reviews and enters the beta only if it is through them in time (until a pass says
+     otherwise, these notes describe the beta without it); groups r2-host-cli-2 and linux-host-2 were not started and
+     come after the beta.
      Before publishing (each is a row of docs/VERIFICATION.md, docs/notes/m2-state.md or docs/notes/decisions.md):
      - the greps of docs/RELEASING.md step 2 print nothing on the release commit: no @@ in README-release.md, which
        the zips carry as committed, and no TODO-GROUPS comment in this file (the xtask test
@@ -20,24 +23,20 @@
        (Gate, Windows lint, the native Windows tests, macOS allowed to fail): the Windows test
        keystore::tests::first_run_identity_is_created_once_under_contention, which failed since d8dada4b, has its fix
        merged (7a81c31a, group followups-b3) and passed in CI run 48044083470 of the trial branch ci/main-next and in
-       run 48057413884 of main, pushed at 560f4666 on 2026-12-08; the trial runs 48061245383 (41caaaf8) and
-       48064099552 (9a2aa8cb) were running when these notes were brought up to date, and the ledger takes their
-       results; if the release commit fails a job, the notes say so where @@CI_RUN@@ stands, and in *Known limitations*;
-     - the integration security review over the merged whole, which ran in two parts: four themes (files and locks;
-       the host from HELLO to SESSION_ACCEPT; the Linux host, the direct path and Tor; the release path and the
-       commits no review has read) on a snapshot of main at 41caaaf8, and two themes (the Windows host; the window's
-       consent sheets and labels after the last two groups) on a snapshot at 9a2aa8cb; its verdict and the commits it
-       read (whether it read the documentation commits feb2b9b7 and ae6a03f8 among them, and d5b32d7a, the plan's §B.3
-       amendment, and 9be65b7d, decisions M1-124 to M1-127, of the documentation pass on branch docs/slice3-p3), and
-       the code commits after it that no review read; drop from *Security reviews*' "Not reviewed" list every commit
-       that review read; add the documentation commits of docs/slice3-p4 (this pass: every commit but bf7d9f44, which
-       is code: xtask's test of the release documents, not in the zips, named beside 1143d994 among the code commits
-       no review has read) and of later documentation passes, once merged, to its documentation-only list, and name
-       d5b32d7a and 9be65b7d beside feb2b9b7 and ae6a03f8 as documentation commits that need a review if that review
-       did not read them, and so the plan's and the decisions' commits of docs/slice3-p4 (00d02af4, the plan's
-       changes for groups r2-host-cli-1 and r2-ui, §B.8.6.4 and §B.8.13 among them; 90ecb0c7, decisions M1-128 to
-       M1-135; and this pass's later corrections of both), which the review's snapshots at 41caaaf8 and 9a2aa8cb
-       cannot hold (the body names them so; if the merge of docs/slice3-p4 changed their hashes, name the new ones);
+       the runs of main since (48057413884 at 560f4666, 48075253815 at 9a2aa8cb, 48082158417 at 8715d8d9); the
+       trial run 48093573633 on 7bd8af2f (main with group linux-host-1) was running when these notes were brought up
+       to date, and the ledger takes its result; if the release commit fails a job, the notes say so where @@CI_RUN@@
+       stands, and in *Known limitations*;
+     - the integration security review: its first two parts (four themes on a snapshot of main at 41caaaf8, two at
+       9a2aa8cb) are recorded in *Security reviews* and *Known limitations*; its two medium findings must be closed by
+       the merges of groups integration-1 and integration-2, and a later documentation pass records them; its last
+       part reads the final merges before the tag: group linux-host-1's merge with the other Linux groups, the merges
+       of groups integration-1 and integration-2 against the themes files-locks and windows-host, and the merge
+       7bd8af2f, whose conflict in apps/tornect/src/host.rs (start_panic_key) was resolved by hand; that part fills
+       @@INTEGRATION_REVIEW@@ and @@NOT_REVIEWED_LATER@@ (below); add every later documentation commit, once merged,
+       to *Security reviews*' documentation-only list, and name there any that changes the plan or the decisions
+       beside 00d02af4, b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed and f2cac9d1 (if a merge changed these hashes, name the
+       new ones);
      - `cargo xtask dist` at that commit, both platforms, clean tree, with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
      - the live checks with the release's own Linux binary before the tag: the live STUN check, the parts of step B12
@@ -55,9 +54,9 @@
        @@GATE_RESULT@@ (cargo xtask verify on the release commit on the build VM: its "toolchain:" line, the cargo deny
        line with the database, the test counts and the last line, or where it stopped),
        @@CI_RUN@@ (the CI run of the release commit: its number, and per job the result and counts: Gate (Linux),
-       Lint (Windows gnullvm), Test (Windows, native msvc) with every failing test named, Test (macOS); the sentence
-       before it names the runs before the release commit: 48057413884 on main at 560f4666, and the trial runs
-       48061245383 (41caaaf8) and 48064099552 (9a2aa8cb) with the results the ledger records for them),
+       Lint (Windows gnullvm), Test (Windows, native msvc) with every failing test named, Test (macOS); the sentences
+       before it name the runs before the release commit, and the result of the trial run 48093573633 on 7bd8af2f
+       goes in from the ledger once it is known),
        @@SMOKE_LINUX@@ (step 4's Linux lines from the unpacked zip: --version, id, doctor's tor: and direct-connection
        lines, the polkit file present),
        @@SMOKE_WINE@@ (step 4's Windows lines under Wine: --version, id, doctor, the --home refusal outside the
@@ -69,14 +68,15 @@
        dev VM", parts (1) to (4), with the release's Linux binary: the lines they ask for, or what did not run),
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
-       @@INTEGRATION_REVIEW@@ (the integration security review: its date, the range it read and its verdict, and
-       whether it read feb2b9b7, ae6a03f8, d5b32d7a, 9be65b7d, 00d02af4 and 90ecb0c7 (and the later corrections of the
-       plan and the decisions on docs/slice3-p4) and ran the plan's §B.8.16 checklist against them),
-       @@NOT_REVIEWED_LATER@@ (the code commits after 5b863474 up to the release commit that no security review read,
-       by hash, beyond ee887049, 1143d994, bf7d9f44, 2ae1b1f7 and 41caaaf8, which the text before it names, or
-       "none";
-       documentation-only commits
-       named as such),
+       @@INTEGRATION_REVIEW@@ (the integration security review's last part: its date, the merges and commits it read,
+       its verdict, whether it read the hand-resolved merge 7bd8af2f, and whether it read the documentation commits
+       that change the plan or the decisions (feb2b9b7, ae6a03f8, d5b32d7a and 9be65b7d before 41caaaf8; 00d02af4,
+       b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed, f2cac9d1 and any later one) and ran the plan's §B.8.16 checklist
+       against them),
+       @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit: the code commits by hash,
+       a merge resolved by hand, and the documentation commits that change the plan or the decisions; and, if the last
+       part did not read them, the merge 7bd8af2f's resolution, bf7d9f44 and the plan's and the decisions' commits
+       the text before it names; or "none"; documentation-only commits named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
        its number and per job what it printed, put in with gh release edit --notes-file, as was done for slice.2);
        grep '@@' <notes.md> prints nothing before the copy is published;
@@ -146,13 +146,16 @@ followups-b3 (lows of the review of group followups-b2: the log file and the key
 (a stranger's hold on the host's rendezvous slots, the remembered bridge, the Tor listener's lines); the update of
 serde_json for three advisories of 2026-12-08; group r2-host-cli-1 (the STUN-name retry, the 8 s punch window, a
 vanished viewer's attended reconnect, a question nobody was asked told apart from a refusal, and a command that lifts a pairing
-ban); and group r2-ui (the escape chord on other keyboard layouts, the names a host declares, padded file names, the
-window's republishing state, the banner's level).
+ban); group r2-ui (the escape chord on other keyboard layouts, the names a host declares, padded file names, the
+window's republishing state, the banner's level); and group linux-host-1 (a locked or blanked GNOME host and an
+unanswered screen-sharing dialog told as such, the polkit revocation's sessions, the Linux panic key's bind bounded to
+a minute, the re-authentication refusal told whole, the portal session's end and Revoke), whose merge into `main` had
+one conflict resolved by hand that no reviewer has read (*Security reviews*).
 Each group of 2026-12-06 to 2026-12-08 was written by an author, then read by a security reviewer and by a second
 reviewer who took each fix away to see its test fail, then corrected where they blocked something
 (`docs/VERIFICATION.md`, sections *The second build VM's fix groups*, *The fix groups merged into `main` on
-2026-12-08*, *The groups followups-b3 and tor, and the serde_json update* and *The groups r2-host-cli-1 and
-r2-ui*). "VERIFIED (unit)" below means unit, property and in-process tests on the build VM; **nothing in this
+2026-12-08*, *The groups followups-b3 and tor, and the serde_json update*, *The groups r2-host-cli-1 and
+r2-ui* and *Group linux-host-1*). "VERIFIED (unit)" below means unit, property and in-process tests on the build VM; **nothing in this
 section has been run between two machines, by a person at a real desktop, or on a Windows desktop**, and a fix for
 Windows has run on Windows at most in CI's tests (*What works live*).
 
@@ -181,6 +184,9 @@ Windows has run on Windows at most in CI's tests (*What works live*).
 | **Direct connections: the punch window and the STUN names.** A session that cannot connect directly now goes over Tor after up to **8 s** instead of 4 s (`network.punch_timeout_ms`). A `config.toml` written by slice.2 holds `punch_timeout_ms = 4000`; this version reads exactly 4000 as the new 8 s default, and writes 8000 the next time it saves its settings; to keep a short window on purpose, set another value (for example 3999). The viewer's `direct path given up` line now also says when the host's candidates came (`tor_trip_ms`, `host_candidates_ms`, `srflx_in`, `late_candidates`) and how many STUN server names could not be resolved (`stun_no_name`), still with no address. While none of those names has answered, Tornect asks again after 30 to 60 s instead of 10 minutes, and each session looks the names up itself until one answers (premortem-e2e-8, premortem-e2e-10; decisions M1-128, M1-129) | VERIFIED (unit) 2026-12-08; between two machines NEEDS-DEVICE |
 | **The host: nobody asked is not a refusal, a ban can be lifted, a vanished viewer's device can reconnect.** `tornect host` with stdin or stderr not a terminal says at start which one ("warning: stdin is not a terminal, so this host answers pings only: nobody here can be asked, so every pairing and session request is refused as unanswered …"), answers every request as unanswered and counts none toward a ban; `tornect connect` on the other side reads "Nobody answered the pairing request on the host in time.". A request the window takes down (Stop, the panic key, another session going live) is answered "busy" and not counted either: only a person's No counts. The start of a ban is written to the host's log at WARN, then at most once an hour per device. `tornect devices --clear-refusals all` (or a device's fingerprint in place of `all`) lifts bans: stop the host first; in a home with unattended access the command needs the home's log key to be readable, otherwise it refuses and changes nothing. An attended request from a device whose live sessions on the host are all its own attended ones (a viewer that vanished), while no other session is being accepted, ends them, then asks as for any request; an attended request never ends the device's unattended session (app-cli-host-1, app-ui-consent-2, premortem-e2e-6 fixed, premortem-e2e-7 partly; decisions M1-130 to M1-132) | VERIFIED (unit and state-machine harness) 2026-12-08; `--clear-refusals` live on a test home without unattended access (*What works live*); a vanished viewer's reconnect over Tor and a host without a terminal live NOT RUN; on Windows NEEDS-DEVICE(windows) |
 | **The window: the escape chord, names, file names, republishing, the banner.** Ctrl+Alt+Shift+M fires on the physical M key with a keyboard layout of another script (Russian, Greek, …), and on AZERTY on the key labelled M. A name the other computer declares is shown, and pinned, only if the label rules accept it (no quotation mark, no middle dot, not three device words); otherwise the first 8 characters of its ID and "…" stand in, also for a name that slice.2 pinned. The picture window's toolbar quotes the host's name after the route and the mode, cut to 24 characters, and so do its help line and pause note. A file name padded with blanks is stored with one space for each run, and Tornect's file rows keep its extension in sight. Once this computer's ID was reachable, Home says "Tor is republishing this ID; connections usually still arrive" where it said "Publishing…". The sharing banner draws "as administrator" whole, at the start of its second line (app-ui-consent-4, app-ui-consent-5, session-services-3 fixed, premortem-e2e-5 the window's half; decisions M1-133 to M1-135) | VERIFIED (unit, egui harness) 2026-12-08; a real keyboard, a real republishing and the banner on a Windows host NEEDS-DEVICE |
+| **Linux (GNOME): a locked or blanked host, and a dialog nobody answers.** Before it asks the desktop for anything, the host asks GNOME whether its lock screen is up (`org.gnome.ScreenSaver`); GNOME puts it up when the screen blanks for idleness, even with automatic lock off. A locked or blanked host then shows no dialog, keeps its grant and refuses the picture: this version's viewer says "the host's screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)", and the host's terminal and window say "screen sharing did not start: " with the same words. A screen-sharing dialog nobody answered in its 75 s ends with "nobody answered the screen-sharing question at the host; someone there must answer it (reason 10)". Other desktops are not asked (capture-input-ffi-2; decision M1-136) | VERIFIED (unit, the fake portal on a private D-Bus) 2026-12-08; GNOME's answer read live on the build VM's unlocked desktop (*What works live*); a locked or blanked host at the GNOME desktop NEEDS-DEVICE(gnome-wayland) |
+| **Linux: the panic key's question, polkit's remembered approvals, the missing policy file.** `tornect host` on Linux says at start "asking the desktop to let Tornect watch the panic key Ctrl+Alt+End; if it shows a dialog, answer it there: until then the key does nothing"; each of the desktop's answers is waited for at most 60 s, then the key stays unbound ("Panic key: unavailable", and the terminal's warning) until Tornect is started again (platform-linux-ipc-3; decision M1-138). A Control session clears polkit's remembered approvals in the host's own login session and in the user's display session, so a host started over SSH or from a text console clears the desktop's too (platform-linux-ipc-1; decision M1-137). Without polkit's policy file, `tornect unattended` now shows the whole instruction, "polkit action `org.tornect.…` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit", and a machine where polkit is not running says "polkit is not running on this host: …" (decision M1-140) | VERIFIED (unit) 2026-12-08; the revocation and the missing-policy message also against the build VM's own polkit (*What works live*); the desktop's panic-key dialog and a host started over SSH or from a text console NEEDS-DEVICE(gnome-wayland) |
+| **Linux: the desktop grant, after the review of the portal update.** Revoke also deletes a leftover `portal-restore-token.tmp`, and waits for a start that is settling the grant; a screen-sharing session that GNOME closes while it starts is seen as soon as the start returns; only the desktop's portal itself can end a sharing session, so a program on the session bus that sends the portal's "closed" signal is ignored (notes c, d and f of the security review of the portal update of 2026-12-07; decision M1-139) | VERIFIED (unit, the fake portal on a private D-Bus) 2026-12-08; at the GNOME desktop NEEDS-DEVICE(gnome-wayland) |
 
 ### Dependency updates and the advisories they answer
 
@@ -235,12 +241,14 @@ given to a second reviewer to refute (decision M1-104; `docs/audit/2026-12-05/RE
 findings: 0 critical, 0 high, 17 medium, 54 low and 16 informational**, one of which the second reviewer refuted;
 26 were marked "fix before the beta". Where they stand on 2026-12-08, counted from the "Where it stands" column of
 that README's 87 finding rows by the words each cell starts with (premortem-e2e-3, "the same defect as
-session-media-1: **fixed**", counted as fixed): **36 fixed, 9 partly fixed, 6 done** (closed by the dependency
-updates, or by the fix of the same defect under another id), **13 planned, 16 put off, 4 to disclose, 2 not fixed,
-1 refuted** (counted again after groups r2-host-cli-1 and r2-ui, the same way: premortem-e2e-8, -10 and -6,
-app-cli-host-1, app-ui-consent-2, -4 and -5 and session-services-3 fixed, premortem-e2e-7 and -5 partly fixed). "Fixed" there means its author reported a test that failed before the change and passes after it,
+session-media-1: **fixed**", counted as fixed): **39 fixed, 9 partly fixed, 6 done** (closed by the dependency
+updates, or by the fix of the same defect under another id), **10 planned, 16 put off, 4 to disclose, 2 not fixed,
+1 refuted** (counted again after group linux-host-1, the same way, by a script reading each row's last cell:
+capture-input-ffi-2, platform-linux-ipc-1 and -3 fixed; after groups r2-host-cli-1 and r2-ui, premortem-e2e-8, -10
+and -6, app-cli-host-1, app-ui-consent-2, -4 and -5 and session-services-3 fixed, premortem-e2e-7 and -5 partly
+fixed). "Fixed" there means its author reported a test that failed before the change and passes after it,
 on the build VM: it does not mean it ran on the platform the finding is about (a Windows fix is NEEDS-DEVICE until
-a Windows desktop runs it). The 13 planned findings are not fixed in the tree these notes describe; two of them,
+a Windows desktop runs it). The 10 planned findings are not fixed in the tree these notes describe; two of them,
 premortem-windows-5 and -6, ask for texts in the zipped README, which `README-release.md` of this pre-release
 carries (its section *Windows*). Every finding marked "to disclose" or "put off", and the planned ones a tester can
 meet, are under *Known limitations*.
@@ -300,6 +308,10 @@ decisions against the code) was not checked again.
   "it could not be copied.".
 - The Wayland grant's token file keeps its name, contents and mode, so slice.2 reads it; it is now written as
   `portal-restore-token.tmp` and renamed, and a host killed between the two steps can leave the `.tmp`.
+- A host on this pre-release refuses a picture with two new reasons, 9 (its screen is locked or asleep) and 10
+  (nobody answered its screen-sharing question). A slice.2 viewer shows them as "the host refused the media stream:
+  unknown reason (reason 9)" or "(reason 10)" (read from slice.2's code, not run against the old binary). Revoke on
+  this build also deletes the `portal-restore-token.tmp` that a slice.2 host can leave.
 - Leftover temporary secret files of an interrupted write (this build's and slice.2's) are removed when Tornect
   opens its keystore, `tornect doctor` included, once they are older than a minute.
 - To move a copy that slice.2's `tornect install` installed to this build, run `tornect uninstall`, then
@@ -338,6 +350,7 @@ desktop.
 | The three live Tor tests with group tor's fixes, on its own branch: `3 passed; 0 failed`, every client of the backpressure test served (`0 Tor-side connect failure(s) retried`), port 4003 destroying the circuit and its streams, pings 382, 382 and 402 ms; again on the head of its follow-ups (`3 passed; 0 failed`) | live over Tor, 2026-12-08, the second build VM (not on a merge) |
 | The gate's refusal of another compiler: `RUSTUP_TOOLCHAIN=1.96.0 cargo xtask verify` stopped before any step, naming Rust 1.96.0 and issue 158206 | live, 2026-12-08, the second build VM |
 | `tornect devices --clear-refusals` on a test home with two hand-written ban records, with the build of group r2-host-cli-1's lane before its review's fixes (a home without unattended access, so its lines carry no tag): a fingerprint it did not know listed the two devices with refusals counted (one refused, one not) and exited 1; `all` printed "Cleared the pairing refusals of 2 device(s); …" and wrote two chained `pair_rejected` lines with `REFUSALS_CLEARED`; a second `all` printed "No device is refused or has refusals counted here: nothing to clear." | live, 2026-12-08, the second build VM (not on a merge) |
+| Group linux-host-1's checks against the build VM's own desktop and polkit: `org.gnome.ScreenSaver` `GetActive` answered "b false" on the unlocked GNOME 50.1 session, and `org.freedesktop.ScreenSaver` refused that call; the gjs helper that owns `org.gnome.ScreenSaver` was started at login, 5 s after gnome-shell, at the request of gsd-usb-protection; `live_polkit_revocation` passed against the real polkit (on `007ebb12`, before the group's last change to the revocation; it raises no dialog); the gate's polkit test printed "polkit reported: polkit action `org.tornect.grant` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit" | live, 2026-12-08, the second build VM (not on a merge; nobody locked the screen or answered a dialog) |
 | This release's Linux zip, unpacked: @@SMOKE_LINUX@@ | the release run (`docs/RELEASING.md` step 4) |
 | The live STUN check on this release's commit: @@LIVE_STUN@@ | the release run, on the build VM |
 | The live checks of step B12, of the review of step B11 and checkpoint A22's four one-VM parts with this release's Linux binary, two homes on the build VM: @@LIVE_B12@@ | the release run, on the build VM |
@@ -387,24 +400,27 @@ stopped at the advisory check again; macOS 2920 passed, 46 failed (the same 46),
 12 ignored); macOS 2945 passed, 44 failed, 11 ignored. `main` was pushed at `560f4666` on 2026-12-08, and run
 48057413884 of that push succeeded too: the Linux gate green (3168 passed, 0 failed, 26 ignored), the Windows lint and
 the native Windows tests passed (2943 passed, 0 failed, 12 ignored), macOS 2944 passed, 45 failed, 11 ignored; so
-`main` on GitHub is green on Windows again. Groups r2-host-cli-1 and r2-ui are not in `560f4666`: the trial runs
-48061245383 (on `41caaaf8`, with group r2-host-cli-1) and 48064099552 (on `9a2aa8cb`, with group r2-ui too) were
-running when these notes were brought up to date (`docs/VERIFICATION.md` records them). CI's run of this release's
-commit:
+`main` on GitHub is green on Windows again. The trial run 48061245383 on `41caaaf8` (with group r2-host-cli-1) was
+cancelled by the next run on that branch after its Linux gate (3192 passed, 0 failed, 26 ignored, `verify: all gates
+green`) and its Windows lint had passed. The trial run 48064099552 on `9a2aa8cb` (with group r2-ui too) succeeded: the
+Linux gate green (3209 passed, 0 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2983
+passed, 0 failed, 12 ignored); macOS 2983 passed, 47 failed, 11 ignored. `main` was pushed at `9a2aa8cb`, and run
+48075253815 of that push succeeded: the Linux gate green (3209 passed, 0 failed, 26 ignored; advisories ok against the
+database `35cac1c50546` of 2026-12-08 11:47:55 UTC), the Windows lint passed, the native Windows tests passed (2983
+passed, 0 failed, 12 ignored); macOS 2985 passed, 45 failed, 11 ignored. `main` was pushed again at `8715d8d9` (a
+documentation pass that added one xtask test), and run 48082158417 succeeded: the Linux gate green (3210 passed, 0
+failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2984 passed, 0 failed, 12 ignored);
+macOS 2985 passed, 46 failed, 11 ignored. Group linux-host-1 is in none of these: the trial run 48093573633 on
+`7bd8af2f` (`main` with that group) was running when these notes were brought up to date (`docs/VERIFICATION.md`
+records it). CI's run of this release's commit:
 @@CI_RUN@@
 
-**The gate.** The last whole run of `cargo xtask verify` on the build VM recorded in the ledger is on the merge
-`20630ae9` (2026-12-07): its tests passed (3067 passed, 0 failed, 23 ignored) and it stopped at the documentation
-step, which `cbfa5118` corrected (one comment line); on `cbfa5118` the documentation step, the format check, the lint
-and the Windows lint passed, the tests were not run again. No whole run of the workspace's tests on the merged tree of
-2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) was recorded when these notes were written, on the build VM or in CI:
-each group's lane ran its own suite before its merge. Since then: the gate has not run as one command on any
-commit of 2026-12-08 on the build VM; its parts ran on the merges (on `f695fc93` clippy, the Windows lint, the
-documentation step and xtask's tests; on `5b863474` the whole test suite once outside the gate, 3136 passed, 0 failed,
-26 ignored; on `7a81c31a` clippy, the Windows lint, the documentation step, xtask's tests and tornect-core's, 408
-passed; on `73857aed` the same without tornect-core's, while its run of the Tor and doctor tests was stopped by the
-build VM's out-of-memory daemon and not run again; on `5f39ce7b`, `d889ab9e` and `ee887049` nothing beyond the lanes'
-runs on their own heads). On this release's commit: @@GATE_RESULT@@
+**The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08), its first whole run there
+since the merge `20630ae9` of 2026-12-07: 3209 passed, 0 failed, 26 ignored, `verify: all gates green`
+(`docs/VERIFICATION.md`). Between those two runs it ran on the build VM only in parts, and each group's lane ran its own
+suite on its own head. When these notes were brought up to date it had **not run on the build VM on `7bd8af2f`**, the
+merge of group linux-host-1 (a run was under way; the ledger takes its result); that group's lane ran its own suite on
+`cc73a2a8`, a tree without groups r2-host-cli-1 and r2-ui: 3100 passed, 0 failed, 24 ignored. On this release's commit: @@GATE_RESULT@@
 
 ## Not verified
 
@@ -434,6 +450,12 @@ runs on their own heads). On this release's commit: @@GATE_RESULT@@
 - **The GNOME desktop with a person at it:** the screen-sharing dialog since the portal update to ashpd 0.14.3 (the
   75 s wait, the 5 s notice, a grant restored without the dialog, the recipe of capture-input-ffi-1), the
   global-shortcuts portal (the panic key), the notification's Block, and polkit's dialog. NEEDS-DEVICE(gnome-wayland).
+  So are group linux-host-1's checks: a locked host, and one blanked for idleness with automatic lock off, refusing
+  with reason 9 and keeping its grant; a dialog left unanswered for 75 s (reason 10); the panic key's dialog left
+  unanswered for 60 s, and whether GNOME then takes it down; the polkit revocation for a host started over SSH or
+  from a text console (each with its recipe in `docs/VERIFICATION.md`, *Group linux-host-1*); whether
+  `org.gnome.ScreenSaver` runs from login on other GNOME setups (seen on the build VM only). The lock on KDE,
+  wlroots or Hyprland, which Tornect does not detect, has not been tried.
 - **polkit's dialog** (`install`, `service install`, `unattended on`, `grant`) and the start at sign-in at a real
   login; a real X11 desktop and KDE; the bridge fallback on a network that really blocks Tor; the quality presets'
   rates over Tor, switching screens on a real desktop, `tornect://` links from a browser, and `tornect install` at a
@@ -451,7 +473,8 @@ runs on their own heads). On this release's commit: @@GATE_RESULT@@
   first messages; unit and state-machine tests only.
 - **The fuzz campaigns:** none ran in this work (the build VM has no nightly compiler); the fuzz targets have not
   been built on the fuzz lock re-seeded on 2026-12-06, nor since its serde_json entry moved to 1.0.157 (`ee887049`),
-  and the `probe` target, edited on 2026-12-05, has never been built.
+  and the `probe` target, edited on 2026-12-05, has never been built; the `ipc` target was not run after group
+  linux-host-1 changed how an error detail is cut (its review asked for a 10-minute run).
 - **The Tor fixes live, as their reviews asked:** a session on Tor's path of 5 minutes or more over real Tor, one with
   a first pairing whose viewer waits at its code check, `tornect --bridges off tor-check` as a live reset of a
   remembered bridge, and a start with Tor directly blocked once: not run. The three live Tor tests ran on the group's
@@ -602,14 +625,34 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **No macOS version yet** (planned, M6).
 - A Wayland host shares the one screen picked in its dialog (no Screens menu), and no clipboard (`[services]
   wayland_clipboard`, off until checked on GNOME).
-- **A GNOME host must stay unlocked while it shares:** a locked host makes the session fail, and the viewer is told
-  only that screen capture failed, with no hint to unlock the Linux computer (capture-input-ffi-2, planned; read
-  from the code, not seen live).
+- **A GNOME host shares nothing while its screen is locked or blanked.** GNOME puts its lock screen up when the
+  screen blanks for idleness even with automatic lock off, and refuses screen sharing until someone at the computer
+  wakes or unlocks it. A session that is already sharing ends at that moment. The viewer then says "the host's
+  screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)", and the host's grant is
+  kept. For a test with nobody at the Linux host, it must neither lock nor blank: in the host's desktop session run
+  `gsettings set org.gnome.desktop.session idle-delay 0` and `gsettings set org.gnome.desktop.screensaver
+  lock-enabled false`. In Settings these are Power › Screen Blank = Never and Privacy & Security › Screen Lock ›
+  Automatic Screen Lock off. Note the two old values with `gsettings get` first and set them back afterwards. A
+  viewer of v0.1.0-slice.2 shows this reason, and "nobody answered the screen-sharing question" (reason 10), as
+  "unknown reason". The lock check uses GNOME's `org.gnome.ScreenSaver`; on KDE, wlroots and Hyprland the lock is
+  not detected, and a start on a locked screen fails as the desktop decides (unverified). An unattended grant
+  holder is accepted on a locked or blanked GNOME host (`SESSION_ACCEPT`) and is refused only at the media bind,
+  with reason 9: the readiness gate does not yet read the lock before the accept. A screen-sharing dialog declined
+  at the host and followed at once by a lock is reported to the viewer as reason 9 (locked or asleep), not as a
+  failed capture. The host's own terminal and window describe a reason-9 refusal with the viewer's sentence ("at
+  that computer"). (capture-input-ffi-2, fixed; read from the code and from GNOME's sources, not yet seen at a
+  GNOME desktop.)
 - **The panic key on GNOME:** when tried on the build VM (2026-10-31), the desktop's global-shortcuts portal did
   not bind it (it answered "An app id is required"), as the window's "Panic key: unavailable" and the terminal
   host's warning said. Where it is not bound, use Stop, the "Tornect: sharing" window's Stop or `tornect panic`.
-  Binding the key through the portal has no time limit, and the terminal host says nothing while it waits
-  (platform-linux-ipc-3, planned).
+  After the global-shortcuts dialog has gone 60 s unanswered, the panic key stays unbound for the host's lifetime
+  (no retry): the readiness row says "Panic key: unavailable" and the terminal host warns; restart the host to be
+  asked again. Stop and `tornect panic` still work (platform-linux-ipc-3, fixed: the wait is bounded and told).
+- On Linux, a panic-key or notification-action signal that cannot be decoded is dropped without a warning (ashpd
+  drops it before Tornect sees it). The block window's Block button in the desktop's notification (older code)
+  takes its signal from any program on the session bus that guesses the notification's number, the flaw that group
+  linux-host-1's second check found and the group fixed for the end of a screen-sharing session; a forged Block
+  refuses the unattended session it answers.
 - **Software H.264 only** (OpenH264): no hardware encoding yet (planned, M3); a large desktop over Tor gets a few
   pictures a second. The presets' sizes and rates are provisional until measured over real Tor and real direct
   paths.
@@ -692,7 +735,17 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   A host that cannot ask (no terminal, or its error output redirected) answers every request as unanswered, so
   nothing can pair with it.
 - The window's Sessions page shows a request nobody was asked about, or one taken down before an answer
-  (`NOT_ASKED`, `WITHDRAWN` in `sessions.log`), as "refused", and a peer's name as it was logged.
+  (`NOT_ASKED`, `WITHDRAWN` in `sessions.log`), as "refused", and a peer's name as it was logged. The terminal host
+  too says "refused" for a question nobody was asked or one taken down. A session ended by its own device's new
+  request (a vanished viewer's reconnect) reads "ended here" in Recent activity and on the Sessions page, and "ended
+  here (REPLACED)" on the terminal (lows of the integration security review of 2026-12-08).
+- A panic or Stop during the up to 3 s that a replacing request waits does not stop its question: the question is
+  put anyway, and an Allow on it is refused and logged as the person's `DENIED` (a low of the integration security
+  review).
+- `tornect devices --clear-refusals` holds the host lock while it runs, as `rotate-id` does: a host started then
+  says another host is running, a sign-in `--background` start exits silently, and a window that starts while the
+  command holds the lock for more than a second does not host until it is restarted (lows of the integration
+  security review).
 - A removed device that is also rate-limited or banned is first told to pair again, and sees the "too many
   attempts" or "banned" words only after it has forgotten the host.
 - **A viewer that vanished from an unattended session keeps the host "in a session" for up to 90 s,** and an
@@ -740,10 +793,19 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   reads the file as intact (note 3 of the review of finding B, partly fixed; reasoned by the reviewer, not run).
 - **unattended-auth-8 (put off):** the check that a copied state folder runs on another machine does nothing on
   Windows and macOS.
-- **platform-linux-ipc-1 (planned):** on Linux, the polkit revocation clears the host process's own login session
-  (an SSH or TTY one) instead of the graphical session the remote controller drives.
-- A re-authentication error can be cut in mid-word (seen with slice.2's binary on 2026-12-05: "… and restar
-  (0x0100)").
+- **A host that starts while another Tornect command holds the unattended store** (the designed case: the window
+  opened from the new menu entry while `tornect install` asks its question) writes its `sessions.log` lines without
+  the log's key; the log's tamper check then reports a break at every later start ("Session log intact" red) and
+  checks no later line, until Rotate ID. A medium finding of the integration security review of 2026-12-08, open:
+  fix group integration-1 was in work when these notes were written, and the beta is not built before it is merged.
+- A `sessions.log` rotation that Windows refuses fails the append itself, and every line is lost while the refusal
+  lasts (a low of the integration security review; reasoned, not run on Windows). An unattended "Ask before
+  starting" question that is withdrawn, times out or cannot be put is logged as the person's `DENIED` (a low of the
+  same review).
+- On Linux, a Control session clears polkit's remembered approvals in the host's own login session and in the
+  user's display session (platform-linux-ipc-1, fixed; from an SSH or text-console login not run). That revocation
+  has no time limit: a system bus, logind or polkit that never answers leaves the approvals in place, and nobody is
+  told (a low of the integration security review).
 - If another local Tornect process stops while it holds the session log's lock (one suspended with Ctrl+Z, say),
   changes that need a log line, the panic key's suspension of a grant included, fail after a 3 s wait (the sessions
   still end); a `sessions.log.lock` the owner cannot write stops every append until it is fixed. The lock has not
@@ -784,12 +846,16 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   error.
 
 **The Wayland desktop grant**
-- Tornect's Revoke deletes the token files without taking their lock and leaves a `portal-restore-token.tmp`
-  behind; it does not remove the grant from the desktop's own store, which only the desktop's settings do.
+- Tornect's Revoke deletes the token files and their `portal-restore-token.tmp` under the lock of the process that
+  revokes (group linux-host-1); it does not remove the grant from the desktop's own store, which only the desktop's
+  settings do. A window that is not the host (another Tornect process hosts for the same home) still offers Grant
+  screen sharing and Revoke, and changes the token file outside the hosting process's lock (a low of the integration
+  security review).
 - A restored start that fails after the desktop took the grant but before it was asked to start keeps the dead
   token until the next start, and readiness reads OK until then. The first dialog after a grant is lost can outlive
   its session by about 5 s, and a Share clicked then keeps a grant. A viewer that reconnects while an ended
-  session's restore is still under way can meet a dialog: wait a few seconds before reconnecting. A token file
+  session's restore is still under way can meet a dialog: wait a few seconds before reconnecting (an end does not
+wait for that restore: a low of the integration security review). A token file
   edited by hand to hold something the portal does not take for a token makes every start fail until the file is
   removed. None of this has run at the GNOME desktop.
 - **app-ui-consent-1 (put off):** on Wayland, clipboard reads on the window's thread have no time limit, so a
@@ -811,7 +877,14 @@ By the identifiers of the security reviews and the audit that found them:
 - **premortem-windows-4 (partly fixed):** while a window that runs as administrator is in front, Ctrl+Alt+End may
   only end the session as Stop does, through the system hot key; use `tornect panic` to also suspend the device's
   unattended access. Whether the hot key fires then, and for keys injected with `SendInput`, no source confirms
-  (NEEDS-DEVICE(windows)).
+  (NEEDS-DEVICE(windows)). **A viewer with control can keep the hot key from firing** by holding an injected Shift,
+  Win or End: the hot key matches its keys exactly, so the owner's Ctrl+Alt+End is then another chord to it (the
+  keyboard hook is not affected). A medium finding of the integration security review of 2026-12-08, reasoned from
+  the code and confirmed by its second reader, never run on Windows, and open: fix group integration-2 was in work
+  when these notes were written, and the beta is not built before it is merged.
+- On Windows the readiness row "Panic key" stays green when the panic key's thread has ended; a session the hot key
+  ends is logged and shown as a Stop; a second host on the same desktop never gets the hot key, and its row calls
+  the first "another program" (lows of the integration security review; not run on Windows).
 - **platform-windows-elevation-2 (partly fixed):** a keyboard hook that Windows removes silently is not set again
   (only the hot key remains then).
 - While Tornect hosts on Windows it holds Ctrl+Alt+End for itself: programs that use these keys (Hyper-V's Virtual
@@ -861,6 +934,11 @@ By the identifiers of the security reviews and the audit that found them:
 - **P-1:** Control Flow Guard is effectively off in `tornect.exe`, and it is not marked CET-compatible.
 
 **Both**
+- The other lows of the integration security review of 2026-12-08 (the release build's inputs, the direct path's
+  onion pre-open thrown away at every fallback, the STUN names looked up while Tor is down, a declared name in
+  Tornect's own short form, a requester's name the terminal host pins without the label rules, a device's end that
+  stops an attended direct session's media but not the session) are recorded one by one in `docs/VERIFICATION.md`
+  (*The integration security review of 2026-12-08*), and the release build's in `docs/RELEASING.md` step 2.
 - **net-direct-2 (put off):** across the internet, a peer can aim the direct path's probes at any private
   (RFC 1918 or unique-local) address on any port from 1024 up, Docker, libvirt and VPN-reachable networks included.
 - **net-direct-3 (not fixed):** the UPnP release has 1 s to find Tornect's entry in the router's table, so on a busy
@@ -1029,8 +1107,10 @@ groups ran the tests):
 - **Group r2-windows** (`a7230105..12334554`, merged by `0dcade00`): the review blocked on two items, the second
   check on one; the code's blocking findings are closed at the second reading; its one remaining blocking finding,
   that the plan and the decisions did not record the panic key's end-only hot key and `PONG` bit 0x20, is answered
-  by documentation commits (`feb2b9b7`, `ae6a03f8`: decisions M1-119 and M1-120 and the plan's amendments) that no
-  reviewer has read, and the plan's §B.8.16 checklist has not been run against the amended text.
+  by documentation commits (`feb2b9b7`, `ae6a03f8`: decisions M1-119 and M1-120 and the plan's amendments). The
+  integration security review's theme of the Windows host read those texts as they stand at `9a2aa8cb` and found
+  them in the tree; its medium finding is about the hot key they describe (below). It does not say that it ran the
+  plan's §B.8.16 checklist against them.
 - **Group portal-token** (`52c6644c..25da0e76`, merged by `f695fc93`): the review blocked on one medium finding (a
   restored start that timed out kept a token the portal no longer held), closed by the follow-ups; the second
   reading passed.
@@ -1073,20 +1153,52 @@ groups ran the tests):
   with lows (*Known limitations*). Two of its follow-up commits, `0e4e26b4` and `a01c5f97`, are typed as tests but
   change behaviour too: the Forget note's form of a refused name, the label the window's unattended connect writes
   to `sessions.log` (the pinned one, as stored), and the reachability watcher's argument.
-- **The integration review of the merged whole, before the tag:** @@INTEGRATION_REVIEW@@
+- **Group linux-host-1** (`c7c59d70..cc73a2a8`, merged by `7bd8af2f`): the review (static, `5739217c`) blocked on
+  one medium finding: GNOME's lock screen also comes up when the screen blanks for idleness with automatic lock off,
+  so the advice first proposed for these notes (turn the automatic lock off) would not have worked, and the research
+  note was wrong; the follow-ups reworded reason 9 ("locked or asleep"), and its second reading made the texts of
+  these notes, the research note and the ledger the condition of closing it (applied: *Known limitations*). The
+  second check blocked on three: a forged screen-sharing "closed" signal from any program on the session bus ended
+  the session (a regression of the group's own commit), and the panic key's bound and the host's Revoke had no test
+  that failed without them; all fixed. The second reading (static, `cc73a2a8`) found nothing new blocking, with lows
+  (*Known limitations*). Its merge into `main` had one conflict, in `start_panic_key` of `apps/tornect/src/host.rs`,
+  resolved by hand; no reviewer has read that resolution.
+- **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
+  groups together, theme by theme, for defects where separately reviewed groups meet, one security reviewer per
+  theme and a second reader for each finding of medium severity or higher. Its first part read four themes on a
+  snapshot of `main` at `41caaaf8` (files and locks; the host from `HELLO` to `SESSION_ACCEPT`; the Linux host, the
+  direct path and Tor; the release path and the commits no review had read), its second part two themes at
+  `9a2aa8cb` (the Windows host; the window's consent sheets and labels); group linux-host-1 was in neither. No
+  critical and no high finding. Two of medium severity, both confirmed by their second readers and open, each
+  answered by a fix group that was in work when these notes were written and for which the beta waits: a host
+  without its unattended store writes untagged `sessions.log` lines, and a viewer with control can keep the Windows
+  hot key from firing (*Known limitations*). 31 of low severity (4, 6, 5, 7, 3 and 6 by theme): those a tester can
+  meet are under *Known limitations*, and every one is in `docs/VERIFICATION.md`. The theme of the release path also
+  read the nine code commits no review had read and found each sound (*Not reviewed* below). Its last part, before
+  the tag: @@INTEGRATION_REVIEW@@
 
 No review in this list found a critical issue, and one found a high one, in a change of group r2-host-cli-1 that its
 follow-ups fixed before the merge (above); their lows and informational findings that stay open are in
 *Known limitations* and in `docs/VERIFICATION.md`.
 
-**Not reviewed:** the code commits since `v0.1.0-slice.2` that no security review has read, in the tree of
-`5b863474`: `1b3474d4` (`tests/live/`: the pseudo-terminal driver and the upgrade and mixed-version check, not in the
-zips), `e122a7af` (one test's comparison) and `cbfa5118` (one comment line in `crates/tornect-core/src/keystore.rs`).
-After `5b863474`: `ee887049` (`fuzz/Cargo.lock` moved to serde_json 1.0.157; outside the zips; its fuzz targets not
-built), `1143d994` (xtask's tests of the release documents, not in the zips), `bf7d9f44` (xtask's test that the
-release documents hold no marker a release would ship, not in the zips), and `2ae1b1f7` and `41caaaf8` (code
-comments only: `rotate-id`'s lock and `HostLock::holder` in the app, the rendezvous slot's bound in the Tor
-listener), which no review has read; and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+**Not reviewed:** the integration security review's theme of the release path (2026-12-08, on `41caaaf8`) read
+every commit of `v0.1.0-slice.2..41caaaf8` that changes more than documents and that no group's review had covered,
+nine of them, and found each sound: `e122a7af` (one test's comparison), `1b3474d4` (`tests/live/`: the
+pseudo-terminal driver and the upgrade and mixed-version check, not in the zips), `cbfa5118` (one comment line in
+`crates/tornect-core/src/keystore.rs`), `c8503a83` (the AVX-512 guard's doc comment in xtask), `1143d994` (xtask's
+tests of the release documents, not in the zips), `ee887049` (`fuzz/Cargo.lock` moved to serde_json 1.0.157, outside
+the zips; its fuzz targets not built), `26fe1d37` (`tornect devices --clear-refusals` names a running host only when
+one holds the lock), and `2ae1b1f7` and `41caaaf8` (code comments only). By its count, the 265 commits after slice.2
+up to `41caaaf8`, merges not counted, are 156 that change more than documents (147 read by a group's review, and
+these nine) and 109 that change only documents (8 inside reviewed ranges, 101 read by no review). After `41caaaf8`
+the commits of groups r2-ui and linux-host-1 were read by their own groups' reviews (above); the integration review's
+two themes at `9a2aa8cb` also read group r2-ui's merged code where it meets theirs, and group linux-host-1's code is in
+neither of its snapshots. No review has read: the hand-resolved conflict of the merge `7bd8af2f` (`start_panic_key` in
+`apps/tornect/src/host.rs`); `bf7d9f44` (xtask's test that the release documents hold no marker a release would ship,
+not in the zips); and the documentation commits that change the plan or the decisions, `00d02af4` and `b9ce3571`
+(the plan's changes for groups r2-host-cli-1 and r2-ui), `90ecb0c7` and `97c39ea6` (decisions M1-128 to M1-135),
+and `22e71bed` and `f2cac9d1` of the documentation pass on branch `docs/slice3-p5` (the plan's changes and decisions
+M1-136 to M1-140 for group linux-host-1); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records (files under `docs/` and Markdown files; the audit's agent results and workflow scripts are kept under
 `docs/audit/2026-12-05/`) need no security review: `a141b29d`, `dcf85998`, `c8517999`, `33e13cb8`, `e3224776`,
 `bef6f12e`, `6bf4659f`, `2b1c7d9f`, `d9604031`, `069136a4`, `e46b88dc`, `2fee71cf`, `a3908095`, `f86ff8ce`,
@@ -1103,14 +1215,17 @@ update's documents, read by its supply-chain review), the release documents merg
 agents' results of groups followups-b3 and tor), the documentation merged by `2b5b8f0c` (`b267a909`, `c332e524`,
 `14fb2858`, `cab0367c`, `a04d2ae0`, `5770c1e6`, `2252640a`, `fb9c88e0`, `2dab521a`, `d305b802`, `705f125d`,
 `4ef5cf86`, `e1fb9011`; its `d5b32d7a` and `9be65b7d`, the plan's §B.3 amendment and decisions M1-124 to M1-127,
-are left out of this list, see the integration review's line), `560f4666`, and `996058fd` (the agents' results of
-groups r2-host-cli-1 and r2-ui); and the merge commits, which
-brought their branches in without a change of their own. Two documentation commits do need a review and have had
-none: `feb2b9b7` amends `docs/PLAN.md` and `ae6a03f8` records decisions M1-118 to M1-122, M1-119 and M1-120 among
-them, to answer r2-windows' still-open blocking finding (*The reviews of this work*); no reviewer has read them,
-and the plan's §B.8.16 checklist has not been run against them. Nor has any review read `00d02af4` (the plan's
-changes for groups r2-host-cli-1 and r2-ui) and `90ecb0c7` (decisions M1-128 to M1-135) of the documentation pass on
-branch `docs/slice3-p4`, or that pass's later corrections of the plan and the decisions. The code commits that slice.2's notes
+are left out of this list, see below), `560f4666`, `996058fd` (the agents' results of groups r2-host-cli-1 and
+r2-ui), the documentation merged by `8715d8d9` (`4af7d074`, `0695a62b`, `a504e90d`, `e434f3f7`, `cb9f6210`,
+`d62910b6`, `f0c376ea`, `20d15f4a`, `69aeae26`, `18c18c30`; its `00d02af4`, `b9ce3571`, `90ecb0c7` and `97c39ea6`
+are named above), `451c0995` (the agents' results of group linux-host-1 and of the integration security review, and
+the briefs and workflow scripts as they ran), and the documentation pass on branch `docs/slice3-p5` (`595b9a8f`,
+`b3282e68`, `51aa20fc`, `761d22a3`, `856daf24` and the commits after them that change these notes and the zipped
+README; its `22e71bed` and `f2cac9d1` are named above); and the merge commits, which brought their branches in
+without a change of their own, except `7bd8af2f`, named above. Of the documentation commits before `41caaaf8` that change the plan or the decisions,
+the integration review's theme of the Windows host read the plan's §B.8.7.4, A9 and §B.8.16 lines that `feb2b9b7`
+wrote and decisions M1-119 and M1-120 of `ae6a03f8`, as they stand at `9a2aa8cb`, without saying that it ran the
+plan's §B.8.16 checklist against them; no review has read `d5b32d7a` and `9be65b7d`. The code commits that slice.2's notes
 named as read by no review (`c7455ca9`, `c2b10532`, `2c1e1e27`, `33266a87`, `182f7034`, `5895ad9b`, `3ca8b378`,
 `4737bcdf`) have had no review of their own since; the audit of 2026-12-05 read the program as it stood at
 `a141b29d`, by area, which is not a review of those commits. This release is the commit `@@COMMIT@@`.

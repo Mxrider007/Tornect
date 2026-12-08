@@ -183,8 +183,10 @@ say in your report which program you used.
    share; pick it, switch on **Allow Remote Interaction** and press Share.
    Nobody has answered that dialog since the desktop-portal library was
    updated (2026-12-05): if it does not appear, or no picture comes, that is a
-   finding. Keep the Linux computer unlocked while it shares: a locked GNOME
-   host fails a session with no hint to unlock it. Then on each side in
+   finding. Keep the Linux computer unlocked and awake while it shares:
+   GNOME shares nothing while its screen is locked or blanked, even with
+   automatic lock off ("Keep a GNOME host unlocked and awake while it
+   shares" under *Linux* says how to keep it so). Then on each side in
    turn, paste the other computer's ID into the Connect field and press
    Connect; the sharing side answers Deny, View only or Allow control, and the
    picture opens in its own window.
@@ -324,7 +326,9 @@ this zip. Install it once as root, from the unpacked folder:
     sudo systemctl restart polkit
 
 Until it is installed, those changes are refused with "polkit action
-`org.tornect.…` is not registered on this host". Only an administrator can
+`org.tornect.…` is not registered: copy org.tornect.policy (polkit/ in the
+Linux release zip, …) to /usr/share/polkit-1/actions/ and restart polkit".
+Only an administrator can
 install it: without it, this computer cannot give unattended access to any
 device. Sharing, connecting and pairing do not need it. polkit's dialog has
 not yet been tried with this build.
@@ -346,9 +350,28 @@ dialog. The real dialog was answered on the build machine in September 2026,
 with earlier code; since the desktop-portal library was updated on
 2026-12-05, it has been checked only against a stand-in for the desktop.
 
-**Keep a GNOME host unlocked while it shares.** When its screen is locked, a
-session fails, and the other computer is told only that screen capture failed,
-with no hint to unlock this computer (read from the code; not seen live).
+**Keep a GNOME host unlocked and awake while it shares.** GNOME shares
+nothing while its screen is locked or blanked. It puts its lock screen up when
+the screen blanks for idleness even with automatic lock off, and refuses screen
+sharing until someone at the computer wakes or unlocks it; a session that is
+already sharing ends at that moment. The other computer then says "the host's
+screen is locked or asleep; someone must wake or unlock it at that computer
+(reason 9)", and this computer keeps its grant. For a test with nobody at the
+Linux computer, it must neither lock nor blank. In its desktop session, note
+the two old values first (`gsettings get org.gnome.desktop.session
+idle-delay` and `gsettings get org.gnome.desktop.screensaver lock-enabled`),
+then run:
+
+    gsettings set org.gnome.desktop.session idle-delay 0
+    gsettings set org.gnome.desktop.screensaver lock-enabled false
+
+In Settings these are Power › Screen Blank = Never and Privacy & Security ›
+Screen Lock › Automatic Screen Lock off. Set both back afterwards. When nobody
+answers the screen-sharing dialog in time, the other computer says "nobody
+answered the screen-sharing question at the host; someone there must answer it
+(reason 10)". Tornect reads the lock from GNOME only: on another desktop a
+locked screen fails as that desktop decides. None of this has been seen at a
+GNOME desktop yet (read from the code and from GNOME's sources).
 
 ## Windows
 
@@ -518,7 +541,9 @@ Virtual Machine Connection, a Remote Desktop client started on that computer)
 may no longer receive them; set another `panic_key` under `[security]` if you
 need them there. On Linux it is bound
 through the desktop's global-shortcuts portal (the desktop may ask you to
-confirm the key). On GNOME it was not bound when tried on the build
+confirm the key; `tornect host` says at start that it asks). Tornect waits at
+most a minute for each of the portal's answers: a question nobody answers
+leaves the key unbound until Tornect is started again. On GNOME it was not bound when tried on the build
 machine: the portal answered "An app id is required", and the window said
 "Panic key: unavailable". Where it is not bound, use Stop or `tornect panic`.
 `./tornect gui --no-host` only connects to
@@ -1012,8 +1037,9 @@ release notes of this pre-release list each run with its date:
   NATs, over IPv6, through a VPN, or on Windows.
 - No session has yet been held between two machines, and nothing has run on
   a Windows desktop.
-- A GNOME host must stay unlocked while it shares ("Keep a GNOME host
-  unlocked while it shares" above), and a Windows host must stay awake: this
+- A GNOME host must stay unlocked and must not blank while it shares ("Keep a
+  GNOME host unlocked and awake while it shares" above), and a Windows host
+  must stay awake: this
   build does not keep a computer awake (*Windows*).
 - With Automatic, two starts in a row of Tor that needed a bridge keep later
   sessions on Tor until `tornect --bridges off tor-check` (*Where Tor is
