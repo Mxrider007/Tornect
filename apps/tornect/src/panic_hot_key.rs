@@ -227,4 +227,23 @@ mod tests {
             assert!(host.end_notes.try_recv().is_err(), "{reports:?}");
         }
     }
+
+    /// The QA reading of integration-2: the hot key's end the host sets
+    /// speaks through the panic key's own notes, the channel
+    /// `host::panic_key_notes` hands to the window's recent activity; through
+    /// a channel of its own the window would be told nothing.
+    #[test]
+    fn the_hot_keys_end_reaches_the_windows_recent_activity() {
+        let kill = KillSwitch::new();
+        let presses = Arc::new(PanicPresses::new(kill.clone(), None));
+        let mut activity = presses.notes();
+        let end = presses.hot_key_end();
+        end();
+        assert_eq!(kill.fired(), Some(bye::USER), "ended as Stop ends");
+        assert_eq!(
+            activity.try_recv().as_deref().map_err(ToString::to_string),
+            Ok(HOT_KEY_END_NOTE),
+            "the window's recent activity was told nothing"
+        );
+    }
 }

@@ -325,6 +325,15 @@ impl PanicPresses {
         twice
     }
 
+    /// What the panic key's system hot key does alone (Windows,
+    /// `panic_hot_key::end_only`): every session ends, and what it says goes
+    /// through these presses' own notes, which the window's recent activity
+    /// reads ([`panic_key_notes`]).
+    #[must_use]
+    pub fn hot_key_end(&self) -> tornect_platform::hotkey::Pressed {
+        crate::panic_hot_key::end_only(self.kill.clone(), self.notes.clone())
+    }
+
     /// The callback the platform's watcher calls, on its own thread.
     #[must_use]
     pub fn pressed(self: &Arc<Self>) -> tornect_platform::hotkey::Pressed {
@@ -364,10 +373,7 @@ fn start_panic_key(
     if PANIC_KEY.set(Arc::clone(&presses)).is_err() {
         return;
     }
-    tornect_platform::hotkey::set_end_only(crate::panic_hot_key::end_only(
-        presses.kill.clone(),
-        presses.notes.clone(),
-    ));
+    tornect_platform::hotkey::set_end_only(presses.hot_key_end());
     let text = Config::load(&paths.config_file())
         .map(|cfg| cfg.security.panic_key)
         .unwrap_or_else(|_| tornect_core::config::Security::default().panic_key);
