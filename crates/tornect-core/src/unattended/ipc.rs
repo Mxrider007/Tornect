@@ -34,6 +34,9 @@ pub const MAX_PAYLOAD: usize = 60 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 /// Longest string from the wire (characters).
 pub const MAX_STRING: usize = 256;
+/// The longest last word [`IpcResponse::fail`] drops whole to cut a detail
+/// at a word (characters); a longer one is cut where the bound falls.
+const LONGEST_CUT_WORD: usize = 32;
 /// Longest log line carried in a `LogPage` (characters).
 pub const MAX_LINE: usize = 4096;
 /// Most lines per `LogPage`.
@@ -197,7 +200,9 @@ impl IpcResponse {
     /// exceed the wire bound, and a response the host cannot encode would leave the
     /// CLI without an answer — the decoder enforces the same bound. It is cut at
     /// the last word that fits, and ends with an ellipsis, so a cut instruction
-    /// never ends in a word that reads as another one.
+    /// never ends in a word that reads as another one; a last word longer than
+    /// 32 characters (a path, a token) is cut where it must be instead, so the
+    /// cut never drops much more than the bound asks.
     #[must_use]
     pub fn fail(id: u64, code: u16, detail: impl Into<String>) -> Self {
         let detail: String = detail.into();
@@ -207,7 +212,10 @@ impl IpcResponse {
                 .chars()
                 .nth(MAX_STRING - 1)
                 .is_some_and(char::is_whitespace);
-            if !at_space && let Some(space) = cut.rfind(char::is_whitespace) {
+            if !at_space
+                && let Some(space) = cut.rfind(char::is_whitespace)
+                && cut[space..].chars().count() <= LONGEST_CUT_WORD + 1
+            {
                 cut.truncate(space);
             }
             cut.truncate(cut.trim_end().len());
@@ -1907,6 +1915,21 @@ mod tests {
         assert_eq!(short.as_deref(), Some("no txn"));
     }
 
+    /// A long word near the end (a path, a token) is cut where it must be,
+    /// not at the space before it: cutting at a word never drops more than
+    /// a word's worth of the detail.
+    #[test]
+    fn a_cut_detail_keeps_a_long_last_word() {
+        let path = format!("/{}", "a".repeat(300));
+        let detail = format!("cannot open {path}: No such file or directory");
+        let cut = IpcResponse::fail(1, codes::G_PRECONDITION, detail)
+            .detail
+            .unwrap();
+        assert_eq!(cut.chars().count(), MAX_STRING, "{cut}");
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(cut.starts_with("cannot open /aaa"), "{cut}");
+    }
+
     #[test]
     fn bounds_are_enforced() {
         let long = "x".repeat(MAX_STRING + 1);
@@ -2253,6 +2276,38 @@ mod tests {
             let resp = IpcResponse { id, ok, code, detail, payload };
             let bytes = encode_response(&resp).unwrap();
             prop_assert_eq!(decode_response(&bytes).unwrap(), resp);
+        }
+
+        /// Any detail, however long and whatever its spaces, fits the wire
+        /// once cut, round-trips, and keeps all of the start that fits but
+        /// at most a word's worth of it (and the spaces before the cut).
+        #[test]
+        fn a_failure_of_any_detail_fits_and_roundtrips(
+            detail in prop_oneof![
+                any::<String>(),
+                "[a-z /:]{200,400}",
+                "\\PC{250,300}",
+                "[a-z]{0,8}( [a-z]{30,80}){0,8}",
+            ],
+            id in any::<u64>(), code in any::<u16>(),
+        ) {
+            let resp = IpcResponse::fail(id, code, detail.clone());
+            let cut = resp.detail.clone().unwrap();
+            prop_assert!(cut.chars().count() <= MAX_STRING);
+            let bytes = encode_response(&resp).unwrap();
+            prop_assert_eq!(decode_response(&bytes).unwrap(), resp);
+            if detail.chars().count() <= MAX_STRING {
+                prop_assert_eq!(cut, detail);
+            } else {
+                let kept = cut.strip_suffix('…').unwrap();
+                prop_assert!(detail.starts_with(kept));
+                let dropped = detail[kept.len()..]
+                    .chars()
+                    .take(MAX_STRING - 1 - kept.chars().count())
+                    .filter(|c| !c.is_whitespace())
+                    .count();
+                prop_assert!(dropped <= LONGEST_CUT_WORD, "{} dropped: {:?}", dropped, cut);
+            }
         }
 
         #[test]
