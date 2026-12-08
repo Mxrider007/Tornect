@@ -3131,6 +3131,27 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
     }
 
+    /// `tornect panic` ends every session and suspends the grant behind each
+    /// unattended session it ended; only the panic key pressed twice within
+    /// 2 s turns unattended access off (§B.8.7.4, `host::PanicPresses`). The
+    /// README of `v0.1.0-slice.2` said that `tornect panic` did (the
+    /// integration security review of 2026-12-08, finding
+    /// `panic-twice-claimed-for-cli`).
+    #[test]
+    fn the_release_readme_does_not_say_that_tornect_panic_twice_turns_access_off() {
+        let root = crate::workspace_root().unwrap();
+        let readme = fs::read_to_string(root.join(README)).unwrap();
+        // Sentences wrap in the file; compare with every run of white space as one space.
+        let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+        for stale in ["`tornect panic` pressed twice", "`tornect panic` twice"] {
+            assert!(
+                !readme.contains(stale),
+                "README-release.md says `{stale}`: two runs of `tornect panic` never turn \
+                 unattended access off"
+            );
+        }
+    }
+
     /// The beta's notes template, published (filled) as its release page.
     const BETA_NOTES: &str = "packaging/release/NOTES-v0.1.0-slice.3.md";
     /// The full text of the beta's "What is new since slice.2", which the
