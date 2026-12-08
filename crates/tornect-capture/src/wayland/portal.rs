@@ -1827,10 +1827,12 @@ mod tests {
     /// restore takes well under a second) and the token it returns is kept,
     /// the session being over or not. (One over before `SelectDevices` never
     /// presents the token:
-    /// `fake_bus_a_session_over_before_the_open_presents_no_token`.)
+    /// `fake_bus_a_session_over_before_the_open_presents_no_token`.) The
+    /// fake restores in 1 s, well inside the grace, so that a test thread
+    /// slow to see `Start` still ends the session before the restore answers.
     #[test]
     fn fake_bus_a_restored_start_whose_session_ends_keeps_the_grant() {
-        let Some(bus) = bus_with(Duration::from_millis(300), 0) else {
+        let Some(bus) = bus_with(Duration::from_secs(1), 0) else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
