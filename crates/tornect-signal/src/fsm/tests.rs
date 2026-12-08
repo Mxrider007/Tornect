@@ -4640,7 +4640,9 @@ async fn a_saved_devices_refused_re_pair_names_the_device() {
 /// daily log file keeps every INFO line. Its refusal is on `sessions.log`'s
 /// aggregated `BANNED` line already, so it is logged at DEBUG; so is a
 /// requester that leaves its card, whose `REQUESTER_LEFT` line is there too.
-/// Neither is written to the file once per attempt.
+/// Neither is written to the file once per attempt: the host's person is
+/// told of a ban at WARN once an hour per device at most (finding
+/// premortem-e2e-6), here at the first refused attempt.
 #[tokio::test]
 async fn what_a_stranger_repeats_is_logged_below_info() {
     const BANNED_SEED: [u8; 32] = [0x66; 32];
@@ -4676,11 +4678,14 @@ async fn what_a_stranger_repeats_is_logged_below_info() {
         .lines()
         .filter(|l| l.contains("temp-banned") || l.contains("requester left"))
         .collect();
-    assert_eq!(repeated.len(), 4, "{logs}");
+    assert_eq!(repeated.len(), 3, "{logs}");
     assert!(
         repeated.iter().all(|l| l.contains("DEBUG")),
         "{repeated:#?}"
     );
+    let told: Vec<&str> = logs.lines().filter(|l| l.contains("WARN")).collect();
+    assert_eq!(told.len(), 1, "{logs}");
+    assert!(told[0].contains(host::BAN_STILL), "{told:#?}");
 }
 
 /// Review note 8: a device removed between its `HELLO` and its
