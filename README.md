@@ -14,10 +14,10 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 > Much of it has not yet run on a real desktop, between two real networks or on a Windows
 > desktop: each pre-release's notes on the [releases page](https://github.com/Mxrider007/Tornect/releases)
 > and [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
-> `v0.1.0-slice.2` (2026-12-01) was the first published; `v0.1.0-slice.3`, the beta, is the first
-> meant for a test between two machines, with the dependency updates and the fixes of an internal
-> audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists every finding and where
-> it stands). Its notes are [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md)
+> `v0.1.0-slice.2` (2026-12-01) was the first published; `v0.1.0-slice.3`, the beta, is the one
+> made for the owner's test between a Linux and a Windows machine, with the dependency updates and
+> the fixes of an internal audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists
+> every finding and where it stands). Its notes are [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md)
 > (the template the release run fills in); whether it is out yet, the releases page says.
 
 ## Features

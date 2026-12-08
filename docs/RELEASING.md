@@ -61,12 +61,19 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    decision M1-95 (the third blocker's two machines of one LAN and the window's check on a real
    desktop) and decision M1-96 (the background-mode check of the review of step B11); none of them
    was run, and its notes say so. `v0.1.0-slice.3` has one, decision M1-123, for the same three
-   runs: the owner's instruction of 2026-12-05, to publish a beta for exactly that test between two
-   machines, is read as the waiver by the session that prepares the release, the owner was told,
-   and it stands unless the owner says otherwise; its notes say that none of the three was run. The
-   rest of the blockers still holds for it: the owner's call on the STUN servers' terms (made
-   2026-10-31; the list is unchanged), and the live STUN check and the parts of the third blocker
-   that the build VM can run, on the release commit with the release's own binary.
+   runs: the owner's instruction of 2026-12-05, to publish a beta for a test between this Linux
+   machine and a Windows machine at another location, is read as the waiver by the session that
+   prepares the release. That test can cover the window's check on a real desktop, not the two
+   machines of one LAN, which stay NOT PERFORMED. The owner is to be told before publishing that
+   the instruction was read as this waiver (asked in `docs/notes/CONTINUATION.md`, *PENDING OWNER
+   ACTIONS*); the release is not published before the owner has been told in the conversation and
+   has not objected. Its notes say that none of the three was run. The rest of the blockers still
+   holds for it: the owner's call on the STUN servers' terms (made 2026-10-31; the list is
+   unchanged, carried over); the live STUN check, and step B12's parts (1) and (2) and the review of
+   step B11's part (1), on the build VM with the release commit and the release's own Linux binary
+   (markers `@@LIVE_STUN@@` and `@@LIVE_B12@@`, step 4a); and the third blocker's part (1),
+   checkpoint A22's demo, which is carried over from 2026-10-31 (a debug build of `ef4ea16a`) and
+   not run again, as for slice.2 (M1-95, amended 2026-12-01).
 
 ## Steps
 
@@ -81,7 +88,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    only the build:
    `systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo xtask verify`
 2. The artifacts, with the same wrapper: `cargo xtask dist` (both platforms; `--linux` or
-   `--windows` for one). It needs llvm-mingw 20260908 (`$LLVM_MINGW`, else
+   `--windows` for one). First, on the release commit,
+   `grep -rn '@@' packaging/release/README-release.md` and
+   `grep -rn '<!-- @@TODO-GROUPS@@' packaging/release/` must print nothing: dist zips
+   `README-release.md` exactly as committed and refuses no marker in it, and a `TODO-GROUPS`
+   comment left in the notes template marks a sentence that step 4a would publish unchecked. dist
+   needs llvm-mingw 20260908 (`$LLVM_MINGW`, else
    `~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64`; its clang must be the pinned one),
    nasm, `zip`/`unzip`, binutils (`strip`, `readelf`, `objdump`), `gpg` + `gpgv`, cargo-deny with
    the fetched advisory database, the pinned rustup toolchain (its `rustc` component installs
@@ -216,8 +228,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    verdict), `@@NOT_REVIEWED_LATER@@` (the code commits after the notes' list that no review
    read) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
    published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
-   `gh release edit --notes-file`). Its `@@TODO-GROUPS@@` comments mark sentences a fix group
-   still in work would change; the documentation pass after those groups removes them. Bring the
+   `gh release edit --notes-file`). Its `<!-- @@TODO-GROUPS@@ … -->` comments, and those of the
+   zipped `README-release.md`, mark sentences a fix group still in work would change; the
+   documentation pass after those groups removes them, and step 2's grep finds any left. Bring the
    body up to this commit (what works, the evidence and the known limitations) from the zipped
    `README-release.md`, `docs/PLAN.md` Part C and `docs/VERIFICATION.md`, upgrading nothing (items
    3 and 4), and keep the download-location sentence (item 8). `grep '@@' <notes.md>` must print
@@ -231,7 +244,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    copy step 4a filled, outside the repository, of the release's template
    `packaging/release/NOTES-v<version>-slice.<N>.md`. The next one is
    `packaging/release/NOTES-v0.1.0-slice.3.md`, the beta: its title on the release page also says
-   "beta" (the owner's wish; `docs/notes/CONTINUATION.md`, NEXT 5), and the tag keeps its form.
+   "beta" (the owner's wish; `docs/notes/CONTINUATION.md`, NEXT 5), so its command takes
+   `--title "Tornect 0.1.0 (slice 3, beta)"` unless the owner asks for another form, and the tag
+   keeps its form.
    `v0.1.0-slice.2` was published on 2026-12-01 from `NOTES-v0.1.0-slice.2.md`, and
    `v0.1.0-slice.1` was never published; both notes stay in the tree as those releases' record
    only.
