@@ -233,8 +233,13 @@ enum Command {
         #[arg(long, value_name = "DEVICE", conflicts_with = "json")]
         clear_refusals: Option<String>,
     },
-    /// End every session now and, on a second press within 2 s, turn unattended
-    /// access off host-wide (§B.8.7.4).
+    /// End every session now; this does not turn unattended access off.
+    ///
+    /// Ends every handshake and session of the host running for this home,
+    /// attended or unattended. A device whose unattended session this ends is
+    /// suspended until you resume it (`tornect unattended resume <device>`).
+    /// It does not turn unattended access off, however often it runs:
+    /// `tornect unattended off` does.
     Panic,
     /// Register or remove Tornect's start-at-login entry.
     Service {
@@ -2255,6 +2260,40 @@ mod tests {
             connect.contains("the window, `tornect` without a subcommand, shows them"),
             "{connect}"
         );
+    }
+
+    /// The integration review's panic-help-claims-twice-turns-off: each
+    /// `tornect panic` sends one `IpcOp::Panic`, which ends every handshake
+    /// and session and never turns unattended access off (the double press
+    /// is the panic key's alone, `host::PanicPresses`), while the help said a
+    /// second press within 2 s did. Its short line (`tornect --help`) and its
+    /// long help (`tornect panic --help`) now say what the command does, name
+    /// the command that turns access off, and promise nothing of the key.
+    #[test]
+    fn the_panic_help_says_what_the_command_does() {
+        let command = super::Cli::command();
+        let panic = command.find_subcommand("panic").expect("a panic command");
+        let about = panic.get_about().map(ToString::to_string);
+        let long = panic.get_long_about().map(ToString::to_string);
+        let (about, long) = (about.unwrap_or_default(), long.unwrap_or_default());
+        for text in [&about, &long] {
+            for claim in ["second press", "twice", "panic key", "host-wide"] {
+                assert!(!text.contains(claim), "`{claim}` in: {text}");
+            }
+        }
+        assert_eq!(
+            about,
+            "End every session now; this does not turn unattended access off"
+        );
+        for said in [
+            "Ends every handshake and session of the host running for this home",
+            "A device whose unattended session this ends is suspended until you resume it \
+             (`tornect unattended resume <device>`)",
+            "It does not turn unattended access off, however often it runs: `tornect \
+             unattended off` does",
+        ] {
+            assert!(long.contains(said), "`{said}` not in: {long}");
+        }
     }
 
     /// The documentation pass's security review: doctor names each retired
