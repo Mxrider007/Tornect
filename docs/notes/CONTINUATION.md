@@ -4,55 +4,45 @@ Paste the block under **HAND-OFF** into a new session, in a fresh clone on the n
 
 ---
 
-## Interim state, 2026-12-08 17:00 UTC (the session on the second build VM is still running)
+## Interim state, 2026-12-08 22:30 UTC (the session on the second build VM is still running)
 
 This section is replaced by a new hand-off when that session ends. Until then, the block below
 describes the state of 2026-12-06 and is out of date in these points:
 
-- **NEXT 1, NEXT 2 and NEXT 4 are done and on `main`.** The release documents exist:
-  `packaging/release/NOTES-v0.1.0-slice.3.md` (a template whose `@@NAME@@` markers are filled when
-  the release is made), `packaging/release/README-release.md` (the two-computer test in 13 steps)
-  and `docs/RELEASING.md`.
-- **NEXT 3, the fix groups:** every group that had never run was written, read by two reviewers
-  who tried to refute it, corrected and merged, with three exceptions. `r2-host-cli-2` and
-  `linux-host-2` are held back until the beta is out (their briefs are in
-  `docs/audit/2026-12-05/next/second-machine/`). `followups-b4` (the keystore between its unlock
-  and its place step) is in its reviews and enters the beta only if it is through them in time.
-  The record of each group is `docs/audit/2026-12-05/results/second-round.json`; the decisions are
-  M1-118 to M1-140 in `docs/notes/decisions.md` (the next free number is M1-141); the ledger's
-  section "The second build VM's fix groups" says what ran on which commit.
-- **NEXT 3, the one security review over everything** (`results/integration-review.json`): six
-  themes read the merged tree; nothing critical or high, two findings of medium severity, both
-  confirmed by a second reader, and 31 low ones. **The beta waits for the two groups that fix the
-  medium findings:** `integration-1` (a host started while another command holds the unattended
-  store writes untagged lines into a keyed `sessions.log`) and `integration-2` (a Control viewer
-  that holds an injected key down defeats the Windows panic key's system hot key). Both are in
-  work on the build VM; their briefs are in `next/second-machine/`. A last part of the review
-  (the Linux host as merged, the hand-resolved merge `7bd8af2f`, the plan and decision changes)
-  is running; after the two groups are merged, their merges are read as well.
-- **The gate:** `cargo xtask verify` was green on the build VM at `9a2aa8cb` (3209 passed, 0
-  failed, 26 ignored) and has not been run there on a later commit; CI was green on `main` at
-  `8715d8d9`. The merge of the Linux host's group (`7bd8af2f`) failed clippy in CI on a trial
-  branch (a `std::time::Duration` that the merged file imports already), which `4c74489c`
-  corrected; the ledger's rows name the runs. `main` is pushed only after CI has passed on a trial
-  branch (`ci/main-next`) or the gate has passed here.
-- **What is on GitHub and what is not.** A lane's branch (`fix/slice3-a` to `-f`) is pushed only
-  when a group on it is finished and reviewed. Today `-b`, `-c` and `-e` equal what was merged;
-  `-a`, `-d` and `-f` on GitHub hold the groups merged earlier, and the three groups in work
-  (`integration-1` on `-a`, `integration-2` on `-d`, `followups-b4` on `-f`) exist only on the
-  build VM. If that machine is lost: take `main`, run the three groups again from their briefs
-  with `next/second-machine/fix-group.workflow.js`, then go on with the list below.
-- **Still to do before the tag, in this order:** merge the two groups (and run clippy and the
-  Windows cross-lint on each merge before anything else); the gate on the merged head; the
-  review's last part read and its findings dealt with; a last documentation pass (the two groups,
-  the review's last part, decisions from M1-141); then `docs/RELEASING.md` from its step 1.
-  `next/second-machine/release-checks.workflow.js` runs the checks of the built zips on the build
-  VM (never run so far).
+- **NEXT 1 to NEXT 4 are done and on `main`.** Every fix group of the beta is merged, each written
+  by one writer, read by reviewers who tried to refute it, corrected and checked again; the
+  notes' section *Security reviews* names each with its merge. `r2-host-cli-2` and `linux-host-2`
+  are held back until the beta is out (their briefs are in
+  `docs/audit/2026-12-05/next/second-machine/`). The record of each group is
+  `docs/audit/2026-12-05/results/second-round.json`; the decisions are M1-118 to M1-146 in
+  `docs/notes/decisions.md` (the next free number is M1-147); the ledger's sections of 2026-12-08
+  say what ran on which commit.
+- **The one security review over everything** (`results/integration-review.json`) has its four
+  parts: nothing critical or high; six findings of medium severity, none open (two closed in the
+  code by groups `integration-1` and `integration-2`, one corrected in the documents, three in
+  the program's own words by group `integration-3`); its low findings are in the ledger and,
+  where a tester can meet them, in the notes' *Known limitations*.
+- **The gate:** `cargo xtask verify` was green on the build VM at `cb17c392`, which holds every fix
+  group of the beta (3275 passed, 0 failed, 26 ignored); the commits after it change documents
+  only. CI was green on `main` at `fb45c112`. The ledger's rows name the runs.
+- **The release documents:** `packaging/release/NOTES-v0.1.0-slice.3.md` is the release page's
+  template (its `@@NAME@@` markers are filled in a copy when the release is made);
+  `NOTES-v0.1.0-slice.3-changes.md` beside it is the full text of what is new, published as
+  committed, because a release page holds at most 125,000 characters (decision M1-141);
+  `packaging/release/README-release.md` is the guide in both zips, with the two-computer test in
+  13 steps; `docs/RELEASING.md` is the process.
+- **Still to do, in this order:** `docs/RELEASING.md` from its step 1 on the release commit: the
+  gate, CI's run of that commit, `cargo xtask dist`, the smoke tests and the live checks
+  (`next/second-machine/release-checks.workflow.js` runs them; it has not run so far), the notes,
+  the tag, the publication, the assets downloaded again and the release-smoke run. Then NEXT 6.
 - **Not done:** the release (NEXT 5) and the two-machine test (NEXT 6).
-- **Told to the owner on 2026-12-08, not answered so far:** the beta is to be published without
-  the three runs that blocker 3 asked for (two machines on one network; the window on a real
-  desktop; the background mode), as decision M1-123 records. Decisions M1-118 to M1-140 are the
-  orchestrator's calls and stand unless the owner says otherwise.
+- **What is on GitHub.** `main`, and the lanes' branches `fix/slice3-a` to `-f`, which equal what
+  was merged. If the build VM is lost before the release, take `main` and go on from the list
+  above; nothing of the beta's code exists only on that machine.
+- **Told to the owner on 2026-12-08, several times, and not answered so far:** the beta is to be
+  published without the three runs that blocker 3 asked for (two machines on one network; the
+  window on a real desktop; the background mode), as decision M1-123 records. Decisions M1-118
+  to M1-146 are the orchestrator's calls and stand unless the owner says otherwise.
 - The block below still names a command `tornect devices remove`, which does not exist:
   `tornect devices` lists the saved devices and, with `--clear-refusals`, lifts a ban. A device
   is removed on the host in the window (*Remove device…*); a viewer forgets a host with *Forget
