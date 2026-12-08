@@ -445,6 +445,8 @@ fn staged<T>(
     place: impl FnOnce(&Path) -> std::io::Result<T>,
 ) -> Result<std::io::Result<T>> {
     let file = write_temporary(tmp, bytes)?;
+    #[cfg(test)]
+    seam::at(seam::Point::Written, tmp);
     // Unlocked explicitly, not left to the close: Microsoft's page on
     // `LockFileEx` says the locks a closed handle still holds are unlocked
     // by the system, but "the time it takes for the operating system to
@@ -585,6 +587,9 @@ mod seam {
         /// The sweep has taken a temporary file's lock and removed the file
         /// or kept it, and is about to close its handle.
         SweepBeforeClose,
+        /// `staged` has written and synced the temporary file (the path the
+        /// hook gets) and is about to let its lock go.
+        Written,
         /// `put` or `put_new` has written its temporary file (the path the
         /// hook gets) and is about to rename or link it into place.
         Placing,
@@ -995,6 +1000,33 @@ mod tests {
         drop(held);
         assert_eq!(store.sweep_temporaries(), 1);
         assert!(!tmp.exists());
+    }
+
+    /// The security review of followups-b4, note 6: `put` and `put_new`
+    /// themselves hold the temporary file's lock while it is written and
+    /// synced (the test above calls `write_temporary` alone), so a sweep in
+    /// another process leaves it alone however long a slow `sync_all` takes.
+    #[test]
+    fn put_and_put_new_hold_the_lock_while_the_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _hook = seam::set({
+            let held = std::rc::Rc::clone(&held);
+            move |point, tmp: &Path| {
+                if point == seam::Point::Written {
+                    held.borrow_mut().push(!unlocked(tmp));
+                }
+            }
+        });
+        store.put("a", b"secret").unwrap();
+        assert_eq!(*held.borrow(), [true], "put wrote without the lock");
+        assert!(store.put_new("b", b"secret").unwrap());
+        assert_eq!(
+            *held.borrow(),
+            [true, true],
+            "put_new wrote without the lock"
+        );
     }
 
     /// The security review of followups-b3, note 3 (a): a crashed process
