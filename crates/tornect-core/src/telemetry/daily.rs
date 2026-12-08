@@ -312,8 +312,13 @@ fn full_line(now: OffsetDateTime, cap: u64) -> Vec<u8> {
 
 /// Empty the daily file at `path` in place, under its lock, so that a writer
 /// that has it open (this process's or another's) goes on appending to it
-/// from its new end. Only a regular file is emptied ([`open_regular`]), never
-/// what a link in its place points to.
+/// from its new end. Only a regular file is emptied ([`open_regular`]): a
+/// symbolic link or junction in its place is refused, and on Unix so is one
+/// swapped in between that check and the open, before anything is emptied.
+/// On Windows one swapped in in that instant is followed and what it points
+/// to is emptied, and on every system a hard link to another file, which is
+/// a regular file itself, is emptied with that file; only the account that
+/// owns the folder can put either there.
 pub(super) fn empty(path: &Path) -> io::Result<()> {
     std::fs::symlink_metadata(path)?;
     let file = open_regular(path, |path| OpenOptions::new().write(true).open(path))?;
@@ -417,7 +422,8 @@ fn open_day(dir: &Path, kept: usize, day: Date) -> io::Result<File> {
 /// not depend on `libc`; the open with `create` can then leave an empty
 /// file where such a link pointed, and writes nothing into it. On Windows a
 /// link swapped in between the check and the open is followed; only the
-/// account that owns the folder can put one there.
+/// account that owns the folder can put one there. On Unix a name that is
+/// gone by the check after the open is NotFound.
 fn open_regular(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io::Result<File> {
     let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
     if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
@@ -428,9 +434,15 @@ fn open_regular(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io
     #[cfg(unix)]
     let same = {
         use std::os::unix::fs::MetadataExt as _;
-        std::fs::symlink_metadata(path).is_ok_and(|named| {
-            named.is_file() && (named.dev(), named.ino()) == (opened.dev(), opened.ino())
-        })
+        match std::fs::symlink_metadata(path) {
+            Ok(named) => {
+                named.is_file() && (named.dev(), named.ino()) == (opened.dev(), opened.ino())
+            }
+            // Deleted since the open (the QA check of followups-b4): gone,
+            // which a purge does not count as left behind.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+            Err(_) => false,
+        }
     };
     #[cfg(not(unix))]
     let same = true;
@@ -903,6 +915,26 @@ mod tests {
         assert!(open_regular(&path, replaced).is_err(), "another file");
         let same = |path: &Path| OpenOptions::new().read(true).append(true).open(path);
         assert!(open_regular(&path, same).is_ok());
+    }
+
+    /// The QA check of followups-b4: a day's file deleted between the open
+    /// and the check after it (by hand, during a purge that empties it) is
+    /// reported as not found, which it is, not as something other than a
+    /// regular file; the purge then counts it as gone, not as a file the
+    /// user must delete by hand.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_deleted_between_the_open_and_the_check_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tornect.2026-12-07.log");
+        std::fs::write(&path, "ours\n").unwrap();
+        let deleted = |path: &Path| {
+            let file = OpenOptions::new().write(true).open(path)?;
+            std::fs::remove_file(path)?;
+            Ok(file)
+        };
+        let refused = open_regular(&path, deleted).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::NotFound, "{refused}");
     }
 
     /// The class byte: only Tornect's own warnings and errors are reserved.
