@@ -1146,10 +1146,14 @@ fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Which file a token was read from: its device and inode. Every write
-/// renames a new file into place ([`replace_token`]), so a token written
-/// again after it was read is another file, even with the same text.
-type FileId = (u64, u64);
+/// Which file a token was read from: its device, inode and change time.
+/// Every write renames a new file into place ([`replace_token`]), so a token
+/// written again after it was read is another file, even with the same text.
+/// The change time tells that file from the one read when it was given the
+/// same inode number: ext4 hands a freed number out again at once (a third
+/// write of one token got the first file's number in 200 rounds of 200 on
+/// the build VM).
+type FileId = (u64, u64, i64, i64);
 
 /// The stored token, if there is a well-formed one.
 pub(crate) fn read_token(file: &Path) -> Option<String> {
@@ -1164,7 +1168,10 @@ fn read_token_from(file: &Path) -> Option<(String, Option<FileId>)> {
     let mut text = String::new();
     let from = match std::fs::File::open(file) {
         Ok(f) => {
-            let from = f.metadata().ok().map(|m| (m.dev(), m.ino()));
+            let from = f
+                .metadata()
+                .ok()
+                .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()));
             if let Err(e) = f.take(MAX_TOKEN as u64 + 2).read_to_string(&mut text) {
                 tracing::warn!(error = %e, "the portal restore token is unreadable; the desktop will ask again");
                 return None;
@@ -1559,6 +1566,39 @@ mod tests {
         let (presented, read_from) = read_token_from(&file).unwrap();
         forget_spent(&file, Some(&presented), read_from);
         assert!(!file.exists(), "a spent token was kept");
+    }
+
+    /// The same token stored again in a new file that was given the inode
+    /// number of the file it was read from is kept too. ext4 hands a freed
+    /// number out again at once: when two starts store one token again in
+    /// turn (an ended session's start in its grace, then a later session's)
+    /// while a third start that presented it waits on a dialog, the second
+    /// of those writes gets the number of the file the third read. Written in
+    /// place here, which keeps the device and the inode and changes the rest,
+    /// as such a file does.
+    #[cfg(unix)]
+    #[test]
+    fn a_token_stored_again_under_a_reused_inode_number_is_kept() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        remember_token(&file, Some("same-token"));
+        let (presented, read_from) = read_token_from(&file).unwrap();
+        let inode = |file: &Path| {
+            let m = std::fs::metadata(file).unwrap();
+            (m.dev(), m.ino())
+        };
+        let first = inode(&file);
+        // A change time can be as coarse as a clock tick.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&file, "same-token").unwrap();
+        assert_eq!(inode(&file), first);
+        forget_spent(&file, Some(&presented), read_from);
+        assert_eq!(
+            read_token(&file).as_deref(),
+            Some("same-token"),
+            "a grant stored again under a reused inode number was forgotten"
+        );
     }
 
     /// Records every event's fields as text.
