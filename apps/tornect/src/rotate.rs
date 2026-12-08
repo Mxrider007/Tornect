@@ -26,6 +26,9 @@ pub(crate) struct Rotated {
     pub forgotten: tornect_signal::ForgottenIdentity,
     /// How many remembered passwords were deleted, or why not all were.
     pub passwords: anyhow::Result<usize>,
+    /// How many of this home's daily log files were deleted or emptied: a
+    /// library's warning in them can name the start of the old ID.
+    pub logs: usize,
 }
 
 /// A rotation that stopped after the guard's wipe: unattended access was
@@ -67,11 +70,13 @@ pub(crate) fn rotate_id(
     let (id, forgotten) = new_identity(paths, store)
         .map_err(|error| anyhow::Error::new(PartialRotation { error }))?;
     let passwords = saved.map_or(Ok(0), |saved| ua_client::forget_all(paths, saved));
+    let logs = tornect_core::telemetry::purge_log_files(&paths.log_dir);
     Ok(Rotated {
         grants,
         id,
         forgotten,
         passwords,
+        logs,
     })
 }
 
@@ -175,6 +180,51 @@ mod tests {
             .collect();
         assert_eq!(rotations.len(), 1, "one line, the guard's");
         assert_eq!(rotations[0].by, Some(Actor::Ui));
+    }
+
+    /// The security review of 2026-12-06, note 3: Rotate ID deletes this
+    /// home's daily log files (a library's warning in them can name the start
+    /// of the old ID); `sessions.log`, which records the rotation, and every
+    /// other file stay. (Today's file, emptied in place, is the telemetry
+    /// test's.)
+    #[test]
+    fn rotate_id_purges_the_daily_log_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure().unwrap();
+        let secrets = Arc::new(FileSecretStore::open(paths.keys_dir()).unwrap());
+        let (old, _) = load_or_create_host_identity(&*secrets).unwrap();
+        let short = &old.id().onion_address()[..8];
+        std::fs::create_dir_all(&paths.log_dir).unwrap();
+        let older = paths.log_dir.join("tornect.2026-11-30.log");
+        std::fs::write(&older, format!("a warning naming tornect-{short}\n")).unwrap();
+        let other = paths.log_dir.join("notes.txt");
+        std::fs::write(&other, "kept\n").unwrap();
+        let log = SessionLog::new(paths.sessions_log());
+        let store = GrantStore::open(
+            &paths,
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            Arc::new(SystemClock::default()),
+            log.clone(),
+        )
+        .unwrap();
+        let guard = MutationGuard::new(
+            store,
+            Arc::new(AllowAllReAuth::default()),
+            Arc::new(NoSessionActivity),
+            Arc::new(tornect_core::levels::FixedFacts::linux()),
+        );
+        let rotated = rotate_id(&paths, &guard, Actor::Cli, &*secrets, None).unwrap();
+        assert_eq!(rotated.logs, 1);
+        assert!(!older.exists(), "an earlier day's file stayed");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "kept\n");
+        assert!(
+            log.read_all()
+                .unwrap()
+                .iter()
+                .any(|r| r.event == SessionEvent::HostIdRotated),
+            "sessions.log lost its rotation line"
+        );
     }
 
     /// As the operator ruled: `tornect rotate-id` refuses while a host

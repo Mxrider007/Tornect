@@ -481,6 +481,13 @@ async fn run_host(
         }
     );
     let status = spawn_status_reporter(listener.status());
+    // Pairing refused for everyone while attempts nobody could answer spent
+    // the budget (finding A): a line when it begins, at most one a minute.
+    let starved = crate::host::watch_starved(Arc::clone(&deps.policy), |line| {
+        if let Some(line) = line {
+            crate::host::note(format_args!("{line}"));
+        }
+    });
 
     // Answered pings and finished sessions, for `--once`.
     let (served_tx, mut served_rx) = watch::channel(0u64);
@@ -569,6 +576,7 @@ async fn run_host(
     }
     audit.flush();
     status.abort();
+    starved.abort();
     // The `BYE`s just written still have to leave through Tor: the listener
     // closes its circuits only after a bounded drain (`SHUTDOWN_DRAIN`).
     listener.shutdown().await;
@@ -2757,8 +2765,22 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
                 "Nobody answered the pairing request on the host in time.".into()
             }
             pair_reject::BUSY => "The host is in a session; try again when it has ended.".into(),
-            pair_reject::BANNED | pair_reject::RATE_LIMITED | pair_reject::IN_FLIGHT => {
-                "Too many pairing attempts; wait a few minutes and try again.".into()
+            // Review note 1 of the first fix round: each says what it is.
+            pair_reject::IN_FLIGHT => {
+                "An earlier pairing attempt of this device is still open on the host (its request \
+                 is still showing there, or the host waits up to 20 seconds for a connection that \
+                 broke off); try again in a minute."
+                    .into()
+            }
+            pair_reject::RATE_LIMITED => {
+                "The host is refusing pairings for now: too many attempts reached it, from this \
+                 device or from others. Wait a few minutes, then try again."
+                    .into()
+            }
+            pair_reject::BANNED => {
+                "The host's user refused this device's pairing requests too often; the host \
+                 refuses this device for an hour or more."
+                    .into()
             }
             _ => "".into(),
         },
@@ -2808,6 +2830,37 @@ mod tests {
     };
 
     use super::*;
+
+    /// Review note 1 of the first fix round: the three refusals a pairing
+    /// gets before anyone is asked each say what they are. `IN_FLIGHT`: an
+    /// earlier attempt of this device is still open there (its card, up to a
+    /// minute, or a stream that went silent, up to 20 s); `RATE_LIMITED`: the
+    /// pairing budget is used up (minutes); `BANNED`: refused too often, an
+    /// hour or more. They used to share "wait a few minutes".
+    #[test]
+    fn each_pairing_refusal_says_what_it_is() {
+        let text = |reason| {
+            format!(
+                "{:#}",
+                explain_handshake(HandshakeError::PairRejected {
+                    reason,
+                    detail: None
+                })
+            )
+        };
+        let in_flight = text(pair_reject::IN_FLIGHT);
+        let limited = text(pair_reject::RATE_LIMITED);
+        let banned = text(pair_reject::BANNED);
+        assert!(
+            in_flight.contains("earlier pairing attempt") && in_flight.contains("a minute"),
+            "{in_flight}"
+        );
+        assert!(limited.contains("few minutes"), "{limited}");
+        assert!(banned.contains("an hour"), "{banned}");
+        for said in [&in_flight, &limited, &banned] {
+            assert!(!said.contains('`'), "{said}");
+        }
+    }
 
     /// Design `invite` §2.5: `connect`, `ping` and `admin` take the host's ID
     /// bare, grouped, with `.onion`, as a `tornect:` link or inside a whole
