@@ -622,16 +622,17 @@ task cancelled) on one host-wide `pair_rejected` line with `detail` `NO_PAIR_REQ
 (`count` and `distinct` keys, no device), written at the first event after its window closes, at the
 host's flush on shutdown, or when the audit sink is dropped (a host killed before then loses that
 line); one that left at the card on its own `pair_requested` and `REQUESTER_LEFT` lines; a `BUSY` one
-on its `BUSY` line. While the host-wide bucket is empty and such attempts happened in the last 10
-minutes, the terminal host prints on stderr, and the window shows in Recent activity (one such line,
+on its `BUSY` line. While the host-wide bucket is empty, or the 8 admissions at once are all held, and
+such attempts happened in the last 10 minutes, the terminal host prints on stderr, and the window shows in Recent activity (one such line,
 the newest): "pairing is being refused for now (the pairing limit is used up): N attempts in the last
 10 minutes ended before you could answer", with what to do. The state is read every 5 s, said when it
 begins and at most once a minute while it lasts, and the window takes its line out once the state has
-been over for a minute. An attempt the owner answered, or whose 60 s card ran out, is not counted,
-also on the terminal host when that question waited behind another one and was never printed; and the
-notice does not look at a full set of 8 admissions, so a stranger who holds them with requests left to
-time out stays out of it (the owner sees one question a minute, and `sessions.log` has their lines;
-both an open low finding of the security review). The re-pair of a device the host already pins (decision M1-32)
+been over for a minute. The 60 s card of a key the host does not pin that ran out counts with those
+attempts, never toward the temp-ban: the terminal shows one question at a time, so such a card may
+never have come up, and in the window, whose cards all show at once, every time-out counts too, so
+there the notice also counts cards the person saw and let run out (a low finding of the integration
+security review of 2026-12-08); an attempt the owner answered is not counted, and a host that cannot
+ask never shows the notice (decision M1-131 (3)). The re-pair of a device the host already pins (decision M1-32)
 is charged to a host-wide bucket of the saved devices' own (6, then one per 50 s) and to its per-key
 bucket, and is not held to the cap of 8 admissions at once: those attempts stop no saved device from
 pairing again, a re-pair takes nothing from the budget of the keys the host does not pin, and a
@@ -1857,7 +1858,12 @@ kept).
 **B.8.7.4 Panic key, CLI, IPC, emergency stop.** Panic (`security.panic_key`, default
 Ctrl+Alt+End) ends any session and, if it was unattended, suspends that grant; pressed **twice
 within 2 s** ⇒ master off (persisted) + toast (hold-to-disable is NEEDS-DEVICE where key-up is
-unavailable). A press is detected from physical events only (Windows low-level hook filtering
+unavailable). The kill comes first; the grant's suspension and master off are store writes that log
+first, so while their `sessions.log` line cannot be appended (a full disk, a sharing violation on
+Windows, a line still owed, another local process holding `sessions.log.lock` for more than 3 s,
+M1-122) they fail and leave the store as it was, the sessions already ended, and so does any other
+deny-direction write such as `tornect unattended revoke` (a low finding of the integration security
+review of 2026-12-08, open in the code). A press is detected from physical events only (Windows low-level hook filtering
 `LLKHF_INJECTED`; macOS `CGEventTap` with source-PID filter; Wayland GlobalShortcuts portal bound
 in the wizard, readiness row "Panic key: bound / unavailable"). On Linux each of the portal's two
 steps (the session, then `BindShortcuts`) waits at most 60 s; a `BindShortcuts` that fails or is not
@@ -2372,8 +2378,13 @@ with `K_log = HKDF-SHA256(ikm = K_master, salt = "tornect/v1/keystore", info = "
 written while no `K_master` exists (attended-only installs) carry `prev` and `tag = null`, and
 verification starts at the first tagged line; a writer outside the host's store (the client's own
 lines, `tornect devices --clear-refusals`) takes `K_log` where a `K_master` exists and tags its
-lines, and where that key exists but cannot be read `--clear-refusals` refuses and writes nothing
-(decision M1-132); the chain head is written into the store
+lines, reading the key once its append holds `sessions.log.lock`, and where that key exists but cannot
+be read `--clear-refusals` refuses and writes nothing (decision M1-132); a host without its store
+(M1-46), and a host's writers beside a store that failed closed while that store has installed no key
+(the FSM's audit lines, the router mappings', the services', the window's own), read `K_log` from
+`keys/` at each append once it holds `sessions.log.lock`: the line is tagged where the key can be
+read, untagged where no `K_master` exists, and not written where it exists but cannot be read, which
+is said once and then with the count (those lines are lost for the run; decision M1-142); the chain head is written into the store
 (`log_chain_head`) at every unattended/grant event. The log append and the store-head write cannot
 be one atomic operation, so the order is fixed: append + fsync the log line first, then write the
 store head (a `kill -9` in between, A6, therefore leaves at most one validly tagged line beyond the
@@ -2530,7 +2541,7 @@ A18 and A19 are used in docs/VERIFICATION.md.
 - One mutation guard consulted by UI, IPC, CLI and startup reload; re-auth is a fresh OS dialog per operation; deny-direction paths need nothing and kill sessions ≤ 1 s; popups suppressed during remote sessions; an attended request never ends a live unattended session (B.8.6.4); policy never read from `config.toml`; admin scope (B.8.4.1) enforced from the requester's grant, and a remote `unlock` clears `Suspended{Admin}` but never `Suspended{LocalBlock|Panic|Local}`; backup export is access-increasing; `RegFinish` needs the live `reg_txn` from a re-authenticated `RegStart`; every registration upload (`RegFinish`, the window's create and set-password) passes the guard's `UploadCheck` (the OPAQUE parse the host installs) before any dialog and before the transaction is taken, a refusal logged as `GrantMutationRefused` without the upload's bytes (decision M1-113).
 - Store: AEAD with header AAD, generation anchor (bumped by every policy write — access-increasing and deny-direction alike, revocations included — never by runtime-state writes; an owed bump is carried as `pending_anchor` while the keychain is unwritable; store ≥ anchor accepted, older ⇒ fail closed, so a pre-revocation store never loads), `machine_id_hash` mismatch ⇒ grants `Disabled{by: Restore}`, fail closed on every load error — a guarantee against parties without `K_master` (T9 is out of scope), atomic writes, single writer, 0600/ACL, tombstones merged on import, `Zeroizing` buffers.
 - Indicator/panic/block window: physical-input-only detection of a panic press (the Windows system hot key, which injected keys may fire, only ends sessions as Stop does: never a press, no grant suspended, never master off; M1-119), re-assertion, un-closable, DND-independent in-app surface; view-only refuses `input`/`clip`/`file` at the QUIC layer, and on the Tor path binds the services stream with caps ⊆ `CHAT`, a clipboard or file frame ending it with `NOT_OFFERED` before its body is read (M1-76); the mode clamp is monotone toward view-only (`SessionMode::most_restrictive`).
-- Logs: pinned label only, rate-aggregated rejects, every writer outside the host's store tags its lines with `K_log` where a `K_master` exists (B.8.13), hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13; no store write lands before an owed outcome line, a success whose line is owed starts no session, and a load counts only a tag-verified outcome line on the chain from the head as the pending charge's own, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
+- Logs: pinned label only, rate-aggregated rejects, every writer outside the host's store tags its lines with `K_log` where a `K_master` exists, and writes nothing while that key exists but cannot be read (B.8.13, M1-142), a deny-direction write whose line cannot be appended fails after the kill (B.8.7.4), hash chain + tag with the head in the store (append + fsync before the head write; tagged lines beyond the head accepted and the head advanced, B.8.13; no store write lands before an owed outcome line, a success whose line is owed starts no session, and a load counts only a tag-verified outcome line on the chain from the head as the pending charge's own, B.8.13), no secrets; client log present. Emergency stop: only the pk-bound `stop_token` is stored and compared (constant time), single-use. Restricted discovery: client-generated keys, pairing-mode window logged, caveats shown.
 - Fallback build: `pA`/`cA` only after a host message; constant-time compares; `w` wrapped and reduced wide from a 64-byte Argon2id output; `M`/`N` from the fixed seeds; `cA`/`cB` keyed by `KcA`/`KcB`, the token HKDF by `Ke`; suite fixed per grant, never two records for one grant.
 
 #### B.8.17 Open questions
@@ -2984,7 +2995,7 @@ tag."* — `/milestone <n>` (created in M0) expands to exactly this.
 | The repository owner name changes, or a stale one is taken over, so invitations point at someone else's downloads (M1-73) | L×H | One source, the workspace `repository` field, from which the invitation's download URL is derived and pinned by a test (`DOWNLOAD_URL`); never rename the repository; if it is renamed, keep the old name registered so nobody else can take it |
 | Unattended-access abuse or lockout DoS (stolen/cloned device keys, coached relatives, a hostile Control session, the owner locking themselves out, keychain unusable at autostart, lock-screen dead ends) | M×H | §B.8: two factors + per-grant OPAQUE; count-based ladder with lifetime budget, per-grant scope, no global breaker; remote revoke/unlock from another *My machines* Control device + emergency stop code; OS re-authentication for every access-increasing change through Tornect's own surfaces (endpoint-level rewrites by a Control session are out of scope, T9); file-keystore fallback with a stricter password policy; honest per-OS readiness (§B.8.8); the adversarial A-suite is cumulative — each milestone's rows are listed in §B.8.14 and gate it |
 | Tor fallback transport contradicts the research: §B.2/§B.8.4.2/M2 tunnel the same QUIC connection through the onion stream for a uniform `BIND` check, while quic.md §0/§9 argues for the session protocol directly over the onion stream (double congestion control, wasted Initial padding/DPLPMTUD probes, extra handshake RTTs) | M×M | **Decided** (decision M1-79, §B.8.17 item 7): the session protocol directly over the onion media stream, whose onion `Bind` MAC (an HMAC over `th_final` keyed from `session_token`, decisions M1-39, M1-41) keeps the token check on both paths; no QUIC over Tor; the M2 accept row is re-worded (Part C M2, decision M1-82), not dropped |
-| Direct connections (M2, decisions M1-78 … M1-87): the accepted peer learns this computer's addresses, one public STUN server per side and the router take part, and an on-path observer may recognise Tornect's UDP pattern | M×M | Disclosed where the person decides (the consent sheet, the CLI prompt, the grant sheet, a one-time notice that holds unattended sessions on Tor until answered) and in Settings and Privacy; the STUN list split by operator between the two roles (disjoint when both computers use the same list), names looked up on a timer, not per session; the router used only when it is the default gateway, one port for 600 s, released and swept; one switch (Paranoid) and a grant's `require_tor_only` turn it off; nothing before `SESSION_ACCEPT`, the client reveals first, and a Tor-only side touches no interface; off while Tor uses a bridge (M1-86); no address or device key in any log (M1-83); amplification bounded (≤ 560 B per unvalidated address since decision M1-106, whose change has no security review yet; ≤ 2:1); the security review at `m2a` and again at the M2 close (M1-77; done 2026-10-28, no defect) |
+| Direct connections (M2, decisions M1-78 … M1-87): the accepted peer learns this computer's addresses, one public STUN server per side and the router take part, and an on-path observer may recognise Tornect's UDP pattern | M×M | Disclosed where the person decides (the consent sheet, the CLI prompt, the grant sheet, a one-time notice that holds unattended sessions on Tor until answered) and in Settings and Privacy; the STUN list split by operator between the two roles (disjoint when both computers use the same list), names looked up on a timer, not per session; the router used only when it is the default gateway, one port for 600 s, released and swept; one switch (Paranoid) and a grant's `require_tor_only` turn it off; nothing before `SESSION_ACCEPT`, the client reveals first, and a Tor-only side touches no interface; off while Tor uses a bridge (M1-86); no address or device key in any log (M1-83); amplification bounded (≤ 560 B per unvalidated address since decision M1-106, whose change the security review of the first fix round read, 2026-12-06, `docs/audit/2026-12-05/results/integration.json`; ≤ 2:1); the security review at `m2a` and again at the M2 close (M1-77; done 2026-10-28, no defect) |
 
 ## Part F — Open product decisions (answer before/at M0)
 
