@@ -257,7 +257,10 @@ mod tests {
         // premortem-windows-4: the hook alone, its hot key held elsewhere.
         f.hot_key = crate::hotkey::HotKey::Taken;
         assert!(matches!(rows(&f).panic_key, Probe::Warn(_)), "hook only");
+        // Both paths warn too: the hot key only ends sessions.
         f.hot_key = crate::hotkey::HotKey::Registered;
+        assert!(matches!(rows(&f).panic_key, Probe::Warn(_)), "hot key");
+        f.hot_key = crate::hotkey::HotKey::NotApplicable;
         assert_eq!(rows(&f).panic_key, Probe::Ok);
         f.panic_key = KeyState::Unavailable;
         assert_eq!(

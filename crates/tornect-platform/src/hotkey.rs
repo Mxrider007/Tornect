@@ -263,24 +263,67 @@ impl Modifiers {
 /// This process's panic key: one watch per process.
 static STATE: AtomicU8 = AtomicU8::new(0);
 
+/// A state's value once a thread of the watch has ended ([`Stopped`]):
+/// unavailable for good.
+const STOPPED: u8 = 3;
+
 fn set_state(state: KeyState) {
-    STATE.store(
-        match state {
-            KeyState::NotTried => 0,
-            KeyState::Bound => 1,
-            KeyState::Unavailable => 2,
-        },
-        Ordering::SeqCst,
-    );
+    store_state(&STATE, state);
+}
+
+/// Keep `state` in `cell`, unless a thread of the watch has ended there
+/// already: the binding tells its state after its threads started, and one
+/// that ended first must not be made bound again.
+fn store_state(cell: &AtomicU8, state: KeyState) {
+    let value = match state {
+        KeyState::NotTried => 0,
+        KeyState::Bound => 1,
+        KeyState::Unavailable => 2,
+    };
+    let _ = cell.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+        (now != STOPPED).then_some(value)
+    });
+}
+
+fn load_state(cell: &AtomicU8) -> KeyState {
+    match cell.load(Ordering::SeqCst) {
+        1 => KeyState::Bound,
+        2 | STOPPED => KeyState::Unavailable,
+        _ => KeyState::NotTried,
+    }
 }
 
 /// Whether this process's panic key is bound.
 #[must_use]
 pub fn state() -> KeyState {
-    match STATE.load(Ordering::SeqCst) {
-        1 => KeyState::Bound,
-        2 => KeyState::Unavailable,
-        _ => KeyState::NotTried,
+    load_state(&STATE)
+}
+
+/// Ends the watch for good when a thread of it ends (Windows: the hook's
+/// thread leaves its message loop, on a `WM_QUIT` any program of this user
+/// can post to it or an error, or the acting thread unwinds from a panic in
+/// `pressed`): dropped as the thread returns or unwinds, it makes the
+/// state unavailable and keeps it so, and says it once in the log, so the
+/// readiness row no longer says the key is bound while nothing watches it
+/// (integration review, dead-hook-thread-keeps-row-green; the Linux half
+/// does the same when the portal's stream ends).
+#[cfg(any(windows, test))]
+struct Stopped {
+    /// The thread's name, for the log.
+    thread: &'static str,
+    /// The state it ends ([`STATE`]).
+    cell: &'static AtomicU8,
+}
+
+#[cfg(any(windows, test))]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        self.cell.store(STOPPED, Ordering::SeqCst);
+        tracing::warn!(
+            thread = self.thread,
+            panicked = std::thread::panicking(),
+            "a thread of the panic key ended: the panic key is no longer watched"
+        );
     }
 }
 
@@ -606,7 +649,15 @@ pub(crate) mod win {
         *PRESSES.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
         std::thread::Builder::new()
             .name("panic-key".to_owned())
-            .spawn(move || super::deliver(&rx, &pressed, super::end_only))?;
+            .spawn(move || {
+                // `deliver` returns only when every sender is gone, and
+                // `PRESSES` keeps one: any end of this thread is a failure.
+                let _stopped = super::Stopped {
+                    thread: "panic-key",
+                    cell: &super::STATE,
+                };
+                super::deliver(&rx, &pressed, super::end_only);
+            })?;
         let wanted = super::end_only().is_some();
         let (set, hooked) = mpsc::channel();
         std::thread::Builder::new()
@@ -625,6 +676,11 @@ pub(crate) mod win {
                     let _ = set.send(Err(std::io::Error::last_os_error()));
                     return;
                 }
+                // Dropped last, after the hot keys and the hook are undone.
+                let _stopped = super::Stopped {
+                    thread: "panic-key-hook",
+                    cell: &super::STATE,
+                };
                 forget_on_desktop_switch();
                 let (hot_key, ids) = if wanted {
                     register_hot_keys(chord)
@@ -851,7 +907,7 @@ pub enum HotKey {
     /// Not registered: nothing ends sessions for it in this host.
     NotUsed,
     /// Registered: a second path, the chord and the chord with each set of
-    /// the modifiers it lacks held as well ([`hot_key_registrations`]).
+    /// the modifiers it lacks held as well.
     Registered,
     /// Registered, but Windows refused the chord with some of the modifiers
     /// it lacks held as well, so holding those keeps the hot key from
@@ -1041,18 +1097,29 @@ fn refused_names(refused: u16) -> String {
 }
 
 /// The readiness row "Panic key" (§B.8.7.4) from the key's `state` and its
-/// system `hot_key`: bound with every path this system has is green; bound
-/// to the Windows keyboard hook alone warns, in words that say which path
-/// is live and what that misses, and what ends sessions in either host
-/// (the terminal host has no Stop button); not bound fails, as before
-/// (badge only).
+/// system `hot_key`: bound where this system has one path (Linux) is green.
+/// Bound on Windows warns in every case (a badge, never a failure), in words
+/// that say which path is live and what it misses: with the system hot key,
+/// that behind a window that runs as administrator only the hot key may see
+/// the keys, and that it only ends sessions and is not yet tried on Windows,
+/// so the row never presents it as a full second path (integration review,
+/// hot-key-jammed-by-held-injected-key); with the keyboard hook alone, what
+/// ends sessions in either host (the terminal host has no Stop button).
+/// Not bound, or no longer watched (a thread of the watch ended), fails, as
+/// before (badge only).
 #[must_use]
 pub fn probe(state: KeyState, hot_key: HotKey) -> tornect_core::unattended::readiness::Probe {
     use tornect_core::unattended::readiness::Probe;
     const MISSES: &str = "so it may do nothing while a window that runs as administrator is in \
          front (the Stop button, `tornect panic` and a terminal host's Ctrl-C still end sessions)";
     match (state, hot_key) {
-        (KeyState::Bound, HotKey::NotApplicable | HotKey::Registered) => Probe::Ok,
+        (KeyState::Bound, HotKey::NotApplicable) => Probe::Ok,
+        (KeyState::Bound, HotKey::Registered) => Probe::Warn(
+            "bound; behind a window that runs as administrator only its system shortcut may see \
+             the keys, and that only ends sessions, as Stop does, without suspending unattended \
+             access (not yet tried on Windows)"
+                .to_owned(),
+        ),
         (KeyState::Bound, HotKey::NotUsed) => {
             Probe::Warn(format!("bound to the keyboard hook only, {MISSES}"))
         }
@@ -1196,15 +1263,14 @@ mod hot_key_tests {
         assert_eq!(presses.load(Ordering::SeqCst), 0);
     }
 
-    /// The readiness row says which paths are live: both (or the one this
-    /// system has) is green; the hook alone warns and says why; unbound
-    /// fails as before. No message is cut by the IPC decoder.
+    /// The readiness row says which paths are live: the one this system has
+    /// (Linux) is green; on Windows both, or the hook alone, warn and say
+    /// why; unbound fails as before. No message is cut by the IPC decoder.
     #[test]
     fn the_row_says_which_paths_are_live() {
-        for hot_key in [HotKey::NotApplicable, HotKey::Registered] {
-            assert_eq!(probe(KeyState::Bound, hot_key), Probe::Ok, "{hot_key:?}");
-        }
+        assert_eq!(probe(KeyState::Bound, HotKey::NotApplicable), Probe::Ok);
         for (hot_key, says) in [
+            (HotKey::Registered, "only its system shortcut"),
             (HotKey::NotUsed, "keyboard hook only, so"),
             (HotKey::Taken, "another program holds its keys"),
             (HotKey::Failed, "Windows refused it"),
@@ -1484,6 +1550,56 @@ mod hot_key_tests {
                 assert!(row.contains("only ends sessions"), "{row}");
                 assert!(row.chars().count() <= MAX_PROBE_MESSAGE, "{row}");
             }
+        }
+    }
+
+    /// The integration review (hot-key-jammed-by-held-injected-key): the
+    /// row never presents the system hot key as a full second path. Where
+    /// it is registered, wholly or in part, the row warns (never fails)
+    /// and says that it only ends sessions and is not yet tried on Windows.
+    #[test]
+    fn the_row_never_shows_the_hot_key_as_a_full_second_path() {
+        for hot_key in [HotKey::Registered, HotKey::Partly(1 << hot_key_mods::WIN)] {
+            let row = probe(KeyState::Bound, hot_key);
+            let Probe::Warn(text) = &row else {
+                panic!("{hot_key:?}: {row:?}");
+            };
+            for says in ["only ends sessions", "not yet tried on Windows"] {
+                assert!(
+                    text.contains(says),
+                    "{hot_key:?} does not say {says}: {text}"
+                );
+            }
+            assert!(text.chars().count() <= MAX_PROBE_MESSAGE, "{text}");
+        }
+    }
+
+    /// The integration review (dead-hook-thread-keeps-row-green): when a
+    /// thread of the watch ends, by returning or by a panic, the key is no
+    /// longer bound, and the binding's own report, if it comes later, does
+    /// not make it bound again; the row fails.
+    #[test]
+    fn a_watch_thread_that_ends_leaves_the_key_unavailable() {
+        static RETURNS: AtomicU8 = AtomicU8::new(0);
+        static PANICS: AtomicU8 = AtomicU8::new(0);
+        for (cell, panics) in [(&RETURNS, false), (&PANICS, true)] {
+            store_state(cell, KeyState::Bound);
+            assert_eq!(load_state(cell), KeyState::Bound);
+            let thread = std::thread::spawn(move || {
+                let _stopped = Stopped {
+                    thread: "test",
+                    cell,
+                };
+                assert!(!panics, "a press panicked");
+            });
+            assert_eq!(thread.join().is_err(), panics);
+            assert_eq!(load_state(cell), KeyState::Unavailable, "panics: {panics}");
+            store_state(cell, KeyState::Bound);
+            assert_eq!(load_state(cell), KeyState::Unavailable, "bound again");
+            assert_eq!(
+                probe(load_state(cell), HotKey::Registered),
+                Probe::Fail("Panic key: unavailable".to_owned())
+            );
         }
     }
 
