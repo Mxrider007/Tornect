@@ -967,9 +967,22 @@ pub type LogKeyRead<'a> =
     dyn Fn() -> std::result::Result<Option<Zeroizing<[u8; 32]>>, KeyUnreadable> + 'a;
 
 /// A [`LogKeyRead`] a handle keeps for every append
-/// ([`SessionLog::read_key_at_each_append`]).
+/// ([`SessionLog::read_key_at_each_append`]), or for those made while no key is
+/// installed ([`SessionLog::with_key_fallback`]).
 pub type LogKeySource =
     Arc<dyn Fn() -> std::result::Result<Option<Zeroizing<[u8; 32]>>, KeyUnreadable> + Send + Sync>;
+
+/// Where one append takes its tag's key from.
+#[derive(Clone, Copy)]
+enum KeyFrom<'k> {
+    /// The key [`SessionLog::set_log_key`] installed.
+    Installed,
+    /// Read under the sidecar lock ([`SessionLog::append_keyed_by`]).
+    Read(&'k LogKeyRead<'k>),
+    /// The installed key; while none is installed, read under the sidecar lock
+    /// ([`SessionLog::with_key_fallback`]).
+    InstalledElse(&'k LogKeyRead<'k>),
+}
 
 /// The error of an append whose key provider answered [`KeyUnreadable`]
 /// ([`SessionLog::withheld`]). No path: it would name the account.
@@ -985,9 +998,9 @@ struct ChainState {
     key: Option<Zeroizing<[u8; 32]>>,
     /// Read at each append instead of `key` ([`SessionLog::read_key_at_each_append`]).
     source: Option<LogKeySource>,
-    /// Lines `source` withheld since this handle last wrote one: said once when the
-    /// first is withheld, and their count when a line is written again or the last
-    /// clone of the handle goes.
+    /// Lines `source`, or a handle's key fallback, withheld since a handle with
+    /// either last wrote one: said once when the first is withheld, and their count
+    /// when a line is written again or the last clone of the handle goes.
     withheld: u64,
 }
 
@@ -1196,6 +1209,9 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 pub struct SessionLog {
     path: PathBuf,
     chain: Arc<Mutex<ChainState>>,
+    /// Read while no key is installed ([`Self::with_key_fallback`]): this handle's
+    /// and its clones' own, never the chain's.
+    key_fallback: Option<LogKeySource>,
 }
 
 impl std::fmt::Debug for SessionLog {
@@ -1205,6 +1221,7 @@ impl std::fmt::Debug for SessionLog {
             .field("path", &self.path)
             .field("keyed", &st.key.is_some())
             .field("reads_key_at_each_append", &st.source.is_some())
+            .field("key_fallback", &self.key_fallback.is_some())
             .finish()
     }
 }
@@ -1221,6 +1238,28 @@ impl SessionLog {
                 source: None,
                 withheld: 0,
             })),
+            key_fallback: None,
+        }
+    }
+
+    /// A handle on this one's chain (the cached tail, the installed key and the
+    /// withheld count are shared, so lines of the two never read as another
+    /// writer's) whose appends, and its clones', tag with the key
+    /// [`Self::set_log_key`] installed and, while none is installed, read `K_log`
+    /// from `fallback` once they hold the sidecar lock, as [`Self::append_keyed_by`]
+    /// does; a line `fallback` withholds is said as on a handle that [reads its key
+    /// at each append](Self::read_key_at_each_append). For the writers beside an
+    /// unattended store that failed closed, which installs no key where `K_master`
+    /// could not be read and holds its own lines back until it can (§B.8.13):
+    /// theirs, untagged past the chain's start, would break it for good. `self`,
+    /// the store's handle, and every other clone of it keep appending with the
+    /// installed key only, so the store's lines never wait on `fallback`.
+    #[must_use]
+    pub fn with_key_fallback(&self, fallback: LogKeySource) -> Self {
+        Self {
+            path: self.path.clone(),
+            chain: Arc::clone(&self.chain),
+            key_fallback: Some(fallback),
         }
     }
 
@@ -1426,13 +1465,15 @@ impl SessionLog {
     /// writing nothing, when another writer holds the log's lock past
     /// [`APPEND_LOCK_WAIT`]. The tag's key is the one [`Self::set_log_key`]
     /// installed, or, on a handle that [reads it at each
-    /// append](Self::read_key_at_each_append), the source's.
+    /// append](Self::read_key_at_each_append), the source's, or, on one [with a
+    /// fallback](Self::with_key_fallback) while none is installed, the fallback's.
     pub fn append_chained(&self, record: &SessionRecord) -> Result<[u8; 32]> {
         let source = self.chain.lock().source.clone();
-        let Some(source) = source else {
-            return self.append_with(record, None);
+        let written = match (&source, &self.key_fallback) {
+            (Some(source), _) => self.append_with(record, KeyFrom::Read(&**source)),
+            (None, Some(fallback)) => self.append_with(record, KeyFrom::InstalledElse(&**fallback)),
+            (None, None) => return self.append_with(record, KeyFrom::Installed),
         };
-        let written = self.append_with(record, Some(&*source));
         // Said with no lock held: a blocked stderr must hold no other writer up.
         let mut st = self.chain.lock();
         match &written {
@@ -1475,15 +1516,11 @@ impl SessionLog {
         record: &SessionRecord,
         key: &LogKeyRead<'_>,
     ) -> Result<[u8; 32]> {
-        self.append_with(record, Some(key))
+        self.append_with(record, KeyFrom::Read(key))
     }
 
-    /// The one append: `key` read under the sidecar lock, or the installed key.
-    fn append_with(
-        &self,
-        record: &SessionRecord,
-        key: Option<&LogKeyRead<'_>>,
-    ) -> Result<[u8; 32]> {
+    /// The one append, its tag's key taken as `key` says.
+    fn append_with(&self, record: &SessionRecord, key: KeyFrom<'_>) -> Result<[u8; 32]> {
         let mut notes = AppendNotes::default();
         let written = self.append_locked(record, key, &mut notes);
         // Said once the chain mutex and the sidecar lock are let go.
@@ -1496,7 +1533,7 @@ impl SessionLog {
     fn append_locked(
         &self,
         record: &SessionRecord,
-        key: Option<&LogKeyRead<'_>>,
+        key: KeyFrom<'_>,
         notes: &mut AppendNotes,
     ) -> Result<[u8; 32]> {
         if let Some(parent) = self.path.parent() {
@@ -1508,8 +1545,9 @@ impl SessionLog {
         let _lock = self.lock_for_append()?;
         let read;
         let key = match key {
-            None => st.key.as_ref(),
-            Some(read_key) => {
+            KeyFrom::Installed => st.key.as_ref(),
+            KeyFrom::InstalledElse(_) if st.key.is_some() => st.key.as_ref(),
+            KeyFrom::Read(read_key) | KeyFrom::InstalledElse(read_key) => {
                 read = read_key()
                     .map_err(|KeyUnreadable| CoreError::KeychainLocked(KEY_UNREADABLE.into()))?;
                 read.as_ref()
@@ -3499,6 +3537,107 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         let chain = parse_line_chain(&lines[1]).unwrap();
         assert_eq!(chain.tag, Some(line_tag(&[5; 32], &chain.without_tag)));
+    }
+
+    /// Review of integration-1: a handle with a key fallback, on the chain of
+    /// a store's handle that installed no key (its `K_master` could not be
+    /// read), reads the fallback under the sidecar lock while no key is
+    /// installed, writes nothing it cannot tag and says so once, while the
+    /// store's own handle never reads it; once the store installs its key,
+    /// both tag with that key and the fallback is not read again. The two
+    /// share one chain, so their lines in turn are never said as another
+    /// writer's.
+    #[test]
+    fn a_handle_with_a_key_fallback_reads_it_only_while_no_key_is_installed() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let store = SessionLog::new(&path);
+        store
+            .append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let readable = Arc::new(AtomicBool::new(false));
+        let beside = store.with_key_fallback({
+            let (reads, readable, lock) =
+                (Arc::clone(&reads), Arc::clone(&readable), store.lock_path());
+            Arc::new(move || {
+                let other = open_lock_file(&lock).unwrap();
+                assert!(other.try_lock().is_err(), "read without the lock");
+                reads.fetch_add(1, Ordering::SeqCst);
+                if readable.load(Ordering::SeqCst) {
+                    Ok(Some(Zeroizing::new([6; 32])))
+                } else {
+                    Err(KeyUnreadable)
+                }
+            })
+        });
+        let reader = SessionLog::new(&path);
+        let ((), said) = saying(|| {
+            for log in [&beside, &beside.clone()] {
+                let e = log
+                    .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                    .unwrap_err();
+                assert!(SessionLog::withheld(&e), "{e}");
+            }
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+            store
+                .append(&SessionRecord::now(SessionEvent::StoreLoadFailed))
+                .unwrap();
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                2,
+                "the store's line read the fallback"
+            );
+            readable.store(true, Ordering::SeqCst);
+            beside
+                .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+            assert_eq!(reads.load(Ordering::SeqCst), 3);
+            // The store's recovery load installs its key.
+            readable.store(false, Ordering::SeqCst);
+            store.set_log_key(Some(Zeroizing::new([9; 32])));
+            beside
+                .append(&SessionRecord::now(SessionEvent::SessionEnded))
+                .unwrap();
+            store
+                .append(&SessionRecord::now(SessionEvent::SessionStarted))
+                .unwrap();
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                3,
+                "the fallback was read beside an installed key"
+            );
+        });
+        let lines = reader.read_lines().unwrap();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        let tagged = |n: usize, key: Option<[u8; 32]>| {
+            let chain = parse_line_chain(&lines[n]).unwrap();
+            assert_eq!(
+                chain.tag,
+                key.map(|k| line_tag(&k, &chain.without_tag)),
+                "line {n}"
+            );
+        };
+        tagged(0, None);
+        tagged(1, None);
+        tagged(2, Some([6; 32]));
+        tagged(3, Some([9; 32]));
+        tagged(4, Some([9; 32]));
+        assert_eq!(
+            said.matches("cannot be read, so lines are not written")
+                .count(),
+            1,
+            "{said}"
+        );
+        assert!(said.contains("can be read again"), "{said}");
+        assert!(said.contains("lines=2"), "{said}");
+        assert!(!said.contains("another writer"), "{said}");
+        // Linked whole (no stored head is given, hence not `Valid`).
+        assert_eq!(
+            reader.verify_links().unwrap().status,
+            ChainStatus::MissingHead
+        );
     }
 
     /// Integration review, files and locks (low): an append says its warnings
