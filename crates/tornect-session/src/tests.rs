@@ -6977,7 +6977,11 @@ async fn a_capture_that_cannot_start_refuses_the_bind() {
 async fn a_locked_or_unanswered_host_refuses_with_its_own_reason() {
     type Refusal = fn() -> CaptureError;
     let cases: [(Refusal, u16, &str); 3] = [
-        (|| CaptureError::Locked, reason::HOST_LOCKED, "unlock it"),
+        (
+            || CaptureError::Locked,
+            reason::HOST_LOCKED,
+            "locked or asleep; someone must wake or unlock it",
+        ),
         (
             || CaptureError::NotAnswered(Duration::from_secs(75)),
             reason::NOT_ANSWERED,

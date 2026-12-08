@@ -139,9 +139,14 @@ pub enum CaptureError {
     #[error("no monitor {0} to show (0 stands for all of them)")]
     NoMonitor(u8),
     /// The desktop's lock screen is up, and it shares nothing until someone
-    /// unlocks it at the computer (GNOME refuses remote access while locked,
-    /// restore token or not: `docs/research/wayland.md` §7).
-    #[error("the screen is locked; someone must unlock it at the computer before it can be shared")]
+    /// wakes or unlocks it at the computer (GNOME refuses remote access while
+    /// its shield is up, restore token or not, and puts the shield up when
+    /// the screen blanks for idleness, the automatic lock on or off:
+    /// `docs/research/wayland.md` §7).
+    #[error(
+        "the screen is locked or asleep; someone must wake or unlock it at the computer before \
+         it can be shared"
+    )]
     Locked,
     /// Nobody answered the desktop's screen-sharing dialog within this long.
     #[error("nobody answered the screen-sharing dialog within {} s", .0.as_secs())]

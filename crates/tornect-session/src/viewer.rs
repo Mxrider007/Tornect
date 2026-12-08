@@ -866,7 +866,9 @@ pub fn media_reason(reason: u16) -> &'static str {
         r::PROTOCOL => "protocol error",
         r::ENCODER_FAILED => "the video encoder failed",
         r::TRANSPORT => "the session's transport policy forbids this path",
-        r::HOST_LOCKED => "the host's screen is locked; someone must unlock it at that computer",
+        r::HOST_LOCKED => {
+            "the host's screen is locked or asleep; someone must wake or unlock it at that computer"
+        }
         r::NOT_ANSWERED => {
             "nobody answered the screen-sharing question at the host; someone there must answer it"
         }

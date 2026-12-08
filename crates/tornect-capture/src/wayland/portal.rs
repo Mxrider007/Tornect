@@ -749,8 +749,8 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         }
         Err(_) => return Err(unavailable("the D-Bus session bus did not answer")),
     };
-    // A locked GNOME refuses remote access, restore token or not, and its
-    // portal says only "failed" (xdg-desktop-portal-gnome's
+    // A locked or blanked GNOME refuses remote access, restore token or not,
+    // and its portal says only "failed" (xdg-desktop-portal-gnome's
     // `handle_create_session` answers response 2 and keeps mutter's "Session
     // creation inhibited" for its own log): refused here, before any portal
     // call, so the desktop shows nothing and the stored grant is not looked
@@ -858,8 +858,13 @@ async fn watch_closed(
 /// `GetActive`, which answers `true` exactly while gnome-shell's shield is
 /// up, and putting the shield up switches the shell to its `unlock-dialog`
 /// mode, which refuses remote access (gnome-shell `screenShield.js`
-/// `activate`; `docs/research/wayland.md` §7). A screen only dimmed, with the
-/// lock off, answers `false`. The call never starts the service: the name has
+/// `activate`; `docs/research/wayland.md` §7). The shield also comes up when
+/// the screen blanks for idleness, with the automatic lock off as well
+/// (`_onStatusChanged` fades to it whatever `lock-enabled` says, and
+/// `_onLongLightbox` activates it): only gsd-power's dim, and the fade
+/// before it completes, answer `false`. Such a shield goes away at the first
+/// touch at the computer, without a password, but until then the desktop
+/// is shared with nobody. The call never starts the service: the name has
 /// a service file wherever gnome-shell is installed, and on a desktop that is
 /// not GNOME (or a test's private bus) asking would launch GNOME's helper.
 /// `None` where nothing answers in time: the start goes on, and the portal
@@ -2377,6 +2382,11 @@ mod tests {
                 matches!(&refused, Err(CaptureError::Locked)),
                 "{restored}: {refused:?}"
             );
+            // A blanked screen is refused the same way, so the words say
+            // both (the idle blank puts GNOME's shield up, lock or not).
+            let words = refused.err().unwrap().to_string();
+            assert!(words.contains("locked or asleep"), "{words}");
+            assert!(words.contains("wake or unlock"), "{words}");
             assert_eq!(bus.calls(), Vec::<String>::new(), "{restored}");
             assert!(bus.lock_queries() > 0, "{restored}");
             assert_eq!(
