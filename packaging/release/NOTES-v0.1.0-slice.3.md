@@ -83,7 +83,7 @@
        @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit and the text before it does not
        name: the code commits by hash,
        a merge resolved by hand, and the documentation commits that change the plan or the decisions; and, if the last
-       part did not read them, bf7d9f44, 7b451860, 6154ce8d, 0bc9b117, the merge 751f1e1f and the plan's and the
+       part did not read them, bf7d9f44, 7b451860, 6154ce8d, f8409463, 0bc9b117, the merge 751f1e1f and the plan's and the
        decisions' commits the text before it names; or "none"; documentation-only commits that the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md does not list named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
@@ -327,8 +327,8 @@ documentation pass that added one xtask test), and run 48082158417 succeeded: th
 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2984 passed, 0 failed, 12 ignored);
 macOS 2985 passed, 46 failed, 11 ignored. Group linux-host-1 is in none of these. The trial run 48093573633 on
 `7bd8af2f` (`main` with that group) **failed**: clippy stopped the Linux gate and the Windows lint on the merged
-`crates/tornect-platform/src/hotkey.rs` (six times "unnecessary qualification": the group's Linux half spelled
-`std::time::Duration`, and the file as merged imports `Duration`; each side's own lint had passed), so the gate's
+`crates/tornect-platform/src/hotkey.rs` (six times "unnecessary qualification", on five lines that only the merge
+made wrong), so the gate's
 tests did not run there; the native Windows tests passed (2990 passed, 0 failed, 12 ignored); macOS 2991 passed, 46
 failed, 11 ignored. `main` on GitHub was not moved to that commit. `4c74489c` corrects the five places, with no
 change of behaviour; its trial run 48104177602 succeeded (Linux gate 3228 passed, 0 failed, 26 ignored; native
@@ -344,7 +344,7 @@ since the merge `20630ae9` of 2026-12-07: 3209 passed, 0 failed, 26 ignored, `ve
 suite on its own head. When these notes were brought up to date it had **not run on the build VM on a later commit**:
 not on `7bd8af2f`, the merge of group linux-host-1, whose lane ran its own suite on `cc73a2a8`, a tree without groups
 r2-host-cli-1 and r2-ui (3100 passed, 0 failed, 24 ignored), nor on `751f1e1f`, the merge of group integration-1, whose
-lane ran it on `7459a32c`, from `9a2aa8cb` (3223 passed, 0 failed, 26 ignored). On this release's commit: @@GATE_RESULT@@
+lane ran the workspace's tests, not the gate, on `7459a32c`, from `9a2aa8cb` (3223 passed, 0 failed, 26 ignored). On this release's commit: @@GATE_RESULT@@
 
 ## Not verified
 
@@ -409,7 +409,7 @@ lane ran it on `7459a32c`, from `9a2aa8cb` (3223 passed, 0 failed, 26 ignored). 
 - **The plan's §B.8.16 checklist** against the amended text of the panic key and `PONG` bit 0x20 (asked for by the
   second reading of group r2-windows): not run; the integration review's third part did not run it as such either.
 - **Group integration-1 beyond its tests:** a window opened while `tornect install` holds the unattended store, live,
-  and its tests on Windows (no CI run had read a tree with it; its host tests are Unix-only): NOT RUN.
+  and its tests on Windows (no CI run had read a tree with it; its two host tests of an unreadable key are Unix-only): NOT RUN.
 - **The daily Advisories workflow** has run once on GitHub, dispatched by hand (run 48057427608 on `main` at
   `560f4666`, 2026-12-08: "advisories ok"); no scheduled run has happened yet. Of the CI changes of `4cdc1ff9` (each
   job prints its toolchain, the jobs without the gate compare it with the pin, the gate runs the fake-portal tests
@@ -422,9 +422,9 @@ lane ran it on `7459a32c`, from `9a2aa8cb` (3223 passed, 0 failed, 26 ignored). 
   administrator session; a padded file name downloaded on a Windows viewer. Each is NOT RUN or NEEDS-DEVICE, with a
   row in `docs/VERIFICATION.md`.
 - The fixes of this work ran live on the build VM only where *What works live*, or a row of the full text of *What
-  is new since slice.2* (`packaging/release/NOTES-v0.1.0-slice.3-changes.md`, linked in that section), says live;
-  every other "VERIFIED" there is a test on the build VM (unit, state-machine harness, egui harness or fake portal,
-  as its row says).
+  is new since slice.2* (linked in that section), says live;
+  every other "VERIFIED" there is a test on the build VM (unit, state-machine harness, egui harness, fake portal or
+  pings, as its row says).
 
 ## Requirements
 
@@ -747,8 +747,10 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   Windows and macOS.
 - **Where this home's unattended key file exists but cannot be read** (its permissions changed by a restore, a disk
   error), the host writes none of its own `sessions.log` lines until it can be read again: your attended pairings and
-  sessions, refused pairings, router and services lines (untagged, they would make the log read as tampered with). It
-  says so once on its error output and in the daily log file, then how many; the window does not show it. A window
+  sessions, refused pairings, Remove-device, router and services lines (untagged, they would make the log read as
+  tampered with). It says so once on its error output and in the daily log file, then how many (not when the program
+  ends without closing its log; the turn-off and Remove-device lines are warned of one by one); the window does not
+  show it. A window
   opened during `tornect install`'s question now tags its lines (a medium finding of the integration security review,
   fixed by group integration-1; not run on Windows). Left open: `--clear-refusals` can log a clearing that did not
   happen if the key becomes unreadable between two lines, and a line whose key an offline reset and `unattended on`
@@ -763,8 +765,10 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   told (a low of the integration security review).
 - While `sessions.log` cannot be appended (a full disk, a Windows sharing violation, a line still owed, or another
   local Tornect process stopped while it holds the log's lock, after a 3 s wait), changes that need a log line fail
-  and leave unattended access as it was: the panic key's suspension of a grant, its double press, `tornect
-  unattended off` and `revoke`; the sessions still end (a low of the integration security review). A
+  and leave unattended access as it was. The panic key and `tornect panic` still end every session first, but the
+  grant's suspension and the double press's turning off fail. `tornect unattended off`, Turn off and `tornect
+  unattended revoke` are refused and end no session, since they end sessions only once their line is written: use
+  Stop, the panic key or `tornect panic` to end them (a low of the integration security review). A
   `sessions.log.lock` the owner cannot write stops every append until it is fixed. The lock has not
   been run on Windows.
 
@@ -1125,7 +1129,7 @@ groups ran the tests):
 - **Group integration-1** (`9a2aa8cb..7459a32c`, merged by `751f1e1f` without a conflict): the review (static,
   `d1da43fa`) found its three fixes closing their findings and blocked on one medium finding of the same kind, which
   the author had named: a host whose store failed closed on an unreadable key still wrote untagged lines beside it.
-  The second check saw each fix's test fail without it and blocked on the same case, shown by a test. The follow-ups
+  The second check (each fix's test failed without it) blocked on the same case, shown by a test. The follow-ups
   (`3ddea14b`, `7459a32c`) fixed it; the second reading (static, `7459a32c`) found nothing at medium or above, with
   lows (*Known limitations*). No review has read the merged tree.
 - **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
@@ -1166,10 +1170,8 @@ the release documents) and `0bc9b117` (`tests/live/upgrade-check.py`), none in t
 group's reviews read its commits on the lane); and the documentation commits after `ff91ed42` that change the plan
 or the decisions, `5a4c3a5b` and `9934d574` (decision M1-141), `685e8211` and `4da8bb1e` (the plan and decision M1-142
 for group integration-1, and the third part's corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
-records (files under `docs/` and Markdown files; the audit's agent results and workflow scripts are kept under
-`docs/audit/2026-12-05/`) need no security review: the commits listed by hash in the appendix of
-`packaging/release/NOTES-v0.1.0-slice.3-changes.md`
-(https://github.com/Mxrider007/Tornect/blob/v0.1.0-slice.3/packaging/release/NOTES-v0.1.0-slice.3-changes.md); and the merge commits, which brought their branches in
+records need no security review: the commits listed by hash, with what counts as such, in the appendix of
+`packaging/release/NOTES-v0.1.0-slice.3-changes.md` (linked in *What is new since slice.2*); and the merge commits, which brought their branches in
 without a change of their own (the hand-resolved `7bd8af2f` is named above). The code commits that slice.2's notes
 named as read by no review (`c7455ca9`, `c2b10532`, `2c1e1e27`, `33266a87`, `182f7034`, `5895ad9b`, `3ca8b378`,
 `4737bcdf`) have had no review of their own since; the audit of 2026-12-05 read the program as it stood at

@@ -875,7 +875,9 @@ unattended revoke <device>` removes one, and `tornect unattended off` (or Turn
 off in Settings › Security) turns unattended access off and ends its sessions;
 the grants are kept. That is the way to rely on, whatever the panic key can do
 (like every change of unattended access, it is refused, with a message, while
-`sessions.log` cannot be written: a full disk, for one). The panic key
+`sessions.log` cannot be written: a full disk, for one; a refused `off` ends
+no session either, so end them with Stop, the panic key or `tornect panic`,
+which still work then). The panic key
 pressed twice within 2 s turns it off too, where the key is bound (the
 readiness row "Panic key" says whether it is) and both presses reach Tornect's
 keyboard watcher: on Windows a press that only the system shortcut sees
@@ -1096,8 +1098,8 @@ release notes of this pre-release list each run with its date:
 - A session over Tor can end at once, before any picture, when the Tor
   connection of that moment is very slow: the viewer says `MEDIA FAILED:
   binding the media stream over Tor: the host closed the media stream without
-  answering` (the window: "No picture from "…": binding the media stream over
-  Tor: the host closed the media stream without answering"), the host's
+  answering` (the window: `No picture from "<name>": binding the media stream
+  over Tor: the host closed the media stream without answering`), the host's
   terminal `media stream closed: it did not prove a live session`. Nothing is
   wrong with the pairing: connect again. It ended 2 of 33 sessions in trial
   runs on the build machine on 2026-12-08 (there with a `v0.1.0-slice.2`
