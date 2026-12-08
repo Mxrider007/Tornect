@@ -41,7 +41,9 @@ const LAN: TransportPolicy = TransportPolicy::LanOnly;
 /// design §4 "Constants"): what the caller gives [`DirectMedia::bind`].
 const BIND_WAIT: Duration = tornect_capture::MEDIA_BIND_WAIT;
 
-/// The default punch window (`network.punch_timeout_ms`).
+/// The punch window these tests give their viewers (`Opts::punch`): 4 s, the
+/// default `network.punch_timeout_ms` of v0.1.0-slice.2 (the default is 8 s
+/// since finding premortem-e2e-10: [`default_punch`]).
 const PUNCH: Duration = Duration::from_secs(4);
 
 /// A path exchange that records the viewer's frames as the host FSM hands
