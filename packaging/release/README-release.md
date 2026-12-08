@@ -191,9 +191,9 @@ say in your report which program you used.
    (across the internet; `ipv6` after it over IPv6) or `ROUTE tor <reason>`;
    the window says "Direct (local network)", "Direct (internet)", "Relayed by
    policy" or "Relayed through Tor" in the picture window's details. Among
-   the reasons:
-   `policy` (the sharing computer keeps sessions on Tor), `here-off` (this
-   computer does), `bridge` (this computer's Tor uses a bridge), `no-path`
+   the reasons: `policy` (the sharing computer keeps sessions on Tor),
+   `here-off` (this computer does), `bridge` (this computer's Tor uses a
+   bridge), `no-path`
    (no direct path was found in time: a router or firewall is in the way),
    `no-path-firewall` (the other computer's probes arrived but none of this
    computer's was answered: its firewall may be blocking Tornect),
@@ -216,9 +216,9 @@ say in your report which program you used.
     Ctrl+Alt+End, pressed on the sharing computer's own keyboard (not inside
     a Remote Desktop window, where it belongs to Remote Desktop); then with
     `./tornect panic` from a second terminal (`start /wait tornect.exe panic`
-    in a second console on Windows). On GNOME the panic key may be unavailable (*Using the window*).
-    Then answer a session with View only: the viewer's pointer and keys must
-    move nothing.
+    in a second console on Windows). On GNOME the panic key may be
+    unavailable (*Using the window*). Then answer a session with View only:
+    the viewer's pointer and keys must move nothing.
 12. **Unattended access, last,** with Windows sharing (a Linux host needs
     polkit's policy file, which only an administrator can install). On
     Windows: Settings › Security › Unattended access, **Turn on for a
@@ -229,11 +229,11 @@ say in your report which program you used.
     Microsoft account, has no password for that prompt, and Tornect refuses
     the grant. If a readiness row is red, note which one, and its words,
     before you press "Enable anyway — it will not work until fixed"; over
-    Remote Desktop the row "Console owner" warns. Write down the
-    device's password and the emergency stop code, each shown once. On Linux,
-    press **Connect with password** on the Windows computer's card on Home,
-    or run `./tornect connect --unattended <ID>`. An unattended session has
-    never run between two machines before.
+    Remote Desktop the row "Console owner" warns. Write down the device's
+    password and the emergency stop code, each shown once. On Linux, press
+    **Connect with password** on the Windows computer's card on Home, or run
+    `./tornect connect --unattended <ID>`. An unattended session has never
+    run between two machines before.
 13. **What to send back** when something fails, from each computer: the
     output of step 3; the day's log file `tornect.<date>.log` (the date in
     UTC) and `sessions.log`, both in the log folder `tornect doctor` names
@@ -246,14 +246,14 @@ say in your report which program you used.
     `Zone.Identifier` stream; after the first direct session, the output of
     `Get-NetFirewallApplicationFilter -Program "<full path of tornect.exe>" | Get-NetFirewallRule | Format-Table DisplayName,Direction,Action,Profile,Enabled`
     in PowerShell; and what the viewer showed if the Windows computer locked
-    during a session. **Read them before you
-    send them:** `sessions.log` names the other device and when each session
-    ran, `doctor` and the log file name your account's folders, a library's
-    warning can name the first characters of this computer's Tornect ID, and
-    with `--log debug` every library Tornect uses adds its own lines, in its
-    own words: look through them for anything you would not share, network
-    addresses included. Send them privately (the repository's **Security**
-    tab for anything about security).
+    during a session. **Read them before you send them:** `sessions.log`
+    names the other device and when each session ran, `doctor` and the log
+    file name your account's folders, a library's warning can name the first
+    characters of this computer's Tornect ID, and with `--log debug` every
+    library Tornect uses adds its own lines, in its own words: look through
+    them for anything you would not share, network addresses included. Send
+    them privately (the repository's **Security** tab for anything about
+    security).
 
 ## What is in this zip
 
