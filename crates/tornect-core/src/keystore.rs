@@ -247,7 +247,12 @@ impl SecretStore for FileSecretStore {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
         let tmp = Self::temporary_for(&path);
-        if let Err(e) = staged(&tmp, secret, |tmp| fs_err::rename(tmp, &path))? {
+        let placed = staged(&tmp, secret, |tmp| {
+            #[cfg(test)]
+            seam::at(seam::Point::Placing, tmp);
+            fs_err::rename(tmp, &path)
+        })?;
+        if let Err(e) = placed {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
@@ -260,12 +265,35 @@ impl SecretStore for FileSecretStore {
     /// sees half a secret, and of two writers exactly one stores it. Where
     /// the file system has no hard links, the check and the rename are two
     /// steps, as [`SecretStore::put_new`]'s default.
+    ///
+    /// A temporary file gone before its link (another process's sweep took
+    /// it) is staged and linked once more, never put in place by that
+    /// fallback's rename, which would replace a secret another first start
+    /// linked in between (the security review of followups-b3, note 3); if
+    /// it is gone again, that is the error.
     fn put_new(&self, name: &str, secret: &[u8]) -> Result<bool> {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
-        let tmp = Self::temporary_for(&path);
-        let linked = staged(&tmp, secret, |tmp| std::fs::hard_link(tmp, &path))?;
-        let _ = std::fs::remove_file(&tmp);
+        let link = || -> Result<std::io::Result<()>> {
+            let tmp = Self::temporary_for(&path);
+            let linked = staged(&tmp, secret, |tmp| {
+                #[cfg(test)]
+                seam::at(seam::Point::Placing, tmp);
+                std::fs::hard_link(tmp, &path)
+            })?;
+            let _ = std::fs::remove_file(&tmp);
+            Ok(linked)
+        };
+        let vanished = |linked: &std::io::Result<()>| {
+            linked
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && !path.exists()
+        };
+        let mut linked = link()?;
+        if vanished(&linked) {
+            linked = link()?;
+        }
         match linked {
             Ok(()) => {
                 sync_parent(&path);
@@ -273,6 +301,7 @@ impl SecretStore for FileSecretStore {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(_) if path.exists() => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(e.into()),
             Err(_) => {
                 self.put(name, secret)?;
                 Ok(true)
@@ -498,6 +527,9 @@ mod seam {
         /// The sweep has judged a temporary file old and opened it, and is
         /// about to take its lock.
         SweepBeforeLock,
+        /// `put` or `put_new` has written its temporary file (the path the
+        /// hook gets) and is about to rename or link it into place.
+        Placing,
     }
 
     type Hook = Box<dyn FnMut(Point, &Path)>;
@@ -872,6 +904,51 @@ mod tests {
             [9u8; 32],
             "a writer's fresh file was swept"
         );
+    }
+
+    /// The security review of followups-b3, note 3 (point 2): `put_new`'s
+    /// temporary file vanished before its link (a sweep in another process
+    /// took it), and before the store could act on that, another first start
+    /// linked its own seed under the name. `put_new` must not rename over
+    /// that seed, as its fallback to `put` did: it stages and links once
+    /// more, which finds the name taken. A second vanished file is an error.
+    #[test]
+    fn a_vanished_temporary_file_never_lets_put_new_overwrite_another_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let secret = dir.path().join("k.secret");
+        let mut placing = 0;
+        let hook = {
+            let secret = secret.clone();
+            move |point, tmp: &Path| {
+                if point != seam::Point::Placing {
+                    return;
+                }
+                placing += 1;
+                if placing == 1 {
+                    std::fs::remove_file(tmp).unwrap();
+                } else {
+                    std::fs::write(&secret, [5u8; 32]).unwrap();
+                }
+            }
+        };
+        let guard = seam::set(hook);
+        let stored = store.put_new("k", &[1u8; 32]).unwrap();
+        drop(guard);
+        assert_eq!(
+            std::fs::read(&secret).unwrap(),
+            [5u8; 32],
+            "the other start's seed was overwritten"
+        );
+        assert!(!stored, "put_new says it stored its secret");
+
+        let _guard = seam::set(|point, tmp: &Path| {
+            if point == seam::Point::Placing {
+                std::fs::remove_file(tmp).unwrap();
+            }
+        });
+        assert!(store.put_new("j", &[1u8; 32]).is_err());
+        assert!(!dir.path().join("j.secret").exists());
     }
 
     #[test]
