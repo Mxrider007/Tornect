@@ -135,6 +135,35 @@ impl FileSecretStore {
         path.with_file_name(name)
     }
 
+    /// [`staged`] through a temporary file beside `path`
+    /// ([`Self::temporary_for`]) that this write creates: a name a file
+    /// already has (one a crashed process with this process's id left) is
+    /// passed over for the next, a few times at most. A writer that took
+    /// such a file over would carry the old time a sweep in another process
+    /// may have just read, and on Windows a write's new time is certain to
+    /// show only once its handle closes (the security review of
+    /// followups-b4, note 1). The temporary file's path, and `place`'s
+    /// outcome.
+    fn staged_beside<T>(
+        path: &Path,
+        secret: &[u8],
+        place: impl Fn(&Path) -> std::io::Result<T>,
+    ) -> Result<(PathBuf, std::io::Result<T>)> {
+        const PASSES: usize = 16;
+        let mut passed = 0;
+        loop {
+            let tmp = Self::temporary_for(path);
+            match staged(&tmp, secret, &place) {
+                Err(CoreError::Io(e))
+                    if e.kind() == std::io::ErrorKind::AlreadyExists && passed < PASSES =>
+                {
+                    passed += 1;
+                }
+                outcome => return outcome.map(|placed| (tmp, placed)),
+            }
+        }
+    }
+
     /// Remove the temporary files that interrupted writes left in this
     /// store's folder (a crash between a write and its rename or link, or a
     /// removal that failed, as when an antivirus holds the file on Windows):
@@ -152,11 +181,12 @@ impl FileSecretStore {
     /// name; the age covers the instants between a writer's create and its
     /// lock and between its unlock and its rename or link (the lock goes
     /// first: on Windows it would stay on the secret and keep other
-    /// processes from reading it). On Unix the name must also still hold the
-    /// file whose lock was taken (the same device and inode): another
-    /// process's sweep may have removed that one, and a writer given its
-    /// name to a new file. Windows is not compared so, and the name's age
-    /// stands in for it there. The removal itself goes by the name, so a
+    /// processes from reading it), since a writer creates its file and never
+    /// writes into one a crashed process left. On Unix the name must also
+    /// still hold the file whose lock was taken (the same device and inode):
+    /// another process's sweep may have removed that one, and a writer given
+    /// its name to a new file. Windows is not compared so, and the name's
+    /// age stands in for it there. The removal itself goes by the name, so a
     /// file given the name in the instant between these checks and the
     /// removal would still be removed.
     /// The lock is `flock` on Linux and `LockFileEx` on Windows, both
@@ -290,8 +320,7 @@ impl SecretStore for FileSecretStore {
     fn put(&self, name: &str, secret: &[u8]) -> Result<()> {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
-        let tmp = Self::temporary_for(&path);
-        let placed = staged(&tmp, secret, |tmp| {
+        let (tmp, placed) = Self::staged_beside(&path, secret, |tmp| {
             #[cfg(test)]
             seam::at(seam::Point::Placing, tmp);
             fs_err::rename(tmp, &path)
@@ -319,8 +348,7 @@ impl SecretStore for FileSecretStore {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
         let link = || -> Result<std::io::Result<()>> {
-            let tmp = Self::temporary_for(&path);
-            let linked = staged(&tmp, secret, |tmp| {
+            let (tmp, linked) = Self::staged_beside(&path, secret, |tmp| {
                 #[cfg(test)]
                 seam::at(seam::Point::Placing, tmp);
                 std::fs::hard_link(tmp, &path)
@@ -407,10 +435,14 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// alone while it is written and synced (a slow `sync_all` can take longer
 /// than [`TEMPORARY_AGE`]). [`staged`] unlocks and closes it before the
 /// rename or link.
+///
+/// The file is created here, never one already at `tmp` written into: that
+/// fails with `AlreadyExists`, and `FileSecretStore::staged_beside` takes
+/// the next name.
 fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
     use std::io::Write as _;
     let mut opts = fs_err::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use fs_err::os::unix::fs::OpenOptionsExt as _;
@@ -437,13 +469,17 @@ fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
 /// made every read of the secret in another process fail with error 33
 /// (the second of two first starts reads the seed the first one linked).
 /// Between the unlock and the rename or link the file is protected from
-/// [`FileSecretStore::sweep_temporaries`] by its age: it was written a
-/// moment ago, far less than [`TEMPORARY_AGE`].
+/// [`FileSecretStore::sweep_temporaries`] by its age: it was created a
+/// moment ago, far less than [`TEMPORARY_AGE`], and [`write_temporary`]
+/// never writes into an older file, so no time older than its creation can
+/// be read from it.
 fn staged<T>(
     tmp: &Path,
     bytes: &[u8],
     place: impl FnOnce(&Path) -> std::io::Result<T>,
 ) -> Result<std::io::Result<T>> {
+    #[cfg(test)]
+    seam::at(seam::Point::Creating, tmp);
     let file = write_temporary(tmp, bytes)?;
     #[cfg(test)]
     seam::at(seam::Point::Written, tmp);
@@ -587,6 +623,9 @@ mod seam {
         /// The sweep has taken a temporary file's lock and removed the file
         /// or kept it, and is about to close its handle.
         SweepBeforeClose,
+        /// `staged` is about to create the temporary file (the path the hook
+        /// gets).
+        Creating,
         /// `staged` has written and synced the temporary file (the path the
         /// hook gets) and is about to let its lock go.
         Written,
@@ -1029,19 +1068,68 @@ mod tests {
         );
     }
 
-    /// The security review of followups-b3, note 3 (a): a crashed process
-    /// with this writer's pid left a temporary file of the same name, and the
-    /// sweep read its old time just before the writer truncated, wrote and
-    /// unlocked it, which the writer does before its rename or link. The
-    /// sweep takes the lock, reads the time again from the locked file, and
-    /// leaves the fresh file alone.
+    /// The security review of followups-b4, note 1: a file a crashed process
+    /// with this process's id left under the temporary name a write picks is
+    /// passed over for the next name, never truncated and written into.
+    /// Taken over, its old time could be what a sweep in another process had
+    /// just read, and on Windows the sweep's second reading, once the writer
+    /// let go, may still show it (a write's time is certain only when its
+    /// handle closes): the sweep would remove the file before its rename or
+    /// link.
+    #[test]
+    fn a_file_a_crashed_writer_left_under_the_same_name_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let left = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hook = {
+            let left = std::rc::Rc::clone(&left);
+            let mut creating = 0;
+            move |point, tmp: &Path| {
+                if point == seam::Point::Creating {
+                    creating += 1;
+                    if creating % 2 == 1 {
+                        let name = tmp.file_name().unwrap().to_str().unwrap();
+                        let crashed = aged(
+                            tmp.parent().unwrap(),
+                            name,
+                            std::time::Duration::from_secs(3600),
+                        );
+                        left.borrow_mut().push(crashed);
+                    }
+                }
+            }
+        };
+        let guard = seam::set(hook);
+        store.put("a", b"secret").unwrap();
+        assert!(store.put_new("b", b"secret").unwrap());
+        drop(guard);
+        for crashed in left.borrow().iter() {
+            assert_eq!(
+                std::fs::read(crashed).ok(),
+                Some(vec![7u8; 32]),
+                "a crashed writer's file was written into: {}",
+                crashed.display()
+            );
+        }
+        assert_eq!(left.borrow().len(), 2, "{:?}", left.borrow());
+        assert_eq!(store.get("a").unwrap().unwrap().as_slice(), b"secret");
+        assert_eq!(store.get("b").unwrap().unwrap().as_slice(), b"secret");
+    }
+
+    /// The security review of followups-b3, note 3 (a): a writer wrote into
+    /// a crashed process's temporary file of the same name just after the
+    /// sweep read its old time. This build's writers create theirs new and
+    /// pass such a file over (the test above); `v0.1.0-slice.2`'s `put`,
+    /// run on the same folder, still writes into `<name>.secret.tmp`, with
+    /// no lock. The sweep takes the lock, reads the time again, and leaves
+    /// the fresh file alone.
     #[test]
     fn a_file_written_between_the_sweeps_age_check_and_its_lock_stays() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileSecretStore::open(dir.path()).unwrap();
         let tmp = aged(
             dir.path(),
-            "host-identity.ed25519-seed.secret.4242-0.tmp",
+            "host-identity.ed25519-seed.secret.tmp",
             std::time::Duration::from_secs(3600),
         );
         let mut reached = 0;
@@ -1049,9 +1137,8 @@ mod tests {
             if point == seam::Point::SweepBeforeLock {
                 reached += 1;
                 assert_eq!(reached, 1, "the sweep went back to the file");
-                // The writer's truncate, write and sync, then its unlock.
-                let writer = write_temporary(path, &[9u8; 32]).unwrap();
-                let _ = writer.file().unlock();
+                // slice.2's put: truncate, write and sync, no lock.
+                write_private_file(path, &[9u8; 32]).unwrap();
             }
         });
         assert_eq!(store.sweep_temporaries(), 0);
