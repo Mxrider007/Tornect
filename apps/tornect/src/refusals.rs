@@ -10,7 +10,8 @@
 //! Each record it removes leaves a `pair_rejected` line with the detail
 //! [`REFUSALS_CLEARED`] in `sessions.log` (an event kind the published
 //! v0.1.0-slice.2 reader knows; a kind it does not know would make it skip
-//! the line).
+//! the line), written before the file changes and tagged with the home's
+//! log key where one exists ([`keyed_log`]).
 
 use anyhow::Context as _;
 use tornect_core::Paths;
@@ -59,9 +60,10 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
             "No device is refused or has refusals counted here: nothing to clear.".to_owned(),
         ]);
     }
-    devices.coarsen(now);
-    devices.save(&file)?;
-    let log = SessionLog::new(paths.sessions_log());
+    // The key before anything is written, then the lines, then the file
+    // (as the unattended store logs a change before it saves it): a
+    // refusal is never lifted without its line.
+    let log = keyed_log(paths)?;
     for ban in &gone {
         log.append(
             &SessionRecord::now(SessionEvent::PairRejected)
@@ -69,8 +71,12 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
                 .detail(REFUSALS_CLEARED)
                 .by(Actor::Cli),
         )
-        .context("the refusals were cleared, but sessions.log could not record it")?;
+        .context("sessions.log could not record it, so nothing was cleared")?;
     }
+    devices.coarsen(now);
+    devices
+        .save(&file)
+        .context("sessions.log says the refusals were cleared, but the file was not saved")?;
     let mut lines: Vec<String> = gone.iter().map(|ban| row(ban, now)).collect();
     lines.insert(
         0,
@@ -81,6 +87,34 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
         ),
     );
     Ok(lines)
+}
+
+/// This home's `sessions.log`, keyed as the host's unattended store keys its
+/// own lines (§B.8.13), as `crate::ua_client`'s own appends are: with the
+/// `K_log` of `keys/` where a `K_master` exists, since every line past the
+/// key's epoch must carry its tag or each later host start reads the log as
+/// modified there (and checks no line after it); untagged where none exists
+/// or its entry does not parse, as the store appends then. Where it exists
+/// but cannot be read this is an error, and the caller changes nothing: an
+/// untagged line would break the chain, and this process cannot hold it
+/// back until the key can be read, as the host's store does.
+fn keyed_log(paths: &Paths) -> anyhow::Result<SessionLog> {
+    use tornect_core::keystore::FileSecretStore;
+    use tornect_core::unattended::codec::StoreLoadError;
+    use tornect_core::unattended::store::GrantStore;
+    let secrets = FileSecretStore::open(paths.keys_dir())?;
+    let key = match GrantStore::current_log_key(&secrets) {
+        Ok(key) => key,
+        Err(StoreLoadError::KeystoreLocked(_)) => anyhow::bail!(
+            "this home's log key could not be read, so nothing was cleared: sessions.log must \
+             record the change with it. Check that {} is readable, then run this again",
+            paths.keys_dir().display()
+        ),
+        Err(_) => None,
+    };
+    let log = SessionLog::new(paths.sessions_log());
+    log.set_log_key(key);
+    Ok(log)
 }
 
 /// The record `which` names: a fingerprint (with or without its dashes, in
@@ -261,6 +295,122 @@ mod tests {
         );
         assert!(records(&paths).is_empty());
         drop(host);
+        assert_eq!(clear(&paths, ALL, NOW).unwrap().len(), 3);
+    }
+
+    /// The unattended store of `paths`, loaded as a host loads it.
+    fn host_store(paths: &Paths) -> tornect_core::unattended::store::GrantStore {
+        use std::sync::Arc;
+        use tornect_core::keystore::FileSecretStore;
+        use tornect_core::unattended::clock::SystemClock;
+        use tornect_core::unattended::store::GrantStore;
+        let secrets = Arc::new(FileSecretStore::open(paths.keys_dir()).unwrap());
+        GrantStore::open(
+            paths,
+            secrets,
+            Arc::new(SystemClock::default()),
+            SessionLog::new(paths.sessions_log()),
+        )
+        .unwrap()
+    }
+
+    /// [`home`] where unattended access was once set up: the store holds
+    /// `K_master`, every `sessions.log` line from then on carries its tag
+    /// (§B.8.13), and the store keeps the chain's head.
+    fn keyed_home() -> (tempfile::TempDir, Paths) {
+        use std::sync::Arc;
+        use tornect_core::unattended::guard::{
+            AllowAllReAuth, MutationGuard, NoSessionActivity, RandomServerSetupSource,
+        };
+        let (dir, paths) = home();
+        let guard = MutationGuard::new(
+            host_store(&paths),
+            Arc::new(AllowAllReAuth::default()),
+            Arc::new(NoSessionActivity),
+            Arc::new(tornect_core::levels::FixedFacts::linux()),
+        )
+        .with_server_setup_source(Arc::new(RandomServerSetupSource));
+        guard.master_on(Actor::Cli, &[0x42; 32]).unwrap();
+        (dir, paths)
+    }
+
+    /// The tamper check the next host start runs on `sessions.log`: what its
+    /// load found, then the check that moves the head.
+    fn host_start_check(
+        paths: &Paths,
+    ) -> (
+        tornect_core::session_log::ChainReport,
+        tornect_core::session_log::ChainReport,
+    ) {
+        let store = host_store(paths);
+        let found = store.take_found_log().unwrap().unwrap();
+        (found, store.verify_log().unwrap())
+    }
+
+    /// Review of group r2-host-cli-1 (blocking, §B.8.13): in a home whose
+    /// `sessions.log` is keyed, the command's lines carry the `K_log` tag
+    /// as the host's own do, so the next host start finds the log intact
+    /// past the stored head. An untagged line there read as "log modified
+    /// or truncated" at every start, and no later line was checked again.
+    #[test]
+    fn a_keyed_log_stays_intact_after_clearing() {
+        use tornect_core::session_log::ChainStatus;
+        let (_dir, paths) = keyed_home();
+        let (found, _) = host_start_check(&paths);
+        assert_eq!(found.status, ChainStatus::Valid, "{found:?}");
+
+        clear(&paths, &dev(2).fingerprint(), NOW).unwrap();
+        let (found, checked) = host_start_check(&paths);
+        assert_eq!(
+            (&found.status, found.tagged_beyond_head),
+            (&ChainStatus::Valid, 1),
+            "{found:?}"
+        );
+        assert_eq!(checked.status, ChainStatus::Valid, "{checked:?}");
+
+        clear(&paths, ALL, NOW).unwrap();
+        let (found, _) = host_start_check(&paths);
+        assert_eq!(
+            (&found.status, found.tagged_beyond_head),
+            (&ChainStatus::Valid, 1),
+            "{found:?}"
+        );
+        let log = records(&paths);
+        let cleared: Vec<_> = log
+            .iter()
+            .filter(|r| r.detail.as_deref() == Some(REFUSALS_CLEARED))
+            .map(|r| r.peer_device)
+            .collect();
+        assert_eq!(cleared, [Some(dev(2)), Some(dev(3))]);
+    }
+
+    /// Where the home's log key exists but cannot be read (here: its file
+    /// unreadable), the command refuses and changes nothing, neither the
+    /// refusals nor the log: an untagged line would break the chain, and a
+    /// change without its line would go unrecorded.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_log_key_clears_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tornect_core::unattended::codec::MASTER_KEY_ENTRY;
+        let (_dir, paths) = keyed_home();
+        let log_before = std::fs::read(paths.sessions_log()).unwrap();
+        let key = paths.keys_dir().join(format!("{MASTER_KEY_ENTRY}.secret"));
+        assert!(key.is_file(), "the file keystore's entry");
+        let mode = std::fs::metadata(&key).unwrap().permissions();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = clear(&paths, ALL, NOW);
+        std::fs::set_permissions(&key, mode).unwrap();
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("nothing was cleared"), "{refused}");
+        assert_eq!(
+            TrustedDevices::load(&paths.trusted_devices_file())
+                .unwrap()
+                .bans
+                .len(),
+            2
+        );
+        assert_eq!(std::fs::read(paths.sessions_log()).unwrap(), log_before);
         assert_eq!(clear(&paths, ALL, NOW).unwrap().len(), 3);
     }
 }
