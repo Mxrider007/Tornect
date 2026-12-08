@@ -2,26 +2,34 @@
      The notes of v0.1.0-slice.3, the beta (docs/RELEASING.md step 4a; the title on the release page says "beta", the tag
      keeps its form). Written 2026-12-08 for the tree of main at 5b863474. The groups still in work when it was written
      (r2-host-cli-1, tor, r2-ui, followups-b3, linux-host-1) are not in that tree: each sentence that one of them would
-     change carries an HTML comment "@@TODO-GROUPS@@ <group>, item <n>: …" right after it, and the documentation pass
+     change, in this file and in the zipped README-release.md, carries right after it an HTML comment that opens with
+     the marker TODO-GROUPS between double at-signs, then "<group>, item <n>: <what changes>"; the documentation pass
      that follows their merge removes every one of them (a group not merged in time is left out of the beta, and its
-     comments go with the sentences unchanged). The list of those places: target/tmp/doc-changes/release-docs-open.md.
+     comments go with the sentences unchanged). The places are found with the grep that docs/RELEASING.md step 2
+     names; each comment says what changes there.
      Before publishing (each is a row of docs/VERIFICATION.md, docs/notes/m2-state.md or docs/notes/decisions.md):
-     - no @@TODO-GROUPS@@ comment is left (grep '@@TODO-GROUPS@@' prints nothing), and the notes describe the groups
-       the release commit holds;
+     - no TODO-GROUPS comment is left in this file or in README-release.md (the grep of docs/RELEASING.md step 2
+       prints nothing on the release commit; the zips carry README-release.md as committed), and the notes describe
+       the groups the release commit holds;
      - the m2-state blockers: the owner's call on the STUN servers' terms (carried over, decision M1-123), the live STUN
-       check on the release commit, and the Accept demo's runs, of which decision M1-123 waives the three named in it;
+       check on the release commit, and the Accept demo's runs, of which decision M1-123 waives the three named in it
+       and carries part (1), checkpoint A22's demo of 2026-10-31, over without running it again;
      - the gate on the release commit (docs/RELEASING.md item 1, step 1), green, and CI's run of that same commit read
        (Gate, Windows lint, the native Windows tests, macOS allowed to fail): the Windows test
        keystore::tests::first_run_identity_is_created_once_under_contention fails on main until group followups-b3 is
        merged; if the release commit still fails it, the notes say so where @@CI_RUN@@ stands, and in *Known limitations*;
-     - the integration security review over the merged whole, its verdict and the commits it read, and the code commits
-       after it that no review read;
+     - the integration security review over the merged whole, its verdict and the commits it read (whether it read
+       the documentation commits feb2b9b7 and ae6a03f8 among them), and the code commits after it that no review read;
+       drop from *Security reviews*' "Not reviewed" list every commit that review read;
      - `cargo xtask dist` at that commit, both platforms, clean tree, with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
      - the live checks with the release's own Linux binary before the tag: the live STUN check, the parts of step B12
        and of the review of step B11 that the build VM can run, and tests/live/upgrade-check.sh with the published
        v0.1.0-slice.2 binary (its zip checked against its SHA256SUMS) against the new one;
-     - decision M1-123 told to the owner (CONTINUATION.md, PENDING OWNER ACTIONS), and no word from the owner against it;
+     - decision M1-123: the owner told in the conversation, before publishing, that the instruction of 2026-12-05 is
+       read as its waiver (asked in docs/notes/CONTINUATION.md, PENDING OWNER ACTIONS), and no objection from the
+       owner; the date the owner was told, and the owner's answer if there is one, recorded in M1-123's row. Until
+       then the release is not published;
      - every @@…@@ marker below filled from that run:
        @@COMMIT@@ (the commit BUILD-INFO.txt names), @@SIZE_LINUX@@ / @@SIZE_WINDOWS@@ and @@SHA256_LINUX@@ /
        @@SHA256_WINDOWS@@ (each zip's bytes and SHA-256), @@NEWEST_VERSIONS_LINUX@@ (the Linux BUILD-INFO.txt's
@@ -31,7 +39,8 @@
        @@GATE_RESULT@@ (cargo xtask verify on the release commit on the build VM: its "toolchain:" line, the cargo deny
        line with the database, the test counts and the last line, or where it stopped),
        @@CI_RUN@@ (the CI run of the release commit: its number, and per job the result and counts: Gate (Linux),
-       Lint (Windows gnullvm), Test (Windows, native msvc) with every failing test named, Test (macOS)),
+       Lint (Windows gnullvm), Test (Windows, native msvc) with every failing test named, Test (macOS); if the ledger
+       records a CI run of the merges of 2026-12-08 before the release commit, name it in the sentence before),
        @@SMOKE_LINUX@@ (step 4's Linux lines from the unpacked zip: --version, id, doctor's tor: and direct-connection
        lines, the polkit file present),
        @@SMOKE_WINE@@ (step 4's Windows lines under Wine: --version, id, doctor, the --home refusal outside the
@@ -43,7 +52,8 @@
        ask for, or what did not run),
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
-       @@INTEGRATION_REVIEW@@ (the integration security review: its date, the range it read and its verdict),
+       @@INTEGRATION_REVIEW@@ (the integration security review: its date, the range it read and its verdict, and
+       whether it read feb2b9b7 and ae6a03f8 and ran the plan's §B.8.16 checklist against them),
        @@NOT_REVIEWED_LATER@@ (the code commits after 5b863474 up to the release commit that no security review read,
        by hash, or "none"; documentation-only commits named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
@@ -59,9 +69,10 @@ runs are open. Three runs that the release rules require before any zip goes to 
 `v0.1.0-slice.3`, as they were not for `v0.1.0-slice.2`: a direct connection between two machines on one local
 network; the window's check on a real desktop over real Tor with a person at the screen; and the check that a host
 in background mode keeps an unattended connect on Tor until the window's notice is answered (see *Not verified*).
-Decision M1-123 publishes this pre-release without them: the owner's instruction of 2026-12-05 asks for a beta on
-GitHub so that exactly that test between two machines can be made, and the session that prepared the release read
-that instruction as the waiver; it stands unless the owner says otherwise. **Since `v0.1.0-slice.2` (2026-12-01)
+Decision M1-123 publishes this pre-release without them. The owner's instruction of 2026-12-05 asks for a beta for
+a test between a Linux machine and a Windows machine at another location, and the waiver is read from that
+instruction, not given in these words. That test can cover the window's check on a real desktop, but not a direct
+connection on one local network, which stays NOT PERFORMED. **Since `v0.1.0-slice.2` (2026-12-01)
 nothing has run between two machines or on a Windows desktop:** the Windows evidence of this work is GitHub's
 Windows Server runner, which ran the workspace's tests (built for msvc, with no one at its screen), and Wine, which
 is not Windows; *What works live* says which. No one outside the project has audited Tornect: do not rely on it to
@@ -129,19 +140,19 @@ Windows has run on Windows at most in CI's tests (*What works live*).
 |---|---|
 | **The log file.** The window, `tornect host`, `tornect connect` and `tornect open-link` write `tornect.<date>.log` (the date in UTC), one a day, and keep the last 7: on Linux in `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\` (with `--home`, in `logs` under that folder), beside `sessions.log`; `tornect doctor` names the folder. At most 20 MiB a day, then only Tornect's own warnings and errors, up to 2 MiB more; on Linux readable by your account only. Fields that name a device, a person or a computer read `<redacted>`; message and error texts do not, and a warning of a library (Tor's, for one) can name your Tornect folder and the first characters of this computer's Tornect ID. `--no-log-file` or `TORNECT_NO_LOG_FILE=1` keeps none. Lines a stranger can provoke once per attempt (a banned key's refusal, a requester that left before the answer) are no longer written there at the default level (they are in `sessions.log`), and on every system the first 3 panics of a run each leave one ERROR line (audit findings core-storage-6, premortem-e2e-1; the security review's finding C; decisions M1-100, M1-114) | VERIFIED (unit) 2026-12-05/07, and live on the build VM with test homes (a host's file, its mode 600, no ID, fingerprint or home path in it at the default level); the panic lines' format VERIFIED (unit) 2026-12-07/08, their wiring and their cap of 3 covered by no test; on Windows NEEDS-DEVICE(windows) |
 | **Unknown `config.toml` keys** are named in a warning, by `tornect doctor` and at the top of `tornect config show`, never with their value (`paranoid = true` above `[network]` reads "unknown key paranoid (ignored; it belongs under [network])"); nothing refuses to start (core-storage-5) | VERIFIED (unit, and live) 2026-12-05 |
-| **Pairing limits, and what a refusal says.** A device the host has not paired meets the pairing limit at its first message: at most 8 pairings in progress at once on a host, 20 s to send its pairing request, 3 attempts per device in 5 minutes, 20 per host in 10 minutes (decision M1-101). A device the host already has saved pairs again from a limit of its own (6, then one every 50 s). The client says which refusal it met: "An earlier pairing attempt of this device is still open on the host …; try again in a minute.", "The host is refusing pairings for now: too many attempts reached it, from this device or from others. Wait a few minutes, then try again.", "The host's user refused this device's pairing requests too often; the host refuses this device for an hour or more." <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 5: the client's words for a ban change; quote the new ones --> and a device the host no longer has saved: "the host no longer trusts this device: forget it and pair again" (the window points to "Forget this computer" in the Address book). When attempts nobody could answer have used the limit up, the host says so at most once a minute, on its terminal and in Recent activity: "pairing is being refused for now (the pairing limit is used up): …" (decisions M1-101, M1-111) | VERIFIED (unit and state-machine harness) 2026-12-05/07; not shown live over Tor; between the Linux VM and a Windows machine NEEDS-DEVICE(windows) |
-| **No look-alike alarm in the second direction.** Pairing the same two computers the other way round, or two computers that both keep their default name, no longer shows "Looks like your saved device" (core-storage-2, premortem-e2e-4); a third case seen on 2026-10-31, between two other names, is not explained by this fix | VERIFIED (unit) 2026-12-05; between two machines NEEDS-DEVICE |
+| **Pairing limits, and what a refusal says.** A device the host has not paired meets the pairing limit at its first message: at most 8 pairings in progress at once on a host, 20 s to send its pairing request, 3 attempts per device, then one every 100 s, and 20 per host, then one every 30 s (decision M1-101). A device the host already has saved pairs again from a limit of its own (6, then one every 50 s, for all saved devices together); a refusal from that limit is logged with the device's name. The client says which refusal it met: "An earlier pairing attempt of this device is still open on the host …; try again in a minute.", "The host is refusing pairings for now: too many attempts reached it, from this device or from others. Wait a few minutes, then try again.", "The host's user refused this device's pairing requests too often; the host refuses this device for an hour or more." <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 5: the client's words for a ban change; quote the new ones --> and a device the host no longer has saved: "the host no longer trusts this device: forget it and pair again" (the window points to "Forget this computer" in the Address book). When attempts nobody could answer have used the limit up, the host says so at most once a minute, on its terminal and in Recent activity: "pairing is being refused for now (the pairing limit is used up): …"; counted are attempts that ended before their pairing request, requesters who left before the owner answered, and requests answered "busy" during a live session, and the window takes the line out once the state has been over for a minute (decisions M1-101, M1-111) | VERIFIED (unit and state-machine harness) 2026-12-05/07; not shown live over Tor; between the Linux VM and a Windows machine NEEDS-DEVICE(windows) |
+| **No look-alike alarm in the second direction.** Pairing the same two computers the other way round, or two computers that both keep their default name (unless a device is already saved under that default name), no longer shows "Looks like your saved device" (core-storage-2, premortem-e2e-4); a third case seen on 2026-10-31, between two other names, is not explained by this fix | VERIFIED (unit) 2026-12-05; between two machines NEEDS-DEVICE |
 | **Windows: a start that fails says why.** If Tornect stops before its window opens and no console shows it, a box titled "Tornect could not start" appears once: for the window with the reason and the log folder; for `host`, `connect` and `open-link` with the log folder and "Start tornect.exe from a command prompt, with the same arguments, to read what went wrong there."; the day's log file gets one ERROR line "Tornect could not start: …", without the folder (premortem-windows-1) | VERIFIED (unit, Linux) 2026-12-07/08 for the text; the box NEEDS-DEVICE(windows) |
 | **Windows: Remote Desktop.** `tornect doctor` prints a `windows session:` line ("at this computer's own screen (the console)", "Remote Desktop, connected", "Remote Desktop, no one connected to it", …); the unattended readiness row "Console owner" warns in such a session and never refuses one; in a session no one is connected to, files and the clipboard pause as on a locked screen; in a Control session, this version's viewer says "No one is connected to the other computer's Windows session (a closed Remote Desktop window, or another user at its screen): …"; on every system, the warning when capture keeps failing names both causes, a secure Windows screen or a Windows session no one is connected to (premortem-windows-2 partly fixed, platform-windows-elevation-3; decisions M1-119 (4), M1-120) | VERIFIED (unit, Linux) 2026-12-07/08; every reading NEEDS-DEVICE(windows) |
 | **Windows: the panic key's system hot key.** Both the window and `tornect host` also register Ctrl+Alt+End (or your `panic_key`) as a system hot key. A press only that hot key sees (which includes keys a Control session's viewer sends) ends every session as Stop does: it never suspends a grant or turns unattended access off; `tornect panic` does. While Tornect hosts it holds those keys for itself. The readiness row "Panic key" warns "bound to the keyboard hook only: …" where the hot key could not be registered (premortem-windows-4 and platform-windows-elevation-2, both partly fixed; decision M1-119) | VERIFIED (unit, Linux) 2026-12-07/08; `RegisterHotKey`, the hook and the thread priority NEEDS-DEVICE(windows) |
 | **Windows: the sharing indicator** is a plain opaque rectangle (premortem-windows-7) | VERIFIED (unit) 2026-12-07; the picture NEEDS-DEVICE(windows) |
-| **Linux/Wayland: the desktop grant.** The desktop's dialog now has 75 s to be answered and the viewer waits 90 s, then says that someone at the other computer may need to answer its screen-sharing dialog with remote interaction switched on, or use Grant screen sharing first; a host whose picture has not started after 5 s says so once (session-media-1, premortem-e2e-3; decision M1-107). A session that ends while the desktop restores an earlier grant no longer deletes that grant (the restore is waited for up to 3 s, GNOME may show its screen-sharing icon briefly, and no picture is taken); a grant the desktop no longer holds is forgotten, so Grant screen sharing is offered again; a Revoke, or a newer grant, made while a start is under way wins over that start (capture-input-ffi-1; decision M1-121) | VERIFIED (unit, and the fake portal on a private D-Bus) 2026-12-06/08; at the GNOME desktop NEEDS-DEVICE(gnome-wayland): nobody has answered the real dialog since the portal update of 2026-12-05 |
-| **Rotate ID** deletes this computer's earlier daily log files and empties today's; `tornect rotate-id --yes` refuses while any host runs for the home: "a running Tornect is hosting from this home; close its window (or press Ctrl-C in its terminal) and run tornect rotate-id --yes again, or use Rotate ID in the window's Settings, Security"; with a host running, the refusal can take up to 1 s. While it rotates it holds the host lock, so a host started then does not host, and a sign-in `--background` start exits without hosting (app-cli-host-7; decisions M1-114, M1-122) | VERIFIED (unit, and the log purge live on a test home) 2026-12-07/08; the refusal beside a running host live NOT RUN, and what a host or a sign-in start does during a rotation read from the code, not run |
+| **Linux/Wayland: the desktop grant.** The desktop's dialog now has 75 s to be answered and the viewer waits 90 s, then says that someone at the other computer may need to answer its screen-sharing dialog with remote interaction switched on, or use Grant screen sharing first; a host whose picture has not started after 5 s says so once (session-media-1, premortem-e2e-3; decision M1-107). A session that ends while the desktop restores an earlier grant no longer deletes that grant (the restore is waited for up to 3 s, GNOME may show its screen-sharing icon briefly, and no picture is taken); a session already over before the desktop is asked asks the desktop nothing and leaves the grant as it was; a grant the desktop no longer holds is forgotten, so Grant screen sharing is offered again; a Revoke, or a newer grant, made while a start is under way wins over that start (capture-input-ffi-1; decision M1-121) | VERIFIED (unit, and the fake portal on a private D-Bus) 2026-12-06/08; at the GNOME desktop NEEDS-DEVICE(gnome-wayland): nobody has answered the real dialog since the portal update of 2026-12-05 |
+| **Rotate ID** deletes this computer's earlier daily log files and empties today's; `tornect rotate-id --yes` refuses while any host runs for the home: "a running Tornect is hosting from this home; close its window (or press Ctrl-C in its terminal) and run tornect rotate-id --yes again, or use Rotate ID in the window's Settings, Security"; with a host running, the refusal can take up to 1 s. While it rotates it holds the host lock, so a host started then does not host, a sign-in `--background` start exits without hosting, and commands that look for a host see one (app-cli-host-7; decisions M1-114, M1-122) | VERIFIED (unit, and the log purge live on a test home) 2026-12-07/08; the refusal beside a running host live NOT RUN, and what a host, a sign-in start or another command does during a rotation read from the code, not run |
 | **`sessions.log.lock`**, a new empty file beside `sessions.log`, keeps two Tornect processes from writing the session log at the same moment (core-storage-3; decision M1-122) | VERIFIED (unit, Linux) 2026-12-08; Windows' `LockFileEx` path NEEDS-DEVICE(windows) |
 | **Direct connections:** after a fallback to Tor, each side that tried writes a `direct path given up` line with counts only (no address, port or ID) to its log file; `tornect doctor` and the `ROUTE` line say when VPN mode is the cause (net-direct-4, net-direct-5); a spent probe target is checked again when the peer's request arrives from it (net-direct-1); on Windows the IPv4 source address of direct sends is left to the system (decision M1-106) | VERIFIED (unit) 2026-12-05/06; between two machines and on Windows NEEDS-DEVICE |
 | **Files:** a folder or file that cannot be shared now says why ("The other computer's account cannot open this folder.", or that it is not in the places the other computer shares) instead of calling it Tornect's own (session-services-1; decision M1-108) | VERIFIED (unit) 2026-12-06; a files session with a slice.2 computer NEEDS-DEVICE |
-| **Unattended access:** a password registration whose upload is not a valid record is refused; while the host cannot write its session log, unattended logins are answered "busy" and start nothing; the emergency stop code never appears in a debug print (unattended-auth-1, -3, signal-protocol-3; the review's finding B; decisions M1-112, M1-113) | VERIFIED (unit) 2026-12-05/07; a live unattended session has never run |
-| **Tor:** Arti 0.49.0 (congestion control always on); lyrebird 0.10.0 from Tor Browser 16.0.3, and a lyrebird 0.8.1 found beside the program is now refused; a host that stops gives Tor at most 500 ms to deliver what it already wrote; the Tor listener's per-request warnings appear at most once a minute per kind, with a count (decisions M1-97, M1-103, M1-114) | Arti and lyrebird VERIFIED 2026-12-05 live on the build VM (*What works live*); the 500 ms drain VERIFIED (unit, and pings) 2026-12-05, a session ended by the host with it NOT RUN; the warnings' limit VERIFIED (unit) 2026-12-07 |
+| **Unattended access:** a password registration whose upload is not a valid record is refused; while the host cannot write its session log, unattended logins are answered "busy" and start nothing (an attempt whose password was already checked has its line written as soon as the log can be written; one refused before that leaves no line in `sessions.log`, only a warning in the daily log file); a session request whose attempt an unlock of the grant settled meanwhile is answered "busy" instead of starting a session; the emergency stop code never appears in a debug print (unattended-auth-1, -3, signal-protocol-3; the review's finding B; decisions M1-112, M1-113) | VERIFIED (unit) 2026-12-05/07; a live unattended session has never run |
+| **Tor:** Arti 0.49.0 (congestion control always on); lyrebird 0.10.0 from Tor Browser 16.0.3, and a lyrebird 0.8.1 found beside the program is now refused; a host that stops gives Tor at most 500 ms to deliver what it already wrote; the Tor listener's per-request warnings appear at most once a minute per kind, with a count (decisions M1-97, M1-103, M1-114) | Arti and lyrebird VERIFIED 2026-12-05 live on the build VM (*What works live*); the 500 ms drain VERIFIED (unit, and pings) 2026-12-05, a session ended by the host with it NOT RUN; the warnings' limit VERIFIED (unit) 2026-12-07 for the dropped-request warning only: the other eight kinds have no test that fails without their limit |
 
 ### Dependency updates and the advisories they answer
 
@@ -250,7 +261,7 @@ desktop.
 | What | Evidence |
 |---|---|
 | Tor directly, through obfs4 bridges and through Snowflake; pairing, an attended session and `tornect panic` from the command line; the test card and the real Wayland desktop over Tor (2.7–3.1 pictures a second for 3538×1918); Wayland capture and pointer injection through the RemoteDesktop portal; a pairing request from one window to another, accepted by the host (the requesting window's code check ran out unanswered, so it pinned nothing; a pairing completed on both sides and a session between the windows: not yet performed) | live, 2026-09-21 to 2026-09-24 |
-| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`); each of the four default STUN servers answering (`srflx`) | live, 2026-10-31 |
+| Sessions with direct connections on but STUN and router port mapping off (`ROUTE tor no-path`, `here-off`, `policy`, `none`: checkpoint A22's demo on a debug build of `ef4ea16a`, part (1) of the release rules' third blocker, carried over for this release and not run again with its binary, decision M1-123); each of the four default STUN servers answering (`srflx`, at `3bad7b18`) | live, 2026-10-31 |
 | With slice.2's own Linux binary: the host's `NOTICE` line, the question's `note:` line and `ROUTE direct internet` through the VM's router; through obfs4 bridges no `NOTICE`, `ROUTE tor policy`; no STUN name looked up before Tor was ready, none through obfs4, none from the window at its first-run question | live, 2026-12-01 (`docs/VERIFICATION.md`, *The release `v0.1.0-slice.2`*) |
 
 **Linux (x86_64), this work**
@@ -300,14 +311,17 @@ job ran the named-pipe endpoint's tests natively (the ten `ipc::pipe_rules` test
 and the link passed every job but macOS (which may fail), the native Windows tests included (run 47783158521); the
 branch was deleted, and the reviewed fix is in work, not in the tree these notes describe.
 <!-- @@TODO-GROUPS@@ followups-b3, item 5: the keystore's lock is let go before the rename and the link; say that the fix is in and which run passed it -->
-No CI run of the merges of 2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) is recorded: the Windows code of
-release-tooling-2, r2-windows, portal-token and r2-host-cli-3 has been compiled for Windows only by the gnullvm lint,
-and has not run on any Windows system. This release's commit: @@CI_RUN@@
+When these notes were written, no CI run of the merges of 2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) was
+recorded: until then, the Windows code of release-tooling-2, r2-windows, portal-token and r2-host-cli-3 had been
+compiled for Windows only by the gnullvm lint. CI's run of this release's commit, which holds those merges:
+@@CI_RUN@@
 
 **The gate.** The last whole run of `cargo xtask verify` on the build VM recorded in the ledger is on the merge
 `20630ae9` (2026-12-07): its tests passed (3067 passed, 0 failed, 23 ignored) and it stopped at the documentation
 step, which `cbfa5118` corrected (one comment line); on `cbfa5118` the documentation step, the format check, the lint
-and the Windows lint passed, the tests were not run again. On this release's commit: @@GATE_RESULT@@
+and the Windows lint passed, the tests were not run again. No whole run of the workspace's tests on the merged tree of
+2026-12-08 (`11260ae1`, `0dcade00`, `f695fc93`) was recorded when these notes were written, on the build VM or in CI:
+each group's lane ran its own suite before its merge. On this release's commit: @@GATE_RESULT@@
 
 ## Not verified
 
@@ -319,13 +333,15 @@ and the Windows lint passed, the tests were not run again. On this release's com
   the window's one-time notice that direct connections are on, Settings › Connection's switches, and the request's
   line that accepting lets the other computer learn this computer's internet address, checked on a real desktop. No
   input has crossed Tor in a live run, and no key has been injected live.
+- **A direct path that fails during a session:** a viewer that has taken a direct path does not fall back to Tor;
+  if the path fails, the session's media ends about 10 s later (decision M1-79). Not run between two machines.
 - **The background-mode check: NOT PERFORMED** (decision M1-123, as M1-96 for slice.2): that a host started with
   `tornect --background` keeps an unattended connect on Tor until the window's notice is answered. It needs a
   device granted unattended access, which needs polkit's policy file installed as root, and a person to answer
   the notice.
 - **Anything on a Windows desktop** (Windows 10 or 11, at a person's screen), and any session between a Linux and a
-  Windows machine. Everything this work changed for Windows has run at most as CI's tests (the code up to
-  `b0116371`) or not at all (the code merged on 2026-12-08): the start-up box, the Remote Desktop readings and the
+  Windows machine. Everything this work changed for Windows has run at most as CI's tests on GitHub's Windows
+  Server runner (*CI*, this release's run included), never on a Windows desktop: the start-up box, the Remote Desktop readings and the
   viewer's line, the panic key's system hot key, the square indicator, the log file and its lock, the keystore's lock
   (whose native test fails, *CI* above), <!-- @@TODO-GROUPS@@ followups-b3, item 5: the keystore's lock is let go before the rename and the link; say which CI run passed its test --> `sessions.log.lock` through `LockFileEx`, the dual-stack socket's IPv4 source, Arti 0.49
   and `lyrebird.exe` 0.10.0, netdev 0.48.1's interface list, arboard 3.7.0, wgpu 30.0.2 on DX12, keyring-core 1.1.0
@@ -334,6 +350,10 @@ and the Windows lint passed, the tests were not run again. On this release's com
 - **The GNOME desktop with a person at it:** the screen-sharing dialog since the portal update to ashpd 0.14.3 (the
   75 s wait, the 5 s notice, a grant restored without the dialog, the recipe of capture-input-ffi-1), the
   global-shortcuts portal (the panic key), the notification's Block, and polkit's dialog. NEEDS-DEVICE(gnome-wayland).
+- **polkit's dialog** (`install`, `service install`, `unattended on`, `grant`) and the start at sign-in at a real
+  login; a real X11 desktop and KDE; the bridge fallback on a network that really blocks Tor; the quality presets'
+  rates over Tor, switching screens on a real desktop, `tornect://` links from a browser, and `tornect install` at a
+  real desktop.
 - **Between two machines:** direct connections on one local network or across real routers, CGNAT, IPv6 or a VPN;
   pairing in the second direction without the look-alike alarm; a refusal at the first pairing message between the
   VM and a Windows machine; a files session with a slice.2 computer.
@@ -341,7 +361,8 @@ and the Windows lint passed, the tests were not run again. On this release's com
   skipped it: no polkit policy), and never across versions.
 - **Chat, clipboard and files over Tor**, and between versions (they open only from the window).
 - **The host's shutdown drain** (500 ms) with an attended session ended by the host; stop-hosting and the panic key
-  with a viewer connected on Arti 0.49.
+  with a viewer connected on Arti 0.49, and a live port-0 probe (a stream to port 0 of a host's onion service, which
+  since Arti 0.49 only Arti refuses): the review of the Arti update asked for these two.
 - **Finding A's fix live** (pairing attempts that never ask, over real Tor): it needs a client that sends bare
   first messages; unit and state-machine tests only.
 - **The fuzz campaigns:** none ran in this work (the build VM has no nightly compiler); the fuzz targets have not
@@ -359,12 +380,13 @@ and the Windows lint passed, the tests were not run again. On this release's com
 ## Requirements
 
 - **Linux:** x86_64 with **glibc 2.43 or newer** (`ldd --version`): Ubuntu 26.04 has it; Ubuntu 24.04 and
-  Debian 13 do not, and there the program stops at once with `version 'GLIBC_2.43' not found`. The window needs
+  Debian 13 do not, and there the program stops at once with ``version `GLIBC_2.43' not found``. The window needs
   a Vulkan or OpenGL driver. To share the desktop: a Wayland session with xdg-desktop-portal 1.17 or newer and
   PipeWire (GNOME is the tested one), or an X11 session. Changes that widen access, unattended access among them,
   need polkit's policy file, `polkit/org.tornect.policy` in the Linux zip, installed once by an administrator (the
   zipped README's "The password dialog on Linux").
-- **Windows:** Windows 10 (20H1 or later) or 11, 64-bit (x64). The programs are not signed: SmartScreen may warn
+- **Windows:** Windows 10 (20H1 or later) or 11, 64-bit (x64); Windows 10 is out of Microsoft's support since
+  2025-10-14. The programs are not signed: SmartScreen may warn
   before the first start, and where Windows 11's Smart App Control is On it blocks them, with no way to allow one
   program (the zipped README's *Windows*). Windows in S mode runs only Microsoft Store apps, and Windows 10 on Arm
   cannot run x64 programs (Microsoft's documentation; not tried).
@@ -456,7 +478,10 @@ allow it. The zipped README's *Windows* says what Microsoft documents about both
 window. From `cmd`, start each command with `start /wait` (`start /wait tornect.exe host`). Ctrl-C in that
 console ends a `tornect.exe host` with a goodbye to the other side; Ctrl-Break, or closing the console window,
 ends it at once, without one. `start /wait tornect.exe panic` in a second console ends every session through the
-host's named pipe (none of this yet tried on Windows).
+host's named pipe (none of this yet tried on Windows). Before another computer pairs with a `tornect.exe host`,
+check that its console shows `Tornect ID: …` and not "warning: stdin is not a terminal, so this host answers pings
+only: …": a host that cannot ask refuses every pairing as a person's no, and three refusals ban the other computer
+(*Known limitations*; the zipped README's step 5).
 
 **Windows: Remote Desktop.** Run Tornect at the Windows computer's own screen if you can. Over Remote Desktop,
 sharing may stop when the Remote Desktop window is closed or minimised (not yet tried): keep it open and not
@@ -547,11 +572,14 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   honest first pairing is not protected against that. Devices the host already has saved re-pair from their own
   limit.
 - **Three refused pairings ban a device for an hour,** doubling with each further refusal up to 24 hours, and the
-  ban persists across restarts; nothing but stopping the host and editing `trusted-devices.toml` lifts it
-  (premortem-e2e-6, planned). A host that cannot ask (no terminal, or its error output redirected) refuses
-  pairings as if a person had said no, and a pairing request the window withdraws (a kill, another session going
-  live) is also counted as a refusal (app-cli-host-1, app-ui-consent-2, planned).
-  <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: "nobody was asked" is no longer a refusal and is never counted toward the ban; the ban's words change and a command lifts temporary refusals -->
+  ban persists across restarts (premortem-e2e-6, planned). No command lifts it: close Tornect on the host, open
+  `trusted-devices.toml` in the `state` folder that `tornect doctor` lists under `directories:`
+  (`~/.local/share/tornect/` on Linux, `%LOCALAPPDATA%\Tornect\` on Windows), and delete every `[[bans]]` block
+  (they concern only devices that are not paired). A host that cannot ask (no terminal, or its error output
+  redirected) refuses pairings as if a person had said no, and `tornect connect` on the other side reads "The
+  host's user refused the pairing."; a pairing request the window withdraws (a kill, another session going live) is also counted as a
+  refusal (app-cli-host-1, app-ui-consent-2, planned).
+  <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: "nobody was asked" is no longer a refusal and is never counted toward the ban; the ban's words change and a command lifts temporary refusals: name it in place of the editing of trusted-devices.toml -->
 - On the terminal host, a pairing question that waited behind another and ran out its 60 s unseen counts as
   answered, so a stranger who keeps the 8 pairing slots full this way is not named in the "pairing is being
   refused" notice (the owner sees one question a minute).
@@ -566,15 +594,13 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   slots before the first message, by opening streams that send nothing for 30 s each (app-cli-host-4, partly
   fixed: after that message a stranger holds at most 8 of the 64).
   <!-- @@TODO-GROUPS@@ tor, item 1: a stream that has proved nothing no longer keeps a circuit alive, and a circuit has a lifetime budget of streams -->
-- **The terminal host (`tornect host`),** put after the beta: it handles only Ctrl-C (SIGINT), so `kill`, a logout
-  or closing the terminal tab ends it with no goodbye, no session-end record and its router mapping left open
-  (app-cli-host-3); run as a background job (`&`) it is stopped whole at the first question any peer triggers
-  (app-cli-host-2, platform-linux-ipc-2); it prints a line on its error output for every stream a stranger opens
-  and drops (app-cli-host-5); a print that fails can end it (app-cli-host-6); and it exits with status 0 when its
-  onion listener dies, as after Ctrl-C, and never republishes a broken onion service (app-cli-host-8,
-  tor-embedding-6).
-- A `tornect devices remove` run from another process does not reach a running terminal host's memory (the window
-  shares one store, so its Remove is covered).
+- **The terminal host (`tornect host`),** planned (group r2-host-cli-2, not started before the beta): it handles
+  only Ctrl-C (SIGINT), so `kill`, a logout or closing the terminal tab ends it with no goodbye, no session-end
+  record and its router mapping left open (app-cli-host-3); run as a background job (`&`) it is stopped whole at
+  the first question any peer triggers (app-cli-host-2, platform-linux-ipc-2); it prints a line on its error
+  output for every stream a stranger opens and drops (app-cli-host-5); a print that fails can end it
+  (app-cli-host-6); and it exits with status 0 when its onion listener dies, as after Ctrl-C (app-cli-host-8,
+  tor-embedding-6). It never republishes a broken onion service, which no group plans yet (tor-embedding-6).
 - Aggregated `sessions.log` lines lose detail, and their 16-bucket cap can hide other devices (note 2 of the review
   of the first fix round, not fixed); a host killed before it writes an aggregated line (written at the next event
   after its minute, or at shutdown) loses that line.
@@ -585,12 +611,18 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   (§B.8.5.2) and needs the owner's decision. Availability only, by a device that already has the password; its
   grant can be revoked.
 - While the host cannot write its session log (a full disk, or the file held open by another program on Windows),
-  unattended logins are answered "busy" (not run on Windows). An offline command run between a host crash and its
+  unattended logins are answered "busy" (not run on Windows). An unattended attempt refused before its password was
+  checked, while the log could not be written, leaves no line in `sessions.log`, then or later; the daily log file
+  has a warning for it. An attempt whose password was already checked has its line written as soon as the log can
+  be written, before anything else. An offline command run between a host crash and its
   next start can leave two outcome lines for one attempt; if a capped unattended session ends while the log cannot
   be written, its reconnect cooldown is not kept afterwards; a grant disabled at start because the machine changed,
   while the log cannot be written, is recorded later without its log lines; when the start found a line it had to
   hold back, the readiness row "Session log intact" says "could not be checked" until the host restarts; a session
   request answered "busy" because an unlock settled its attempt has no outcome line in `sessions.log`.
+- Someone who can write to `sessions.log` can copy a broken line together with the line that followed it to the
+  file's end: an unattended attempt cut short by a crash then gets no "abandoned" line, and the log's check still
+  reads the file as intact (note 3 of the review of finding B, partly fixed; reasoned by the reviewer, not run).
 - **unattended-auth-8 (put off):** the check that a copied state folder runs on another machine does nothing on
   Windows and macOS.
 - **platform-linux-ipc-1 (planned):** on Linux, the polkit revocation clears the host process's own login session
@@ -654,7 +686,7 @@ By the identifiers of the security reviews and the audit that found them:
   nothing when no one is connected to the host's Windows session. What capture and input do while the Remote
   Desktop window is disconnected or minimised has not been tested. A commonly described way to move such a session
   to the computer's own screen is `tscon <session id> /dest:console` (as administrator); Microsoft's page for tscon
-  does not describe it, and this project has not tested it.
+  does not describe this use, and says "You can't connect to the console session." This project has not tried it.
 - **premortem-windows-4 (partly fixed):** while a window that runs as administrator is in front, Ctrl+Alt+End may
   only end the session as Stop does, through the system hot key; use `tornect panic` to also suspend the device's
   unattended access. Whether the hot key fires then, and for keys injected with `SendInput`, no source confirms
@@ -689,7 +721,8 @@ By the identifiers of the security reviews and the audit that found them:
   `sessions.log` gets no end record. Use Stop, the window's close button, or Ctrl-C.
 - **E2-8:** a `tornect.exe` that runs elevated while User Account Control is on refuses to accept connections,
   except on the built-in Administrator account without Admin Approval Mode: started as administrator, as SYSTEM or
-  by a service or a scheduled task as an administrator. Start it normally. The refusal's message, "Start Tornect
+  by a service or a scheduled task as an administrator (these last two checked with simulated tokens only). Start
+  it normally. The refusal's message, "Start Tornect
   normally; administrator access is given per session", is wrong in its second half for this build, whose
   administrator helper is off (F-13). Where User Account Control is off, and on the built-in Administrator account
   without Admin Approval Mode, every program runs as administrator, so a session with control is administrator
@@ -728,13 +761,15 @@ By the identifiers of the security reviews and the audit that found them:
   for this user (the owner's decision, open).
 - **SR1-2, SR2-3 (the review of the window's keyboard):** after a `tornect://` link fills the Connect field, an
   Enter typed into the field once its row has been on screen for a second dials the filled ID (decision M1-73), so
-  keys typed for another program into a window a link brought up can dial it (with a computer not paired yet,
+  keys typed for another program into a window a link brought up can dial it, which sends this computer's device
+  key and name to the computer the link names (with a computer not paired yet,
   comparing the code still needs a click here); an Enter typed right after Escape or Tab took the keyboard away
   from a field still counts as typed into it (the code field of a pairing request whose name looks like a saved
   device's, and the chat field), which cannot be used from another computer. Whether to narrow the first is the
   owner's ruling, open.
 
 **The window** (planned in group r2-ui, which is not in this tree)
+<!-- @@TODO-GROUPS@@ r2-ui, items 1 to 5: drop or reword this heading's parenthesis -->
 - **app-ui-consent-4:** the keyboard's escape chord (Ctrl+Alt+Shift+M) never fires with a non-Latin keyboard
   layout.
   <!-- @@TODO-GROUPS@@ r2-ui, item 1: the chord fires on any layout -->
@@ -890,9 +925,12 @@ records (files under `docs/` and Markdown files; the audit's agent results and w
 `a4132e8f`, `0eb3451b`, `3e6bc886`, `b627f4c9`, `0f0d6ad2`, `f95874e3`, `9bf518d3`, `8c2ea10e`, `a330d29a`,
 `687a90cd`, `a7230105`, the documentation merged by `b0116371` (`e151402c`, `52dcfb46`, `9c0ca39f`, `4f58ebd0`,
 `82fe9cbc`, `2dffbf0a`, `b0d65f63`, `7c7b6f7d`, `5184717d`, `bfc3f1e2`, `a81fbf46`, `a4171372`, `ac2ecf4b`,
-`45482c30`, `af04452e`) and by `5b863474` (`45c852c9`, `feb2b9b7`, `ae6a03f8`, `90476d02`, `ec18fba3`, `194556d7`,
-`67618dd9`, `d9bc0152`, `be16f350`, `648c7ded`, `d4821df8`, `e7770217`, `1dda0c02`, `866ecd9b`, `f85ff0b0`); and the
-merge commits, which brought their branches in without a change of their own. The code commits that slice.2's notes
+`45482c30`, `af04452e`) and by `5b863474` (`45c852c9`, `90476d02`, `ec18fba3`, `194556d7`, `67618dd9`, `d9bc0152`,
+`be16f350`, `648c7ded`, `d4821df8`, `e7770217`, `1dda0c02`, `866ecd9b`, `f85ff0b0`); and the merge commits, which
+brought their branches in without a change of their own. Two documentation commits do need a review and have had
+none: `feb2b9b7` amends `docs/PLAN.md` and `ae6a03f8` records decisions M1-118 to M1-122, M1-119 and M1-120 among
+them, to answer r2-windows' still-open blocking finding (*The reviews of this work*); no reviewer has read them,
+and the plan's §B.8.16 checklist has not been run against them. The code commits that slice.2's notes
 named as read by no review (`c7455ca9`, `c2b10532`, `2c1e1e27`, `33266a87`, `182f7034`, `5895ad9b`, `3ca8b378`,
 `4737bcdf`) have had no review of their own since; the audit of 2026-12-05 read the program as it stood at
 `a141b29d`, by area, which is not a review of those commits. This release is the commit `@@COMMIT@@`.
