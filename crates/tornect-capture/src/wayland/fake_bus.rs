@@ -52,6 +52,9 @@ pub(super) struct Script {
     /// gnome-shell does; without it the name is not on the bus at all, as
     /// on a desktop that is not GNOME.
     pub(super) screen_saver: bool,
+    /// `CreateSession` puts the lock screen up and fails (response 2), as
+    /// GNOME's portal does when the screen locks while it is asked.
+    pub(super) create_locks: bool,
 }
 
 impl Default for Script {
@@ -63,6 +66,7 @@ impl Default for Script {
             start_response: 0,
             start_garbled: false,
             screen_saver: false,
+            create_locks: false,
         }
     }
 }
@@ -419,6 +423,20 @@ impl Remote {
         options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "RemoteDesktop.CreateSession");
+        if self.script.create_locks {
+            lock(&self.shared).locked = true;
+            let path = request_path(&header, &options)?;
+            emit_response(
+                connection,
+                header.sender().map(|s| s.to_string()),
+                &path,
+                2,
+                HashMap::new(),
+            )
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            return Ok(path);
+        }
         let token = text(&options, "session_handle_token").unwrap_or_default();
         let session = format!("{DESKTOP}/session/{}/{token}", sender_id(&header));
         connection

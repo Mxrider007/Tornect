@@ -1820,11 +1820,36 @@ mod tests {
         // A restored start, between its read and its rename.
         let settling = token_files();
         assert_eq!(read_token(&file).as_deref(), Some("old-token"));
+        let (task_tx, task_rx) = std::sync::mpsc::channel();
         let revoke = {
             let file = file.clone();
-            std::thread::spawn(move || revoke_token(&file))
+            std::thread::spawn(move || {
+                task_tx
+                    .send(std::fs::read_link("/proc/thread-self").unwrap())
+                    .unwrap();
+                revoke_token(&file)
+            })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        // The start settles only once the Revoke is under way: when it has
+        // finished (it took no lock) or sleeps (on the lock), never at a
+        // guess of how long a thread takes to get there.
+        let stat = Path::new("/proc")
+            .join(task_rx.recv().unwrap())
+            .join("stat");
+        let sleeping = || {
+            std::fs::read_to_string(&stat).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.starts_with('S'))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !revoke.is_finished() && !sleeping() {
+            assert!(
+                Instant::now() < deadline,
+                "the Revoke neither ended nor waited"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
         replace_token(&file, Some("restored-token"));
         drop(settling);
         revoke.join().unwrap().unwrap();
@@ -2450,6 +2475,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A session that ended while `Start` waited is told as ended, even
+    /// when the screen locked meanwhile: the person who ended it is told
+    /// nothing about the host's screen.
+    #[test]
+    fn fake_bus_an_ended_session_on_a_locking_screen_is_told_as_ended() {
+        let Some(bus) = locking_bus(Duration::from_secs(30), 0) else {
+            return;
+        };
+        let (end, over) = watch::channel(false);
+        let mut setup = bus_setup(&bus, None, false);
+        setup.cancel = Some(over);
+        let open = std::thread::spawn(move || Portal::open(setup).err());
+        bus.wait_for("Start", |bus| {
+            bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+        });
+        bus.lock_screen(true);
+        end.send(true).unwrap();
+        let failed = open.join().unwrap();
+        assert!(
+            matches!(&failed, Some(CaptureError::Unavailable(why)) if why.contains("the session ended")),
+            "{failed:?}"
+        );
+    }
+
+    /// A screen that locks while `CreateSession` is under way (the desktop
+    /// then refuses it) is told as [`CaptureError::Locked`] as well.
+    #[test]
+    fn fake_bus_a_session_refused_on_a_screen_that_locked_is_told_as_locked() {
+        let Some(bus) = FakeBus::start(Script {
+            screen_saver: true,
+            create_locks: true,
+            ..Script::default()
+        }) else {
+            return;
+        };
+        let failed = Portal::open(bus_setup(&bus, None, false)).err();
+        assert!(matches!(failed, Some(CaptureError::Locked)), "{failed:?}");
+        assert_eq!(bus.calls(), ["RemoteDesktop.CreateSession"]);
+        assert!(bus.lock_queries() >= 2, "{}", bus.lock_queries());
     }
 
     /// Asking about the lock screen never starts a service: wherever
