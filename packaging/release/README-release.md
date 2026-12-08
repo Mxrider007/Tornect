@@ -353,10 +353,13 @@ with earlier code; since the desktop-portal library was updated on
 **Keep a GNOME host unlocked and awake while it shares.** GNOME shares
 nothing while its screen is locked or blanked. It puts its lock screen up when
 the screen blanks for idleness even with automatic lock off, and refuses screen
-sharing until someone at the computer wakes or unlocks it; a session that is
-already sharing ends at that moment. The other computer then says "the host's
-screen is locked or asleep; someone must wake or unlock it at that computer
-(reason 9)", and this computer keeps its grant. For a test with nobody at the
+sharing until someone at the computer wakes or unlocks it. A session that is
+already sharing ends at that moment; the other computer is told only "screen
+capture failed". A new start on a locked or blanked host is refused, and the
+other computer says "the host's screen is locked or asleep; someone must wake
+or unlock it at that computer (reason 9)". A host that was already locked when
+asked keeps its grant; one that locks or blanks while a start is under way
+loses it, and the next start shows the dialog again. For a test with nobody at the
 Linux computer, it must neither lock nor blank. In its desktop session, note
 the two old values first (`gsettings get org.gnome.desktop.session
 idle-delay` and `gsettings get org.gnome.desktop.screensaver lock-enabled`),

@@ -35,7 +35,7 @@
        7bd8af2f, whose conflict in apps/tornect/src/host.rs (start_panic_key) was resolved by hand; that part fills
        @@INTEGRATION_REVIEW@@ and @@NOT_REVIEWED_LATER@@ (below); add every later documentation commit, once merged,
        to *Security reviews*' documentation-only list, and name there any that changes the plan or the decisions
-       beside 00d02af4, b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed and f2cac9d1 (if a merge changed these hashes, name the
+       beside 00d02af4, b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed, f2cac9d1 and 6dbfb840 (if a merge changed these hashes, name the
        new ones);
      - `cargo xtask dist` at that commit, both platforms, clean tree, with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
@@ -71,7 +71,7 @@
        @@INTEGRATION_REVIEW@@ (the integration security review's last part: its date, the merges and commits it read,
        its verdict, whether it read the hand-resolved merge 7bd8af2f, and whether it read the documentation commits
        that change the plan or the decisions (feb2b9b7, ae6a03f8, d5b32d7a and 9be65b7d before 41caaaf8; 00d02af4,
-       b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed, f2cac9d1 and any later one) and ran the plan's §B.8.16 checklist
+       b9ce3571, 90ecb0c7, 97c39ea6, 22e71bed, f2cac9d1, 6dbfb840 and any later one) and ran the plan's §B.8.16 checklist
        against them),
        @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit: the code commits by hash,
        a merge resolved by hand, and the documentation commits that change the plan or the decisions; and, if the last
@@ -184,8 +184,8 @@ Windows has run on Windows at most in CI's tests (*What works live*).
 | **Direct connections: the punch window and the STUN names.** A session that cannot connect directly now goes over Tor after up to **8 s** instead of 4 s (`network.punch_timeout_ms`). A `config.toml` written by slice.2 holds `punch_timeout_ms = 4000`; this version reads exactly 4000 as the new 8 s default, and writes 8000 the next time it saves its settings; to keep a short window on purpose, set another value (for example 3999). The viewer's `direct path given up` line now also says when the host's candidates came (`tor_trip_ms`, `host_candidates_ms`, `srflx_in`, `late_candidates`) and how many STUN server names could not be resolved (`stun_no_name`), still with no address. While none of those names has answered, Tornect asks again after 30 to 60 s instead of 10 minutes, and each session looks the names up itself until one answers (premortem-e2e-8, premortem-e2e-10; decisions M1-128, M1-129) | VERIFIED (unit) 2026-12-08; between two machines NEEDS-DEVICE |
 | **The host: nobody asked is not a refusal, a ban can be lifted, a vanished viewer's device can reconnect.** `tornect host` with stdin or stderr not a terminal says at start which one ("warning: stdin is not a terminal, so this host answers pings only: nobody here can be asked, so every pairing and session request is refused as unanswered …"), answers every request as unanswered and counts none toward a ban; `tornect connect` on the other side reads "Nobody answered the pairing request on the host in time.". A request the window takes down (Stop, the panic key, another session going live) is answered "busy" and not counted either: only a person's No counts. The start of a ban is written to the host's log at WARN, then at most once an hour per device. `tornect devices --clear-refusals all` (or a device's fingerprint in place of `all`) lifts bans: stop the host first; in a home with unattended access the command needs the home's log key to be readable, otherwise it refuses and changes nothing. An attended request from a device whose live sessions on the host are all its own attended ones (a viewer that vanished), while no other session is being accepted, ends them, then asks as for any request; an attended request never ends the device's unattended session (app-cli-host-1, app-ui-consent-2, premortem-e2e-6 fixed, premortem-e2e-7 partly; decisions M1-130 to M1-132) | VERIFIED (unit and state-machine harness) 2026-12-08; `--clear-refusals` live on a test home without unattended access (*What works live*); a vanished viewer's reconnect over Tor and a host without a terminal live NOT RUN; on Windows NEEDS-DEVICE(windows) |
 | **The window: the escape chord, names, file names, republishing, the banner.** Ctrl+Alt+Shift+M fires on the physical M key with a keyboard layout of another script (Russian, Greek, …), and on AZERTY on the key labelled M. A name the other computer declares is shown, and pinned, only if the label rules accept it (no quotation mark, no middle dot, not three device words); otherwise the first 8 characters of its ID and "…" stand in, also for a name that slice.2 pinned. The picture window's toolbar quotes the host's name after the route and the mode, cut to 24 characters, and so do its help line and pause note. A file name padded with blanks is stored with one space for each run, and Tornect's file rows keep its extension in sight. Once this computer's ID was reachable, Home says "Tor is republishing this ID; connections usually still arrive" where it said "Publishing…". The sharing banner draws "as administrator" whole, at the start of its second line (app-ui-consent-4, app-ui-consent-5, session-services-3 fixed, premortem-e2e-5 the window's half; decisions M1-133 to M1-135) | VERIFIED (unit, egui harness) 2026-12-08; a real keyboard, a real republishing and the banner on a Windows host NEEDS-DEVICE |
-| **Linux (GNOME): a locked or blanked host, and a dialog nobody answers.** Before it asks the desktop for anything, the host asks GNOME whether its lock screen is up (`org.gnome.ScreenSaver`); GNOME puts it up when the screen blanks for idleness, even with automatic lock off. A locked or blanked host then shows no dialog, keeps its grant and refuses the picture: this version's viewer says "the host's screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)", and the host's terminal and window say "screen sharing did not start: " with the same words. A screen-sharing dialog nobody answered in its 75 s ends with "nobody answered the screen-sharing question at the host; someone there must answer it (reason 10)". Other desktops are not asked (capture-input-ffi-2; decision M1-136) | VERIFIED (unit, the fake portal on a private D-Bus) 2026-12-08; GNOME's answer read live on the build VM's unlocked desktop (*What works live*); a locked or blanked host at the GNOME desktop NEEDS-DEVICE(gnome-wayland) |
-| **Linux: the panic key's question, polkit's remembered approvals, the missing policy file.** `tornect host` on Linux says at start "asking the desktop to let Tornect watch the panic key Ctrl+Alt+End; if it shows a dialog, answer it there: until then the key does nothing"; each of the desktop's answers is waited for at most 60 s, then the key stays unbound ("Panic key: unavailable", and the terminal's warning) until Tornect is started again (platform-linux-ipc-3; decision M1-138). A Control session clears polkit's remembered approvals in the host's own login session and in the user's display session, so a host started over SSH or from a text console clears the desktop's too (platform-linux-ipc-1; decision M1-137). Without polkit's policy file, `tornect unattended` now shows the whole instruction, "polkit action `org.tornect.…` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit", and a machine where polkit is not running says "polkit is not running on this host: …" (decision M1-140) | VERIFIED (unit) 2026-12-08; the revocation and the missing-policy message also against the build VM's own polkit (*What works live*); the desktop's panic-key dialog and a host started over SSH or from a text console NEEDS-DEVICE(gnome-wayland) |
+| **Linux (GNOME): a locked or blanked host, and a dialog nobody answers.** Before it asks the desktop for anything, the host asks GNOME whether its lock screen is up (`org.gnome.ScreenSaver`); GNOME puts it up when the screen blanks for idleness, even with automatic lock off. A host already locked or blanked when asked then shows no dialog, keeps its grant and refuses the picture: this version's viewer says "the host's screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)", and the host's terminal and window say "screen sharing did not start: " with the same words. A screen-sharing dialog nobody answered in its 75 s ends with "nobody answered the screen-sharing question at the host; someone there must answer it (reason 10)". A session already sharing when the screen locks or blanks still ends as "screen capture failed" (*Known limitations*). On other desktops no lock is detected, and the desktop decides (unverified) (capture-input-ffi-2; decision M1-136) | VERIFIED (unit, the fake portal on a private D-Bus) 2026-12-08; GNOME's answer read live on the build VM's unlocked desktop (*What works live*); a locked or blanked host at the GNOME desktop NEEDS-DEVICE(gnome-wayland) |
+| **Linux: the panic key's question, polkit's remembered approvals, the missing policy file.** `tornect host` on Linux says at start "asking the desktop to let Tornect watch the panic key Ctrl+Alt+End; if it shows a dialog, answer it there: until then the key does nothing"; each of the desktop's answers is waited for at most 60 s, then the key stays unbound ("Panic key: unavailable", and the terminal's warning) until Tornect is started again (platform-linux-ipc-3; decision M1-138). A Control session clears polkit's remembered approvals in the host's own login session and in the user's display session, so a host started over SSH or from a text console clears the desktop's too (platform-linux-ipc-1; decision M1-137). Without polkit's policy file, `tornect unattended` now shows the whole instruction, "polkit action `org.tornect.…` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit", and a machine where polkit is not running says "polkit is not running on this host: …" (decision M1-140) | VERIFIED (unit) 2026-12-08; the missing-policy message also against the build VM's own polkit, and the revocation before its last change (*What works live*); the desktop's panic-key dialog and a host started over SSH or from a text console NEEDS-DEVICE(gnome-wayland) |
 | **Linux: the desktop grant, after the review of the portal update.** Revoke also deletes a leftover `portal-restore-token.tmp`, and waits for a start that is settling the grant; a screen-sharing session that GNOME closes while it starts is seen as soon as the start returns; only the desktop's portal itself can end a sharing session, so a program on the session bus that sends the portal's "closed" signal is ignored (notes c, d and f of the security review of the portal update of 2026-12-07; decision M1-139) | VERIFIED (unit, the fake portal on a private D-Bus) 2026-12-08; at the GNOME desktop NEEDS-DEVICE(gnome-wayland) |
 
 ### Dependency updates and the advisories they answer
@@ -419,7 +419,7 @@ records it). CI's run of this release's commit:
 since the merge `20630ae9` of 2026-12-07: 3209 passed, 0 failed, 26 ignored, `verify: all gates green`
 (`docs/VERIFICATION.md`). Between those two runs it ran on the build VM only in parts, and each group's lane ran its own
 suite on its own head. When these notes were brought up to date it had **not run on the build VM on `7bd8af2f`**, the
-merge of group linux-host-1 (a run was under way; the ledger takes its result); that group's lane ran its own suite on
+merge of group linux-host-1; that group's lane ran its own suite on
 `cc73a2a8`, a tree without groups r2-host-cli-1 and r2-ui: 3100 passed, 0 failed, 24 ignored. On this release's commit: @@GATE_RESULT@@
 
 ## Not verified
@@ -450,7 +450,7 @@ merge of group linux-host-1 (a run was under way; the ledger takes its result); 
 - **The GNOME desktop with a person at it:** the screen-sharing dialog since the portal update to ashpd 0.14.3 (the
   75 s wait, the 5 s notice, a grant restored without the dialog, the recipe of capture-input-ffi-1), the
   global-shortcuts portal (the panic key), the notification's Block, and polkit's dialog. NEEDS-DEVICE(gnome-wayland).
-  So are group linux-host-1's checks: a locked host, and one blanked for idleness with automatic lock off, refusing
+  So are group linux-host-1's checks: a host locked before the start, and one blanked for idleness with automatic lock off, refusing
   with reason 9 and keeping its grant; a dialog left unanswered for 75 s (reason 10); the panic key's dialog left
   unanswered for 60 s, and whether GNOME then takes it down; the polkit revocation for a host started over SSH or
   from a text console (each with its recipe in `docs/VERIFICATION.md`, *Group linux-host-1*); whether
@@ -594,7 +594,8 @@ their own words. Read them before you send them with a bug report.
 **Sharing a Wayland desktop: the grant.** On Wayland, the desktop, not Tornect, decides what may be shared. The
 first time, GNOME shows its screen-sharing dialog: pick the screen and turn on **Allow Remote Interaction** (it
 starts off; without it the other side can watch but not use the mouse and keyboard), then Share. Do it ahead, in
-the window's **Grant screen sharing**; otherwise someone at this screen must answer the dialog within 75 s.
+the window's **Grant screen sharing**; otherwise someone at this screen must answer the dialog within 75 s. On
+GNOME, keep the host unlocked and awake while it shares (*Known limitations*).
 
 **Windows: an unsigned program.** The first start of `tornect.exe` may show SmartScreen's "Windows protected your
 PC", which "Run anyway" passes; Smart App Control, where it is On (Windows 11), blocks the program with no way to
@@ -627,21 +628,23 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   wayland_clipboard`, off until checked on GNOME).
 - **A GNOME host shares nothing while its screen is locked or blanked.** GNOME puts its lock screen up when the
   screen blanks for idleness even with automatic lock off, and refuses screen sharing until someone at the computer
-  wakes or unlocks it. A session that is already sharing ends at that moment. The viewer then says "the host's
-  screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)", and the host's grant is
-  kept. For a test with nobody at the Linux host, it must neither lock nor blank: in the host's desktop session run
-  `gsettings set org.gnome.desktop.session idle-delay 0` and `gsettings set org.gnome.desktop.screensaver
-  lock-enabled false`. In Settings these are Power › Screen Blank = Never and Privacy & Security › Screen Lock ›
-  Automatic Screen Lock off. Note the two old values with `gsettings get` first and set them back afterwards. A
-  viewer of v0.1.0-slice.2 shows this reason, and "nobody answered the screen-sharing question" (reason 10), as
-  "unknown reason". The lock check uses GNOME's `org.gnome.ScreenSaver`; on KDE, wlroots and Hyprland the lock is
-  not detected, and a start on a locked screen fails as the desktop decides (unverified). An unattended grant
-  holder is accepted on a locked or blanked GNOME host (`SESSION_ACCEPT`) and is refused only at the media bind,
-  with reason 9: the readiness gate does not yet read the lock before the accept. A screen-sharing dialog declined
-  at the host and followed at once by a lock is reported to the viewer as reason 9 (locked or asleep), not as a
-  failed capture. The host's own terminal and window describe a reason-9 refusal with the viewer's sentence ("at
-  that computer"). (capture-input-ffi-2, fixed; read from the code and from GNOME's sources, not yet seen at a
-  GNOME desktop.)
+  wakes or unlocks it. A session that is already sharing ends at that moment; its viewer is told only "screen
+  capture failed" (reason 2). A new start on a locked or blanked host is refused with "the host's screen is locked
+  or asleep; someone must wake or unlock it at that computer (reason 9)". A host that was already locked when asked
+  keeps its grant; one that locks or blanks while a start is under way loses it, and the next start shows the dialog
+  again. A session the desktop closes while its dialog is up still leaves the start waiting up to 75 s. For a test
+  with nobody at the Linux host, it must neither lock nor blank: in the host's desktop session run `gsettings set
+  org.gnome.desktop.session idle-delay 0` and `gsettings set org.gnome.desktop.screensaver lock-enabled false`. In
+  Settings these are Power › Screen Blank = Never and Privacy & Security › Screen Lock › Automatic Screen Lock off.
+  Note the two old values with `gsettings get` first and set them back afterwards. A viewer of v0.1.0-slice.2 shows
+  reason 9, and "nobody answered the screen-sharing question" (reason 10), as "unknown reason". The lock check uses
+  GNOME's `org.gnome.ScreenSaver`; on KDE, wlroots and Hyprland the lock is not detected, and a start on a locked
+  screen fails as the desktop decides (unverified). An unattended grant holder is accepted on a locked or blanked
+  GNOME host (`SESSION_ACCEPT`) and is refused only at the media bind, with reason 9: the readiness gate does not
+  yet read the lock before the accept. A screen-sharing dialog declined at the host and followed at once by a lock
+  is reported to the viewer as reason 9 (locked or asleep), not as a failed capture. The host's own terminal and
+  window describe a reason-9 refusal with the viewer's sentence ("at that computer"). (capture-input-ffi-2, fixed;
+  read from the code and from GNOME's sources, not yet seen at a GNOME desktop.)
 - **The panic key on GNOME:** when tried on the build VM (2026-10-31), the desktop's global-shortcuts portal did
   not bind it (it answered "An app id is required"), as the window's "Panic key: unavailable" and the terminal
   host's warning said. Where it is not bound, use Stop, the "Tornect: sharing" window's Stop or `tornect panic`.
@@ -746,6 +749,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   says another host is running, a sign-in `--background` start exits silently, and a window that starts while the
   command holds the lock for more than a second does not host until it is restarted (lows of the integration
   security review).
+- On the window host, the notice that pairing is being refused because attempts "ended before you could answer"
+  also counts pairing requests the person saw and let run out (a low of the integration security review).
 - A removed device that is also rate-limited or banned is first told to pair again, and sees the "too many
   attempts" or "banned" words only after it has forgotten the host.
 - **A viewer that vanished from an unattended session keeps the host "in a session" for up to 90 s,** and an
@@ -934,11 +939,13 @@ By the identifiers of the security reviews and the audit that found them:
 - **P-1:** Control Flow Guard is effectively off in `tornect.exe`, and it is not marked CET-compatible.
 
 **Both**
-- The other lows of the integration security review of 2026-12-08 (the release build's inputs, the direct path's
-  onion pre-open thrown away at every fallback, the STUN names looked up while Tor is down, a declared name in
-  Tornect's own short form, a requester's name the terminal host pins without the label rules, a device's end that
-  stops an attended direct session's media but not the session) are recorded one by one in `docs/VERIFICATION.md`
-  (*The integration security review of 2026-12-08*), and the release build's in `docs/RELEASING.md` step 2.
+- Every other low of the integration security review of 2026-12-08 is recorded one by one in `docs/VERIFICATION.md`
+  (*The integration security review of 2026-12-08*), among them the release build's inputs, the direct path's onion
+  pre-open thrown away at every fallback, the STUN names looked up while Tor is down, a declared name in Tornect's
+  own short form, a requester's name the terminal host pins without the label rules, a device's end that stops an
+  attended direct session's media but not the session, the session log's key read before its lock is taken, its
+  warnings written while that lock is held, and the terminal client's quoting of a host name slice.2 pinned; the
+  release build's inputs are also in `docs/RELEASING.md` step 2.
 - **net-direct-2 (put off):** across the internet, a peer can aim the direct path's probes at any private
   (RFC 1918 or unique-local) address on any port from 1024 up, Docker, libvirt and VPN-reachable networks included.
 - **net-direct-3 (not fixed):** the UPnP release has 1 s to find Tornect's entry in the router's table, so on a busy
@@ -1197,8 +1204,8 @@ neither of its snapshots. No review has read: the hand-resolved conflict of the 
 `apps/tornect/src/host.rs`); `bf7d9f44` (xtask's test that the release documents hold no marker a release would ship,
 not in the zips); and the documentation commits that change the plan or the decisions, `00d02af4` and `b9ce3571`
 (the plan's changes for groups r2-host-cli-1 and r2-ui), `90ecb0c7` and `97c39ea6` (decisions M1-128 to M1-135),
-and `22e71bed` and `f2cac9d1` of the documentation pass on branch `docs/slice3-p5` (the plan's changes and decisions
-M1-136 to M1-140 for group linux-host-1); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+and `22e71bed`, `f2cac9d1` and `6dbfb840` of the documentation pass on branch `docs/slice3-p5` (the plan's changes
+and decisions M1-136 to M1-140 for group linux-host-1, and their correction after two readers); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records (files under `docs/` and Markdown files; the audit's agent results and workflow scripts are kept under
 `docs/audit/2026-12-05/`) need no security review: `a141b29d`, `dcf85998`, `c8517999`, `33e13cb8`, `e3224776`,
 `bef6f12e`, `6bf4659f`, `2b1c7d9f`, `d9604031`, `069136a4`, `e46b88dc`, `2fee71cf`, `a3908095`, `f86ff8ce`,
@@ -1220,8 +1227,8 @@ r2-ui), the documentation merged by `8715d8d9` (`4af7d074`, `0695a62b`, `a504e90
 `d62910b6`, `f0c376ea`, `20d15f4a`, `69aeae26`, `18c18c30`; its `00d02af4`, `b9ce3571`, `90ecb0c7` and `97c39ea6`
 are named above), `451c0995` (the agents' results of group linux-host-1 and of the integration security review, and
 the briefs and workflow scripts as they ran), and the documentation pass on branch `docs/slice3-p5` (`595b9a8f`,
-`b3282e68`, `51aa20fc`, `761d22a3`, `856daf24` and the commits after them that change these notes and the zipped
-README; its `22e71bed` and `f2cac9d1` are named above); and the merge commits, which brought their branches in
+`b3282e68`, `51aa20fc`, `761d22a3`, `856daf24` and the commits after them that change these notes, the zipped
+README, `docs/VERIFICATION.md` and the audit README; its `22e71bed`, `f2cac9d1` and `6dbfb840` are named above); and the merge commits, which brought their branches in
 without a change of their own, except `7bd8af2f`, named above. Of the documentation commits before `41caaaf8` that change the plan or the decisions,
 the integration review's theme of the Windows host read the plan's §B.8.7.4, A9 and §B.8.16 lines that `feb2b9b7`
 wrote and decisions M1-119 and M1-120 of `ae6a03f8`, as they stand at `9a2aa8cb`, without saying that it ran the
