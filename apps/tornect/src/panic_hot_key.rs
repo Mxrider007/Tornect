@@ -19,9 +19,12 @@ use tornect_signal::messages::bye;
 /// What the owner is told when the system hot key alone ended the sessions
 /// (integration review, hot-key-end-leaves-no-trace): without it the end
 /// read as a Stop click, and nothing said that unattended access stayed on.
-pub const HOT_KEY_END_NOTE: &str = "The panic key was seen only as its system shortcut (a \
-     window that runs as administrator may be in front), so every session ended as with Stop \
-     and no unattended access was suspended; `tornect panic`, or the panic key with no such \
+/// It names each way there to the hot key alone, a viewer's chord among
+/// them (the security review of integration-2), and nobody.
+pub const HOT_KEY_END_NOTE: &str = "The panic key was seen only as its system shortcut (for \
+     one, pressed here while a window that runs as administrator was in front or with other \
+     keys held, or sent by a viewer with control), so every session ended as with Stop and no \
+     unattended access was suspended; `tornect panic`, or the panic key alone with no such \
      window in front, also suspends it.";
 
 /// At most one [`HOT_KEY_END_NOTE`] in this long: a chord held down reports
@@ -245,5 +248,19 @@ mod tests {
             Ok(HOT_KEY_END_NOTE),
             "the window's recent activity was told nothing"
         );
+    }
+
+    /// The security review of integration-2: the system hot key alone also
+    /// sees a chord a viewer with control sends, and the owner's chord with
+    /// other keys held, not only a press behind a window that runs as
+    /// administrator; the note names each cause, and nobody.
+    #[test]
+    fn the_hot_keys_note_names_a_viewer_with_control_as_a_cause() {
+        for cause in ["administrator", "other keys held", "a viewer with control"] {
+            assert!(
+                HOT_KEY_END_NOTE.contains(cause),
+                "{cause}: {HOT_KEY_END_NOTE}"
+            );
+        }
     }
 }
