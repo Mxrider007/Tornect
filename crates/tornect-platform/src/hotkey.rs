@@ -1530,6 +1530,9 @@ mod hot_key_tests {
         for text in CHORDS {
             let chord = Chord::parse(text).unwrap();
             let count = hot_key_registrations(chord).len() - 1;
+            // Without a set of modifiers beside the chord the loop below
+            // checks nothing.
+            assert!(count > 0, "{text}: nothing but the chord is registered");
             for failing in 1..(1u32 << count) {
                 let (hot_key, _) = register_all(chord, |id, _| {
                     // The chord itself (id 1) registers; the others by `failing`.
