@@ -813,33 +813,35 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
 /// The session's `Closed` signal from the portal, as a stream that does not
 /// borrow the session, so that it is watched from before `SelectDevices` and
 /// handed over with the session. `None` when it cannot be watched.
+///
+/// Only the portal's own `Closed` counts: the rule names the portal by its
+/// unique name, looked up here, because zbus checks a rule's sender itself
+/// only when it is a unique name, and a signal another program sends
+/// straight to this connection arrives whatever the rules say, so a
+/// well-known sender would let any program on the session bus end the
+/// session.
 async fn watch_closed(
     connection: &zbus::Connection,
     session: &Session<RemoteDesktop>,
 ) -> Option<futures::stream::BoxStream<'static, ()>> {
     let path = clip::session_path(session)?;
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.portal.Desktop")
-        .path(path)
-        .interface("org.freedesktop.portal.Session")
-        .member("Closed")
-        .build();
-    let watched = match rule {
-        Ok(rule) => {
-            tokio::time::timeout(
-                STEP_WAIT,
-                zbus::MessageStream::for_match_rule(
-                    rule,
-                    connection,
-                    std::num::NonZeroUsize::new(4),
-                ),
-            )
-            .await
-        }
-        Err(e) => Ok(Err(e)),
+    let watch = async {
+        let portal = zbus::fdo::DBusProxy::new(connection)
+            .await?
+            .get_name_owner(zbus::names::BusName::try_from(
+                "org.freedesktop.portal.Desktop",
+            )?)
+            .await?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(portal.as_str())
+            .path(path.as_str())
+            .interface("org.freedesktop.portal.Session")
+            .member("Closed")
+            .build()?;
+        zbus::MessageStream::for_match_rule(rule, connection, std::num::NonZeroUsize::new(4)).await
     };
-    match watched {
+    match tokio::time::timeout(STEP_WAIT, watch).await {
         Ok(Ok(stream)) => Some(stream.map(|_| ()).boxed()),
         Ok(Err(e)) => {
             tracing::debug!(error = %e, "cannot watch the portal session for its end");
@@ -2540,6 +2542,65 @@ mod tests {
         drop(opened);
         drop(portal);
         assert!(!bus.calls().contains(&"Session.Close".to_owned()));
+    }
+
+    /// Only the portal ends the session: a `Session.Closed` that another
+    /// program on the session bus sends straight to the host's connection
+    /// (a unicast signal is delivered whatever the match rules, and zbus
+    /// cannot check a well-known sender by itself) is ignored.
+    #[test]
+    fn fake_bus_a_forged_close_from_another_peer_is_ignored() {
+        let Some(bus) = bus_with(Duration::ZERO, 0) else {
+            return;
+        };
+        let (portal, opened) = Portal::open(bus_setup(&bus, None, false)).unwrap();
+        let session = bus.session();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let sent = runtime.block_on(async {
+            let forger = zbus::connection::Builder::address(bus.address.as_str())
+                .build()
+                .await
+                .unwrap();
+            let daemon = zbus::fdo::DBusProxy::new(&forger).await.unwrap();
+            let me = forger.unique_name().unwrap().to_string();
+            let portal_owner = daemon
+                .get_name_owner("org.freedesktop.portal.Desktop".try_into().unwrap())
+                .await
+                .unwrap()
+                .to_string();
+            let details: std::collections::HashMap<&str, zbus::Variant<'_>> =
+                std::collections::HashMap::new();
+            let mut sent = Vec::new();
+            for name in daemon.list_names().await.unwrap() {
+                let name = name.to_string();
+                if name.starts_with(':') && name != me && name != portal_owner {
+                    forger
+                        .emit_signal(
+                            Some(name.as_str()),
+                            session.as_str(),
+                            "org.freedesktop.portal.Session",
+                            "Closed",
+                            &details,
+                        )
+                        .await
+                        .unwrap();
+                    sent.push(name);
+                }
+            }
+            sent
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let over = portal.is_over();
+        // The portal's own close still ends it.
+        bus.close_session(&session);
+        bus.wait_for("the portal's close to be seen", |_| portal.is_over());
+        drop(opened);
+        drop(portal);
+        assert!(!sent.is_empty());
+        assert!(!over, "a peer that is not the portal ended the session");
     }
 
     /// A dialog nobody answers in time, on a screen that is not locked (or
