@@ -554,7 +554,8 @@ fn auto_order(private_lines: bool, last: Option<Remembered>) -> Vec<Rung> {
 pub const DEMOTE_DIRECT_AFTER: u32 = 2;
 
 /// The command that checks direct Tor and, when it reaches the network,
-/// forgets the bridge `auto` remembered ([`Ladder::reached`]).
+/// forgets the bridge `auto` remembered: a start in `off` mode that reaches
+/// the network does (`Ladder::reached`).
 pub const FORGET_COMMAND: &str = "tornect --bridges off tor-check";
 
 /// What the `auto` ladder remembers of its last start that reached the
