@@ -758,9 +758,13 @@ pub async fn serve_without_store(
         .context("serving IPC")
 }
 
-/// What `tornect panic` says the host did (§B.8.7.4).
+/// What `tornect panic` says the host did (§B.8.7.4). The kill switch does not
+/// tell whether the kill ended an unattended session, so the suspend is said
+/// with "if any"; and the panic never turns unattended access off (only the
+/// panic key's second press does, `host::PanicPresses`).
 pub(crate) const PANIC_DONE: &str = "Every handshake and session was ended; a device whose \
-     unattended session was ended is suspended until you resume it.";
+     unattended session this ended, if any, is suspended until you resume it. This did not turn \
+     unattended access off: `tornect unattended off` does.";
 
 /// [`dispatch`] for a host with no store. Such a host serves no unattended
 /// session, so there is no grant to suspend behind one.
@@ -5444,9 +5448,11 @@ mod tests {
     }
 
     /// §B.8.7.4: `tornect panic` says what the host did: the kill fired with `PANIC`,
-    /// ending every handshake and session, and a device whose unattended session was
-    /// ended is suspended until a local Resume. A host without its store serves no
-    /// unattended session and claims no suspend.
+    /// ending every handshake and session, and a device whose unattended session this
+    /// kill ended is suspended until a local Resume. The kill switch does not tell
+    /// whether any was (integration review, panic-help-claims-twice-turns-off), so the
+    /// answer says "if any" and that unattended access was not turned off. A host
+    /// without its store serves no unattended session and claims no suspend.
     #[test]
     fn tornect_panic_says_what_it_did() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5466,7 +5472,8 @@ mod tests {
             resp.detail.as_deref(),
             Some(
                 "Every handshake and session was ended; a device whose unattended session \
-                 was ended is suspended until you resume it."
+                 this ended, if any, is suspended until you resume it. This did not turn \
+                 unattended access off: `tornect unattended off` does."
             )
         );
         let storeless = KillSwitch::new();

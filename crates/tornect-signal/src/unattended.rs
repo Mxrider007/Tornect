@@ -1717,6 +1717,60 @@ mod tests {
         (verdict, k)
     }
 
+    /// §B.8.14: the host's live gate (`readiness_reject`, fed by the host's
+    /// rows) refuses on exactly the rows of the rule
+    /// `ReadinessSnapshot::host_not_ready_cause` states, with its cause, each
+    /// row failing alone. The window's wizard says which red rows refuse
+    /// unattended sessions by that rule (`REFUSING_ROWS` in apps/tornect's
+    /// `ui/pages/settings/wizard.rs`), so this keeps its words to the gate
+    /// (integration review, enable-anyway-says-wont-work-for-non-gating-rows).
+    #[test]
+    fn the_live_gate_refuses_on_the_rows_of_the_rule() {
+        use tornect_core::unattended::readiness::FIELD_NAMES;
+        let env = env(PW);
+        let feed = SharedReadiness::default();
+        let gate = env.auth.with_readiness_feed(feed.clone());
+        assert_eq!(
+            gate.readiness_reject().map(|r| r.cause),
+            None,
+            "all unknown"
+        );
+        let mut refusing = Vec::new();
+        for name in FIELD_NAMES {
+            let mut s = ReadinessSnapshot::unknown();
+            let fail = Probe::Fail("x".to_owned());
+            match name {
+                "capture" => s.capture = fail,
+                "input" => s.input = fail,
+                "autostart" => s.autostart = fail,
+                "auto_login" => s.auto_login = fail,
+                "keystore" => s.keystore = fail,
+                "os_password" => s.os_password = fail,
+                "idle_lock" => s.idle_lock = fail,
+                "lock_state" => s.lock_state = fail,
+                "console_owner" => s.console_owner = fail,
+                "tor_self_connect" => s.tor_self_connect = fail,
+                "panic_key" => s.panic_key = fail,
+                "consent_indicator" => s.consent_indicator = fail,
+                "admin_helper" => s.admin_helper = fail,
+                "session_log" => s.session_log = fail,
+                _ => panic!("a row this test does not know: {name}"),
+            }
+            let rule = s.host_not_ready_cause();
+            feed.set(s);
+            let live = gate.readiness_reject();
+            assert_eq!(live.as_ref().and_then(|r| r.cause), rule, "{name}");
+            if let Some(r) = live {
+                assert_eq!(r.reason, reject::HOST_NOT_READY, "{name}");
+                refusing.push(name);
+            }
+        }
+        assert_eq!(
+            refusing,
+            ["capture", "input", "lock_state", "console_owner"]
+        );
+    }
+
     // ---------------------------------------------------------------------
     // Remote administration (§B.8.4.1)
     // ---------------------------------------------------------------------
