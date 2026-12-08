@@ -67,13 +67,18 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    machines of one LAN, which stay NOT PERFORMED. The owner is to be told before publishing that
    the instruction was read as this waiver (asked in `docs/notes/CONTINUATION.md`, *PENDING OWNER
    ACTIONS*); the release is not published before the owner has been told in the conversation and
-   has not objected. Its notes say that none of the three was run. The rest of the blockers still
+   has not objected. The owner was told on 2026-12-08 and had not answered when this was written; the
+   release run records the answer in decision M1-123, and the release is not published over an
+   objection. Its notes say that none of the three was run. The rest of the blockers still
    holds for it: the owner's call on the STUN servers' terms (made 2026-10-31; the list is
    unchanged, carried over); the live STUN check, and step B12's parts (1) and (2) and the review of
    step B11's part (1), on the build VM with the release commit and the release's own Linux binary
    (markers `@@LIVE_STUN@@` and `@@LIVE_B12@@`, step 4a); and the third blocker's part (1),
-   checkpoint A22's demo, which is carried over from 2026-10-31 (a debug build of `ef4ea16a`) and
-   not run again, as for slice.2 (M1-95, amended 2026-12-01).
+   checkpoint A22's demo (run on 2026-10-31 on a debug build of `ef4ea16a`), whose four one-VM parts
+   (`ROUTE tor no-path` or `direct internet`, `tor here-off` with `--tor-only`, `tor policy` with
+   `network.paranoid`, `none` with `--no-video`) run again with the release's own Linux binary,
+   together with step B12's parts, into `@@LIVE_B12@@` (decision M1-123, amended 2026-12-08: it
+   first carried them over without running them again); if they do not run, that marker says so.
 
 ## Steps
 
@@ -222,7 +227,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `@@GATE_RESULT@@` (the gate on the release commit, step 1), `@@CI_RUN@@` (CI's run of that
    commit, per job), `@@SMOKE_LINUX@@` and `@@SMOKE_WINE@@` (step 4), `@@LIVE_STUN@@` (item 9's
    live STUN check on the release commit), `@@LIVE_B12@@` (the parts of step B12 and of the review
-   of step B11 the build VM runs with the release's Linux binary), `@@UPGRADE_CHECK@@`
+   of step B11 the build VM runs with the release's Linux binary, and checkpoint A22's four one-VM
+   parts), `@@UPGRADE_CHECK@@`
    (`tests/live/upgrade-check.sh` with the published slice.2 binary against the release's),
    `@@INTEGRATION_REVIEW@@` (the security review of the merged whole: its date, range and
    verdict), `@@NOT_REVIEWED_LATER@@` (the code commits after the notes' list that no review
@@ -266,7 +272,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    sends a scheduled run's failure to the user who last changed the workflow's `cron` line, and disables the scheduled workflows of a public repository after 60 days
    without activity in it; re-enable it from the Actions tab
    (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
-   `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`).
+   `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`): the
+   three advisories of 2026-12-08 against serde_json 1.0.154 (RUSTSEC-2026-0659, -0649 and -0650) were
+   first seen in a CI run of a trial branch (48030430038), whose gate stopped at the advisory check;
+   serde_json 1.0.157 fixes all three, and `main` takes it since `5f39ce7b` (RUSTSEC-2026-0649 and
+   -0650 need serde_json's `raw_value` feature, which cargo's feature resolution shows enabled
+   nowhere in Tornect's build).
 
 ## Tag form
 

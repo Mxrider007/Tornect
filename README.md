@@ -117,7 +117,11 @@ which is written nowhere else.
 - **Staying on Tor:** switch off "Allow direct connections" in Settings › Connection (or set
   `paranoid = true` under `[network]`): the computers you meet then never learn your IP
   address, and no STUN server or router is asked. Direct connections are also off while Tor
-  uses a bridge, unless `direct_with_bridges = true` is set under `[network]`.
+  uses a bridge, unless `direct_with_bridges = true` is set under `[network]`. With Automatic and no bridge
+  lines of your own, Tornect puts a bridge first only after plain Tor failed on two starts in a row (or when an earlier version's start needed
+  one); `tornect doctor` then says so, and if this network does not block Tor, `tornect --bridges
+  off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets
+  the bridge.
 
 ## Security
 

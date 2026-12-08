@@ -52,7 +52,14 @@ persisted, so a failed rung does not poison the next. The onion identity is unaf
 censorship): direct cap 75 s / stall 40 s, obfs4 120 s / 60 s, Snowflake 180 s / 90 s; the stall
 timer ends a rung whose fraction has not grown for that long. A ladder of one rung (forced mode)
 waits `tor.bootstrap_timeout_secs` with no stall cut. The rung that works is written to
-`<state_dir>/tor-transport` and tried first next time (Tor Browser does the same).
+`<state_dir>/tor-transport` (Tor Browser also remembers the transport that worked). Direct Tor that worked goes first next
+time. A bridge goes first, and direct Tor last, only once direct Tor has failed on
+`DEMOTE_DIRECT_AFTER` = 2 starts in a row that a bridge then completed. That run is counted in
+`<state_dir>/tor-transport-failures` (`obfs4 1`). After one such failure direct Tor stays first and
+the bridge that worked goes second (audit tor-embedding-2, decision M1-126). A `tor-transport` with
+no count of its own rung, as v0.1.0-slice.2 and earlier wrote it, counts as two, so a censored
+user's bridge order holds. A start in `off` mode that reaches the network forgets both files
+(`tornect --bridges off tor-check`).
 
 ## 4. Built-in bridges
 
