@@ -138,7 +138,9 @@ PipeWire, ALSA, libei, GTK, X11, xkbcommon, Wayland. Consequences:
 
 ## Coding conventions
 
-- Edition 2024, `rust-version = 1.90`. Workspace lints: `clippy::all` warn (CI runs `-D warnings`),
+- Edition 2024, `rust-version = 1.95` (the dependencies' floor, decision M1-98); the toolchain is
+  1.96.1, pinned by `rust-toolchain.toml` and enforced by `cargo xtask verify` and `dist`
+  (`xtask/src/toolchain.rs`, decision M1-118). Workspace lints: `clippy::all` warn (CI runs `-D warnings`),
   `clippy::undocumented_unsafe_blocks` **deny**, `unsafe_code` warn (FFI crates opt in per module
   with `#![allow(unsafe_code)]` and a `// SAFETY:` comment on every block; `core`, `signal`,
   `net`, `proto`, `session` are `#![forbid(unsafe_code)]`).

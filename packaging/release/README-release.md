@@ -134,6 +134,28 @@ on Windows). Stop on the banner or on the "Tornect: sharing" window, the
 window's close button, and Ctrl-C in the console where `start /wait tornect.exe
 host` runs end them too.
 
+**If Tornect cannot start on Windows.** If Tornect stops before its window
+opens and no console shows it, a box titled "Tornect could not start" appears
+once. For the window it gives the reason and the log folder. For `host`,
+`connect` and `open-link` it gives the log folder and asks you to run the same
+command from a command prompt to read the reason, which is written nowhere else
+(not yet tried on Windows).
+
+**Remote Desktop.** On Windows, run Tornect at the computer's own screen if you
+can. If you reach the Windows computer over Remote Desktop to start Tornect
+there, sharing may stop when the Remote Desktop window is closed or minimised
+(not yet tried): keep it open and not minimised. When it is closed, in a
+Control session the viewer's window of this version is told that no one is
+connected to the Windows session. Inside
+a Remote Desktop window, Ctrl+Alt+End belongs to Remote Desktop (it opens the
+remote computer's Windows Security screen), so end sessions with the Stop button
+of the sharing indicator, `tornect panic`, or another `panic_key` under
+`[security]`. `tornect doctor` says which kind of Windows session Tornect runs
+in. Not tested by this project: a commonly described way to leave a Remote
+Desktop session running on the computer's own screen is `tscon <session id>
+/dest:console`, run as administrator inside that session. Microsoft's page for
+tscon does not describe this use.
+
 ## Using the window
 
 **Your ID and invitations.** Home shows this computer's Tornect ID, with
@@ -167,9 +189,20 @@ directly (local network or internet) or is relayed through Tor.
 **While your screen is shared**, a banner and a small "Tornect: sharing" window
 show it, each with a Stop button. The panic key, Ctrl+Alt+End by default
 (`panic_key` under `[security]`), ends every session where the desktop lets
-Tornect bind it: on Windows through a keyboard hook (not yet tried on Windows),
-on Linux through the desktop's global-shortcuts portal (the desktop may ask
-you to confirm the key). On GNOME it was not bound when tried on the build
+Tornect bind it: on Windows through a keyboard hook and, in the window and in
+`tornect host` alike, a system shortcut for the same keys (neither yet tried on
+Windows). While a window that runs as administrator is in front, the hook may
+not see the keys; the shortcut is expected then to end every session as Stop
+does (not confirmed on Windows), without suspending the device's unattended
+access, which `tornect panic` does. If Ctrl+Alt+End ends nothing there, use
+Stop or `tornect panic`. Keys the other computer sends into a Control session
+can end sessions the same way, never more. While Tornect hosts on Windows it
+holds Ctrl+Alt+End for itself: programs that use these keys (Hyper-V's
+Virtual Machine Connection, a Remote Desktop client started on that computer)
+may no longer receive them; set another `panic_key` under `[security]` if you
+need them there. On Linux it is bound
+through the desktop's global-shortcuts portal (the desktop may ask you to
+confirm the key). On GNOME it was not bound when tried on the build
 machine: the portal answered "An app id is required", and the window said
 "Panic key: unavailable". Where it is not bound, use Stop or `tornect panic`.
 `./tornect gui --no-host` only connects to
@@ -266,7 +299,9 @@ detail too.
 new one is opened. On Linux it is in
 `~/.local/share/tornect/logs/`, on Windows in `%LOCALAPPDATA%\Tornect\logs\`
 (with `--home` or `TORNECT_HOME`, in `logs` under that folder), beside
-`sessions.log`; `tornect doctor` prints the folder. It holds Tornect's own lines
+`sessions.log`; `tornect doctor` prints the folder. An empty `sessions.log.lock`
+beside it is what keeps two Tornect processes from writing `sessions.log` at the
+same moment; it holds nothing. The log file holds Tornect's own lines
 from INFO up and every warning, at most 20 MiB a day: when a day's file reaches
 that, a line says it is full, and until midnight (UTC) only Tornect's own
 warnings and errors are added, up to 2 MiB more, so the seven files never take

@@ -27,7 +27,10 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
   screens, and each side keeps the other's key from then on.
 - **Always visible, always stoppable:** a banner and a small "Tornect: sharing" window with Stop
   while your screen is shared, `tornect panic`, and the panic key (Ctrl+Alt+End) where the desktop
-  lets Tornect bind it (Windows; Linux through the desktop's global-shortcuts portal).
+  lets Tornect bind it (Windows; Linux through the desktop's global-shortcuts portal). On Windows
+  both the window and `tornect host` also register the panic key as a system hot key. Because
+  that hot key cannot tell a key pressed at the computer from one a viewer sent, it only ends
+  sessions, as Stop does, and never turns unattended access off.
 - **Easy to share:** Copy invitation, a QR code and `tornect://` links; a link fills the Connect
   field and never connects by itself.
 - **Direct connections:** on the same network or across the internet (STUN, UPnP/NAT-PMP/PCP,
@@ -85,6 +88,19 @@ second at most, a few for a large desktop), no session recording, printing or Wa
 tray icon and no self-update, and it cannot show the Windows sign-in screen, UAC prompts or
 Ctrl+Alt+Del. A Wayland computer shares the one screen picked in its desktop's dialog and, by
 default, no clipboard. The release notes list every limit.
+
+On Windows, run Tornect at the computer's own screen if you can. If you reach the Windows
+computer over Remote Desktop to start Tornect there, keep the Remote Desktop window open and not
+minimised: the picture and the input may stop while it is closed (not yet tried on a Windows
+computer). In a Control session the viewer's window of this version is then told that no one is
+connected to the Windows session. Inside a Remote Desktop window, Ctrl+Alt+End belongs to Remote
+Desktop (it opens the remote computer's Windows Security screen), so end sessions with the Stop
+button of the sharing indicator, `tornect panic`, or another `security.panic_key`.
+`tornect doctor` says which kind of Windows session Tornect runs in. If Tornect stops before its
+window opens and no console shows it, a box titled "Tornect could not start" appears once. For
+the window it gives the reason and the log folder. For `host`, `connect` and `open-link` it gives
+the log folder and asks you to run the same command from a command prompt to read the reason,
+which is written nowhere else.
 
 ## Privacy
 
@@ -166,8 +182,11 @@ channel with zero infrastructure of your own.
 
 ## Building from source
 
-Requirements: Rust 1.95 or newer (edition 2024; `rust-toolchain.toml` pins 1.96.1, which rustup
-selects in this directory), a C/C++ compiler, `cmake`, `pkg-config`. The default feature set is
+Requirements: Rust 1.96.1 through rustup, which selects it in this directory from
+`rust-toolchain.toml` (edition 2024), a C/C++ compiler, `cmake`, `pkg-config`. Do not build with
+another release: Rust 1.94 to 1.96.0 carry a miscompilation that 1.96.1 fixes (rust-lang/rust
+issue 158206), and `cargo xtask verify` and `cargo xtask dist` refuse any release but the pinned
+one. The default feature set is
 pure Rust plus vendored C sources and builds without any system media libraries. `nasm` is
 optional for a plain build, where OpenH264 falls back to C++, and required by `cargo xtask dist`.
 
