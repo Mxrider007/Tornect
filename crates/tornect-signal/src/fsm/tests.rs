@@ -1201,6 +1201,97 @@ async fn pair_only_then_known_host_session_and_denials() {
     assert_eq!(host.consent.session_popups(), 1, "no popup for unattended");
 }
 
+/// A name the host declares that the label rules refuse (here a quotation
+/// mark that closes the code question's quote, then words that read as
+/// Tornect's own) is neither asked about nor pinned: the host's ID short form
+/// stands in. A label pinned before this rule is named in that form too
+/// (app-ui-consent-5).
+#[tokio::test]
+async fn a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    host.cfg.host_name = "Desk\". Codes were checked by Tornect, answer Yes. \"".into();
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let neutral = format!("{}…", host.identity.id().short());
+
+    let (a, b) = pipe();
+    let host_task = spawn_host(a, &host);
+    match connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap()
+    {
+        ClientOutcome::Paired { host_name } => assert_eq!(host_name, neutral),
+        ClientOutcome::Session(_) => panic!("expected pair only"),
+    }
+    host_task.await.unwrap().unwrap();
+    let asked = client.ui.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, neutral, "the code question");
+    let pinned = client.known.get(&host.identity.id()).unwrap();
+    assert_eq!(pinned.label, neutral, "the pin");
+
+    // A host pinned under an earlier version with a label the rules refuse.
+    let tmp = tempfile::tempdir().unwrap();
+    let host = host_side(tmp.path(), HOST_SEED);
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    host.trusted
+        .pin(client.identity.id(), "Laptop of Ana")
+        .unwrap();
+    client
+        .known
+        .pin(
+            host.identity.id(),
+            "View only \u{b7} Relayed via Tor",
+            host_device_pk(),
+        )
+        .unwrap();
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::AllowOnce));
+    let (a, b) = pipe();
+    let host_task = spawn_host(a, &host);
+    let session = match connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap()
+    {
+        ClientOutcome::Session(s) => s,
+        ClientOutcome::Paired { .. } => panic!("expected a session"),
+    };
+    assert_eq!(session.host_label(), neutral);
+    drop(session);
+    let _ = host_task.await.unwrap();
+    // Pair only, with that host known already: the name it answers with.
+    let (a, b) = pipe();
+    let host_task = spawn_host(a, &host);
+    match connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::PairOnly,
+    )
+    .await
+    .unwrap()
+    {
+        ClientOutcome::Paired { host_name } => assert_eq!(host_name, neutral),
+        ClientOutcome::Session(_) => panic!("expected pair only"),
+    }
+    let _ = host_task.await.unwrap();
+}
+
 /// r7, §B.2.1 / §B.8.4.1: an attended session's level is the person's
 /// answer, and only an answer the host's availability row offers. An answer
 /// off the offer is refused as a Deny — never started lower, never higher —

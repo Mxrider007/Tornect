@@ -434,11 +434,7 @@ fn row(
         let name = ui
             .scope(|ui| {
                 ui.set_width(width);
-                ui.add(
-                    egui::Label::new(entry_name(entry))
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                )
+                row_name(ui, entry, width)
             })
             .inner;
         if entry.kind == EntryKind::Folder && name.double_clicked() {
@@ -513,11 +509,67 @@ fn kind_icon(ui: &mut egui::Ui, kind: EntryKind, t: &Tokens) {
 /// after a lossy one.
 #[must_use]
 pub fn entry_name(entry: &EntryView) -> String {
+    let name = tornect_core::files::blanks_collapsed(entry.name.as_str());
     if entry.lossy {
-        format!("{} {LOSSY}", entry.name.as_str())
+        format!("{name} {LOSSY}")
     } else {
-        entry.name.as_str().to_owned()
+        name
     }
+}
+
+/// A row's name in `width`: one text when the name, with its lossy note,
+/// fits, or is a folder's, or has no extension (cut at its end); else the head
+/// cut and, after it, the extension (and the lossy note) never cut, so that
+/// a long name cannot hide what kind of file it is (session-services-3).
+fn row_name(ui: &mut egui::Ui, entry: &EntryView, width: f32) -> egui::Response {
+    let text = entry_name(entry);
+    let width_of = |ui: &egui::Ui, text: &str| {
+        egui::WidgetText::from(text)
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x
+    };
+    let name = tornect_core::files::blanks_collapsed(entry.name.as_str());
+    // Measured with the lossy note: a name that fits alone but not with the
+    // note after it would lose its extension to the cut.
+    let extension = (entry.kind == EntryKind::File && width_of(ui, &text) > width)
+        .then(|| tornect_core::files::extension(&name))
+        .flatten();
+    let Some(extension) = extension else {
+        return ui.add(
+            egui::Label::new(text)
+                .truncate()
+                .sense(egui::Sense::click()),
+        );
+    };
+    let head = &name[..name.len() - extension.len()];
+    let tail = if entry.lossy {
+        format!("{extension} {LOSSY}")
+    } else {
+        extension.to_owned()
+    };
+    let room = (width - width_of(ui, &tail)).max(0.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let head = ui
+            .scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(
+                    egui::Label::new(head)
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                )
+            })
+            .inner;
+        ui.add(egui::Label::new(tail).extend());
+        head
+    })
+    .inner
 }
 
 /// Why a folder could not be listed, in the panel's words.
@@ -575,16 +627,22 @@ fn runs(state: &TransferState) -> bool {
     )
 }
 
-/// `name` cut to [`NAME_CHARS`] characters, with "…" when it was longer.
+/// `name` with its blank runs one space, cut to [`NAME_CHARS`] characters
+/// with "…" when it was longer. The cut is in the head: an extension
+/// (`tornect_core::files::extension`) stays after the "…", so a name padded
+/// to hide its real one shows it (session-services-3).
 #[must_use]
 pub fn cut(name: &str) -> String {
-    let mut chars = name.chars();
-    let kept: String = chars.by_ref().take(NAME_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{kept}…")
-    } else {
-        kept
+    let name = tornect_core::files::blanks_collapsed(name);
+    if name.chars().count() <= NAME_CHARS {
+        return name;
     }
+    let extension = tornect_core::files::extension(&name).unwrap_or_default();
+    let head: String = name
+        .chars()
+        .take(NAME_CHARS - extension.chars().count())
+        .collect();
+    format!("{head}…{extension}")
 }
 
 /// A transfer as the panel says it (the services design §7.1): `Sending
@@ -849,6 +907,97 @@ mod tests {
         }
     }
 
+    /// A peer-chosen name padded to hide its real extension
+    /// (session-services-3): the transfer line names the file as it was
+    /// written, its blanks one space, and a long name keeps its extension
+    /// in sight after the ellipsis.
+    #[test]
+    fn a_cut_name_keeps_its_extension_in_sight() {
+        let padded = format!("Invoice.pdf{}.exe", " ".repeat(150));
+        let stored = Untrusted::file_name(&padded);
+        assert_eq!(
+            Some(stored.as_str().to_owned()),
+            tornect_core::files::sanitize_name(&padded),
+            "shown as written"
+        );
+        let done = TransferRow {
+            name: Untrusted::file_name(&padded),
+            ..row(Direction::FromHost, TransferState::Done { stored }, 10, 10)
+        };
+        assert_eq!(
+            transfer_line(&done),
+            "Downloaded \"Invoice.pdf .exe\" to Downloads › Tornect"
+        );
+        let long = format!("{}.pdf{}.exe", "Invoice ".repeat(8), "\u{2800}".repeat(40));
+        let shown = cut(&long);
+        assert!(shown.ends_with("….exe"), "{shown}");
+        assert_eq!(shown.chars().count(), NAME_CHARS + 1, "{shown}");
+        assert!(shown.starts_with("Invoice Invoice"), "{shown}");
+        // Without an extension the head is kept, as before.
+        assert_eq!(cut(&"b".repeat(60)), format!("{}…", "b".repeat(40)));
+    }
+
+    /// Their files' row of a name too long for it keeps the extension
+    /// drawn: only the head is cut (session-services-3). A name that fits
+    /// is one text, as before.
+    #[test]
+    fn a_long_rows_extension_stays_drawn() {
+        let mut w = window(true, caps::ALL);
+        w.viewer.open_files(true, caps::ALL);
+        settle(&mut w, 100);
+        let long = format!(
+            "Invoice for the north office quarter three final.pdf{}.exe",
+            " ".repeat(30)
+        );
+        let raw = |handle, name: &str| EntryView {
+            name: Untrusted::shown(name, 255),
+            ..entry(handle, "x", EntryKind::File, Some(10))
+        };
+        services(&mut w).apply(ViewerEvent::Listing {
+            remote: true,
+            view: page(7, vec![raw(12, &long), raw(13, "plan.odt")]),
+        });
+        settle(&mut w, 200);
+        let drawn = w.drawn();
+        assert!(drawn.iter().any(|t| t == ".exe"), "{drawn:?}");
+        assert!(
+            drawn
+                .iter()
+                .any(|t| t.starts_with("Invoice for the") && t.ends_with('…')),
+            "{drawn:?}"
+        );
+        assert!(drawn.iter().any(|t| t == "plan.odt"), "{drawn:?}");
+    }
+
+    /// A lossy row is measured with its note: a name that would fit alone
+    /// but not with "(name shown approximately)" after it keeps its
+    /// extension drawn whole, at every length (session-services-3).
+    #[test]
+    fn a_lossy_rows_extension_stays_drawn_at_every_length() {
+        let mut w = window(true, caps::ALL);
+        w.viewer.open_files(true, caps::ALL);
+        settle(&mut w, 100);
+        for wide in 1..=100 {
+            for narrow in 0..4 {
+                let name = format!("{}{}.exe", "a".repeat(wide), "i".repeat(narrow));
+                let lossy = EntryView {
+                    lossy: true,
+                    ..entry(12, &name, EntryKind::File, Some(10))
+                };
+                services(&mut w).apply(ViewerEvent::Listing {
+                    remote: true,
+                    view: page(7, vec![lossy]),
+                });
+                settle(&mut w, 200);
+                let drawn = w.drawn();
+                assert!(
+                    drawn.iter().any(|t| t.contains(".exe")),
+                    "{name}: {drawn:?}"
+                );
+            }
+        }
+    }
+
     /// Sizes read as people read them, in decimal units for transfers and
     /// in binary units for limits, as Settings says them.
     #[test]
@@ -992,7 +1141,7 @@ mod tests {
         };
         assert_eq!(
             transfer_line(&long),
-            format!("Sending \"{}…\" · waiting", "a".repeat(40))
+            format!("Sending \"{}….txt\" · waiting", "a".repeat(36))
         );
         // A reason the panel has no words for still says the file is not
         // there.
@@ -1313,7 +1462,6 @@ mod tests {
         for text in [
             "Photos",
             "plan.odt",
-            "resume.pdf (name shown approximately)",
             "12 MB",
             "1.5 kB",
             UP,
@@ -1321,6 +1469,19 @@ mod tests {
         ] {
             assert!(w.has(text), "{text}");
         }
+        // The lossy name with its note does not fit the row: its head, and
+        // after it the extension and the note, never cut (session-services-3).
+        let drawn = w.drawn();
+        assert!(
+            drawn.iter().any(|t| t == ".pdf (name shown approximately)"),
+            "{drawn:?}"
+        );
+        assert!(
+            drawn.iter().any(|t| t == "resume"
+                || t.strip_suffix('…')
+                    .is_some_and(|head| !head.is_empty() && "resume".starts_with(head))),
+            "{drawn:?}"
+        );
         let photos = w.centre("Photos");
         assert!(in_areas(&w, photos) && in_areas(&w, w.centre(THEIR_FOOTER)));
         let plan = w.centre("plan.odt").y;

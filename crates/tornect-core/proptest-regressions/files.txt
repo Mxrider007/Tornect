@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 6781e6b9cd0819d909548515dfbafc8f5e52b7b5c71d70f9443b37f4bb73c32e # shrinks to raw = "CON\u{3000}. \u{3000}.  \u{a0}..\u{3000}.\u{a0}\u{3000}..\u{a0} ... . \u{a0}...\u{a0}. \u{a0}\u{3000}  \u{3000}.\u{3000}  \u{a0}\u{3000}.\u{a0}.. \u{a0}\u{3000}\u{3000}\u{3000}\u{3000}. \u{3000}\u{3000}  \u{a0}\u{a0}.\u{a0} .\u{a0} \u{a0}\u{3000} . ..  .\u{3000}\u{3000} \u{a0}\u{3000}. .\u{a0} .\u{3000}\u{a0}\u{3000} ....\u{3000} \u{a0}\u{3000}. \u{a0}\u{a0}. ..\u{a0}.\u{a0}\u{a0}.\u{3000}\u{a0}\u{a0}   . \u{a0}.  .\u{a0}..\u{3000}\u{3000}.. ....\u{a0}\u{a0}\u{a0}\u{a0} ..\u{3000}.\u{3000}  \u{a0}aaaaaaaaa"
+cc a06efe38f5069b575c2fbdb6b092df4e5c71261108c71ab38501d85c4df5c5fb # shrinks to raw = "CON.  a"

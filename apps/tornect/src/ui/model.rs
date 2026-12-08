@@ -496,6 +496,10 @@ pub enum Hosting {
         state: String,
         /// Its most severe problem.
         problem: Option<String>,
+        /// It was reachable before in this run: a later phase that is not
+        /// reachable is Tor republishing it, while connections usually still
+        /// arrive (premortem-e2e-5).
+        was_reachable: bool,
     },
     /// Not hosting, and why.
     Off(String),

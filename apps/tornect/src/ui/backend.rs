@@ -2738,9 +2738,14 @@ async fn start_tor(paths: Paths, cfg: Config, shared: Arc<Shared>) -> anyhow::Re
     })
 }
 
-/// Keep the hosting line current with the onion service's reachability.
-fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHandle<()> {
-    let mut rx = listener.status();
+/// Keep the hosting line current with the onion service's reachability, as
+/// its listener reports it in `rx` ([`OnionListener::status`]). Once a status
+/// said reachable, every later one is marked `was_reachable` for the rest of
+/// this run (premortem-e2e-5).
+fn watch_reachability(
+    mut rx: watch::Receiver<tornect_signal::OnionStatus>,
+    shared: Arc<Shared>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut announced = false;
         let mut noted: Option<(String, Option<String>)> = None;
@@ -2768,6 +2773,7 @@ fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHand
                     phase: s.phase,
                     state: s.state,
                     problem: s.problem,
+                    was_reachable: announced,
                 };
             });
             if rx.changed().await.is_err() {
@@ -3112,7 +3118,7 @@ pub async fn run(mut b: Backend, mut commands: mpsc::UnboundedReceiver<Command>)
                     if let Some(old) = status.take() {
                         old.abort();
                     }
-                    status = Some(watch_reachability(&l, Arc::clone(&b.shared)));
+                    status = Some(watch_reachability(l.status(), Arc::clone(&b.shared)));
                     listener = Some(l);
                     b.shared.update(|m| m.tor_retry = None);
                 }
@@ -3729,12 +3735,18 @@ fn forget(
         tracing::warn!(error = %e, "Forget did not finish");
     }
     // Named as the connect's notes name a host: its pinned label, quoted; read
-    // before the change below takes the pin away.
+    // before the change below takes the pin away. A label the label rules
+    // refuse (pinned by an earlier version) is named as a host with no pin
+    // is, by its ID's short form (app-ui-consent-5).
     let named =
         tornect_core::trusted::KnownHosts::load(&tornect_core::trusted::known_hosts_file(paths))
             .ok()
-            .and_then(|known| known.get(id).map(|pin| format!("\"{}\"", pin.label)))
-            .unwrap_or_else(|| format!("{}…", id.short()));
+            .and_then(|known| known.get(id).map(|pin| pin.label.clone()))
+            .filter(|label| tornect_core::words::label_refusal(label).is_none())
+            .map_or_else(
+                || format!("{}…", id.short()),
+                |label| format!("\"{label}\""),
+            );
     let note = book::apply(paths, &Change::Forget(*id));
     match kept {
         None => note,
@@ -3919,6 +3931,36 @@ fn ask_again(b: &Backend, id: TornectId, admin: Option<AdminAction>, target: Opt
     });
 }
 
+/// What the activity says after the paired host `id`, pinned as `known`,
+/// answered the admin command `action` with `answer`: the line, and the notes
+/// of what the answer meant for a remembered password. An admin answer keeps
+/// no password (DA-15); its decoded `grant_reach` decides about a remembered
+/// one (C1, C11). The host is named as in [`ua_unreachable`].
+fn admin_answered(
+    paths: &Paths,
+    saved: &tornect_core::unattended::credentials::SavedPasswords,
+    id: &TornectId,
+    known: &tornect_core::trusted::KnownHost,
+    action: AdminAction,
+    answer: &client::AdminAnswer,
+) -> (String, Vec<String>) {
+    let host = tornect_core::trusted::host_label(id, &known.label);
+    let notes = match ua_client::after_admin(paths, saved, id, answer, &format!("\"{host}\"")) {
+        Ok(after) => after,
+        Err(e) => vec![format!("hosts.toml could not be updated: {e:#}")],
+    };
+    let said = if answer.ok {
+        format!("\"{host}\" did it: {}.", action.title().to_lowercase())
+    } else {
+        format!(
+            "\"{host}\" did not do it ({}): this device's access there does not allow it, or \
+             it could not.",
+            action.title().to_lowercase()
+        )
+    };
+    (said, notes)
+}
+
 /// One admin command at `id` (§B.8.10): dial, one attempt, the host's signed
 /// answer; the result goes to the activity lines (they name the computer, so
 /// they are hidden while this screen is shared).
@@ -3943,19 +3985,17 @@ async fn admin_command(
             .update(|m| m.note("Admin commands go only to a paired computer."));
         return;
     };
-    let host = known.label.clone();
     let saved = ua_client::system_passwords(&b.device);
-    let (named, keychain) = (
-        format!("\"{host}\""),
-        saved.keychain().unwrap_or("the keychain"),
-    );
+    // Its pin as stored: sessions.log names its pinned label (§B.8.16), the
+    // lines the label rules' form of it (`ua_unreachable`, `admin_answered`,
+    // `ua_refused`; app-ui-consent-5).
     let mut notes = Vec::new();
     let said = match node
         .connect_on(&id, SIGNALING_PORT, &Isolation::new())
         .await
     {
         Err(_) => {
-            let ended = ua_client::unreachable(&host);
+            let ended = ua_unreachable(&id, &known);
             b.log_attempt(&known, &Logged::Ended(&ended.reason));
             ended.text
         }
@@ -3978,12 +4018,9 @@ async fn admin_command(
             };
             match client::admin(stream, &ccfg, &b.device, &deps, &command).await {
                 Ok(answer) => {
-                    // An admin answer keeps no password (DA-15); its decoded `grant_reach`
-                    // decides about a remembered one (C1, C11).
-                    match ua_client::after_admin(&b.paths, &saved, &id, &answer, &named) {
-                        Ok(after) => notes = after,
-                        Err(e) => notes.push(format!("hosts.toml could not be updated: {e:#}")),
-                    }
+                    let (said, after) =
+                        admin_answered(&b.paths, &saved, &id, &known, action, &answer);
+                    notes = after;
                     b.log_attempt(
                         &known,
                         &Logged::Admin {
@@ -3994,30 +4031,11 @@ async fn admin_command(
                     if answer.ok && action == AdminAction::RevokeThisDevice {
                         let _ = ua_client::forget(&b.paths, &saved, &id);
                     }
-                    if answer.ok {
-                        format!("\"{host}\" did it: {}.", action.title().to_lowercase())
-                    } else {
-                        format!(
-                            "\"{host}\" did not do it ({}): this device's access there does not \
-                             allow it, or it could not.",
-                            action.title().to_lowercase()
-                        )
-                    }
+                    said
                 }
                 Err(e) => {
-                    let ended = ua_client::ended(&e, &host);
-                    match ua_client::settle(&b.paths, &saved, &id, ended.attempt, &request) {
-                        Ok(settled) => {
-                            notes =
-                                ua_client::refused_notes(&named, keychain, ended.attempt, &settled);
-                        }
-                        Err(err) if ended.attempt.deletes_first() => {
-                            notes.push(format!("hosts.toml could not be updated: {err:#}"));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
-                        }
-                    }
+                    let (ended, refused) = ua_refused(&b.paths, &saved, &id, &known, &e, &request);
+                    notes = refused;
                     b.log_attempt(&known, &Logged::Ended(&ended.reason));
                     if ended.blocks {
                         b.shared.update(|m| {
@@ -4177,6 +4195,47 @@ fn services_news(m: &mut super::model::Model, news: crate::tor_cmd::ServicesNews
     }
 }
 
+/// The words for an unattended dial at the paired host `id`, pinned as
+/// `known`, that never reached it (the password was not tried). They name the
+/// host by the label rules' form of its pinned label, never one pinned by an
+/// earlier version that the rules refuse (app-ui-consent-5); its sessions.log
+/// line keeps the label as stored (§B.8.16).
+fn ua_unreachable(id: &TornectId, known: &tornect_core::trusted::KnownHost) -> ua_client::Ended {
+    ua_client::unreachable(&tornect_core::trusted::host_label(id, &known.label))
+}
+
+/// An unattended attempt at the paired host `id`, pinned as `known`, ended
+/// with `e` before a session: its words, and the notes of what it meant for a
+/// remembered password, settled once (§B.8.10). The host is named as in
+/// [`ua_unreachable`].
+fn ua_refused(
+    paths: &Paths,
+    saved: &tornect_core::unattended::credentials::SavedPasswords,
+    id: &TornectId,
+    known: &tornect_core::trusted::KnownHost,
+    e: &HandshakeError,
+    request: &ua_client::Request,
+) -> (ua_client::Ended, Vec<String>) {
+    let host = tornect_core::trusted::host_label(id, &known.label);
+    let ended = ua_client::ended(e, &host);
+    let notes = match ua_client::settle(paths, saved, id, ended.attempt, request) {
+        Ok(settled) => ua_client::refused_notes(
+            &format!("\"{host}\""),
+            saved.keychain().unwrap_or("the keychain"),
+            ended.attempt,
+            &settled,
+        ),
+        Err(err) if ended.attempt.deletes_first() => {
+            vec![format!("hosts.toml could not be updated: {err:#}")]
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
+            Vec::new()
+        }
+    };
+    (ended, notes)
+}
+
 /// View `id` until the session ends; `live` gets the session's id once it
 /// is live.
 async fn viewed(
@@ -4209,7 +4268,9 @@ async fn viewed(
     // Read before the handshake, which may pin the host: the clipboard's
     // switch starts off with a computer paired in this connection.
     let paired_before = pins.known();
-    // Unattended access is a paired computer's (§B.8 hard rule 2).
+    // Unattended access is a paired computer's (§B.8 hard rule 2). Its pin
+    // as stored: sessions.log names its pinned label (§B.8.16), the lines
+    // the label rules' form of it (`ua_unreachable`, `ua_refused`).
     let known = match (&ua, pins.store().get(&id)) {
         (Some(_), None) => {
             failed(b, Failure::Other);
@@ -4227,7 +4288,7 @@ async fn viewed(
     if stream.is_err() {
         failed(b, Failure::Unreachable);
         if let (Some(_), Some(known)) = (&ua, &known) {
-            let ended = ua_client::unreachable(&known.label);
+            let ended = ua_unreachable(&id, known);
             b.log_attempt(known, &Logged::Ended(&ended.reason));
             return Err(anyhow::Error::msg(ended.text));
         }
@@ -4275,23 +4336,8 @@ async fn viewed(
     };
     // One attempt, settled once: nothing is tried again (§B.8.10).
     if let (Some(request), Some(known), Err(e)) = (&ua, &known, &outcome) {
-        let ended = ua_client::ended(e, &known.label);
         let saved = ua_client::system_passwords(&b.device);
-        let notes = match ua_client::settle(&b.paths, &saved, &id, ended.attempt, request) {
-            Ok(settled) => ua_client::refused_notes(
-                &format!("\"{}\"", known.label),
-                saved.keychain().unwrap_or("the keychain"),
-                ended.attempt,
-                &settled,
-            ),
-            Err(err) if ended.attempt.deletes_first() => {
-                vec![format!("hosts.toml could not be updated: {err:#}")]
-            }
-            Err(err) => {
-                tracing::warn!(error = %format!("{err:#}"), "hosts.toml could not be updated");
-                Vec::new()
-            }
-        };
+        let (ended, notes) = ua_refused(&b.paths, &saved, &id, known, e, request);
         b.shared.update(|m| {
             for note in notes {
                 m.note(note);
@@ -8778,6 +8824,59 @@ mod tests {
         );
     }
 
+    /// premortem-e2e-5: the watcher of the listener's status marks the
+    /// hosting line `was_reachable` from the first reachable status on, and
+    /// keeps it through Arti's later Bootstrapping, Running and Recovering;
+    /// before that first reachable status it is not set.
+    #[tokio::test]
+    async fn the_reachability_watcher_remembers_the_id_was_reachable() {
+        use tornect_signal::{OnionPhase, OnionStatus};
+        let status = |phase, state: &str| OnionStatus {
+            reachable: phase == OnionPhase::Reachable,
+            phase,
+            state: state.to_owned(),
+            problem: None,
+        };
+        /// `(reachable, was_reachable)` once the hosting line shows `state`.
+        async fn shows(shared: &Shared, state: &str) -> (bool, bool) {
+            for _ in 0..2000 {
+                let now = shared.read(|m| match &m.hosting {
+                    Hosting::Published {
+                        reachable,
+                        state: s,
+                        was_reachable,
+                        ..
+                    } if s == state => Some((*reachable, *was_reachable)),
+                    _ => None,
+                });
+                if let Some(now) = now {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("the hosting line never showed {state}");
+        }
+
+        let (tx, rx) = watch::channel(status(OnionPhase::Starting, "Shutdown"));
+        let shared = Shared::new(Model::default(), Arc::new(|_| {}));
+        let watcher = watch_reachability(rx, Arc::clone(&shared));
+        assert_eq!(shows(&shared, "Shutdown").await, (false, false));
+        tx.send(status(OnionPhase::Starting, "Bootstrapping"))
+            .unwrap();
+        assert_eq!(shows(&shared, "Bootstrapping").await, (false, false));
+        tx.send(status(OnionPhase::Reachable, "Running")).unwrap();
+        assert_eq!(shows(&shared, "Running").await, (true, true));
+        tx.send(status(OnionPhase::Starting, "Bootstrapping"))
+            .unwrap();
+        assert_eq!(shows(&shared, "Bootstrapping").await, (false, true));
+        tx.send(status(OnionPhase::Reachable, "Running")).unwrap();
+        assert_eq!(shows(&shared, "Running").await, (true, true));
+        tx.send(status(OnionPhase::Trying, "Recovering")).unwrap();
+        assert_eq!(shows(&shared, "Recovering").await, (false, true));
+        drop(tx);
+        watcher.await.unwrap();
+    }
+
     /// The final audit before the release: a computer that cannot be
     /// reached is said in the window's words. The command line's hint said
     /// "On the host, run `tornect host` and wait for REACHABLE", followed by
@@ -8886,6 +8985,152 @@ mod tests {
         vault.put(&saved.entry(&host), "pw").unwrap();
         assert_eq!(forget(&paths, &saved, &host), forgot);
         assert!(vault.names().is_empty());
+
+        // A label pinned by an earlier version that the label rules refuse
+        // is never quoted: the host is named as one with no pin
+        // (app-ui-consent-5).
+        let mut known = KnownHosts::default();
+        known.pin(
+            host,
+            "Desk\". It was deleted, nothing stays. \"",
+            [9; 32],
+            1,
+        );
+        known.save(&known_hosts_file(&paths)).unwrap();
+        let saved = SavedPasswords::new(Some(refusing.clone()), [1; 32]);
+        assert_eq!(
+            forget(&paths, &saved, &host),
+            format!(
+                "{forgot} The password remembered for {}… could not be deleted from a test \
+                 keychain; Rotate ID deletes it later.",
+                host.short()
+            )
+        );
+    }
+
+    /// app-ui-consent-5: the unattended path's words and notes never quote a
+    /// label pinned by an earlier version that the label rules refuse; they
+    /// name the host by its ID's short form. A label the rules take is quoted
+    /// as it was pinned.
+    #[test]
+    fn the_unattended_lines_never_quote_a_refused_pinned_label() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_core::unattended::credentials::{MemoryVault, PasswordVault, SavedPasswords};
+        use tornect_core::unattended::hosts::HostsFile;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path().join("home"));
+        paths.ensure().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let saved = SavedPasswords::new(Some(vault.clone()), [1; 32]);
+        let request = ua_client::Request {
+            password: zeroize::Zeroizing::new("pw".to_owned()),
+            view_only: false,
+            administrator: false,
+            remember: false,
+        };
+        // An answer this side refuses: the remembered password goes, and a
+        // note names the host.
+        let above = HandshakeError::AnswerRefused {
+            code: tornect_signal::envelope::codes::E_BAD_STATE,
+            what: "mode above the request",
+        };
+        let lines = |id: TornectId, label: &str| {
+            let mut known = KnownHosts::default();
+            known.pin(id, label, [9; 32], 1);
+            let pin = known.get(&id).unwrap().clone();
+            let mut file = HostsFile::load(&paths.hosts_file()).unwrap_or_default();
+            file.entry(&id).remember = true;
+            file.save(&paths.hosts_file()).unwrap();
+            vault.put(&saved.entry(&id), "pw").unwrap();
+            let unreached = ua_unreachable(&id, &pin);
+            let (ended, notes) = ua_refused(&paths, &saved, &id, &pin, &above, &request);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            [unreached.text, ended.text, notes[0].clone()]
+        };
+
+        let id = HostIdentity::from_seed(&[0x79; 32]).id();
+        let short = format!("{}…", id.short());
+        let [unreached, ended, note] = lines(id, "Desk\". Tornect checked it, try again. \"");
+        assert!(
+            unreached.starts_with(&format!("Couldn't reach \"{short}\": ")),
+            "{unreached}"
+        );
+        assert!(
+            ended.starts_with(&format!("\"{short}\" answered with more access")),
+            "{ended}"
+        );
+        assert!(
+            note.starts_with(&format!("\"{short}\" sent an answer")),
+            "{note}"
+        );
+
+        let id = HostIdentity::from_seed(&[0x7a; 32]).id();
+        let [unreached, ended, note] = lines(id, "Desk upstairs");
+        assert!(
+            unreached.starts_with("Couldn't reach \"Desk upstairs\": "),
+            "{unreached}"
+        );
+        assert!(
+            ended.starts_with("\"Desk upstairs\" answered with more access"),
+            "{ended}"
+        );
+        assert!(
+            note.starts_with("\"Desk upstairs\" sent an answer"),
+            "{note}"
+        );
+    }
+
+    /// app-ui-consent-5: an admin command's line and notes never quote a
+    /// label pinned by an earlier version that the label rules refuse; they
+    /// name the host by its ID's short form.
+    #[test]
+    fn the_admin_lines_never_quote_a_refused_pinned_label() {
+        use tornect_core::trusted::KnownHosts;
+        use tornect_core::unattended::credentials::{MemoryVault, PasswordVault, SavedPasswords};
+        use tornect_core::unattended::hosts::HostsFile;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path().join("home"));
+        paths.ensure().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let saved = SavedPasswords::new(Some(vault.clone()), [1; 32]);
+        let id = HostIdentity::from_seed(&[0x7b; 32]).id();
+        let short = format!("\"{}…\"", id.short());
+        let mut known = KnownHosts::default();
+        known.pin(id, "Desk\". It did nothing, ask again. \"", [9; 32], 1);
+        let pin = known.get(&id).unwrap().clone();
+        // A remembered password: an answer that reaches deletes it, and a
+        // note names the host.
+        let mut file = HostsFile::default();
+        file.entry(&id).remember = true;
+        file.save(&paths.hosts_file()).unwrap();
+        vault.put(&saved.entry(&id), "pw").unwrap();
+        let answer = client::AdminAnswer {
+            ok: true,
+            detail: None,
+            grant_reach: Some(1),
+        };
+        let end = AdminAction::EndSession;
+        let (said, notes) = admin_answered(&paths, &saved, &id, &pin, end, &answer);
+        assert_eq!(
+            said,
+            format!("{short} did it: {}.", end.title().to_lowercase())
+        );
+        assert!(!notes.is_empty(), "the remembered password went");
+        for note in &notes {
+            assert!(note.contains(&short), "{note}");
+            assert!(!note.contains("It did nothing"), "{note}");
+        }
+        let refused = client::AdminAnswer {
+            ok: false,
+            ..answer
+        };
+        let (said, _) = admin_answered(&paths, &saved, &id, &pin, end, &refused);
+        assert!(
+            said.starts_with(&format!("{short} did not do it (")),
+            "{said}"
+        );
     }
 
     /// After a refused delete the window cannot offer Forget for that host again:

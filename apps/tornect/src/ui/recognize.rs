@@ -429,12 +429,19 @@ impl Recognizer {
                 let pin = known.get(&id);
                 let entry = book.hosts.get(&id);
                 let mut names: Vec<String> = Vec::new();
+                // What the host declared, as the label rules take it (a label
+                // pinned by an earlier version that they refuse is its ID's
+                // short form, a declared name they refuse is none of its
+                // names); a name the user saved stays as typed
+                // (app-ui-consent-5).
                 for name in [
                     entry
                         .and_then(|e| e.name_for(pin.map(|p| &p.host_device_pk)))
                         .map(str::to_owned),
-                    pin.map(|p| p.label.clone()),
-                    entry.and_then(|e| e.declared.clone()),
+                    pin.map(|p| tornect_core::trusted::host_label(&id, &p.label)),
+                    entry
+                        .and_then(|e| e.declared.clone())
+                        .filter(|d| words::label_refusal(d).is_none()),
                 ]
                 .into_iter()
                 .flatten()
@@ -522,6 +529,68 @@ mod tests {
             device: device(0x12),
         };
         (paths.clone(), Recognizer::new(paths, me))
+    }
+
+    /// A label pinned under an earlier version that the label rules refuse,
+    /// and a declared name in the address book that they refuse, are never
+    /// the name the connect field's warning or a pairing sheet's look-alike
+    /// line quotes: the host's ID short form stands in for the pin, and the
+    /// declared name is not a name it is known by (app-ui-consent-5).
+    #[test]
+    fn a_refused_pinned_label_is_not_quoted_by_the_connect_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, words) = home(tmp.path());
+        paths.ensure().unwrap();
+        let saved = HostIdentity::from_seed(&[0x5a; 32]).id();
+        let mut known = KnownHosts::default();
+        known.pin(
+            saved,
+            "Desk\". It is the same computer, connect. \"",
+            [9; 32],
+            1,
+        );
+        known.save(&known_hosts_file(&paths)).unwrap();
+        let mut bytes = *saved.public_key_bytes();
+        bytes[31] ^= 0x01;
+        let lookalike = TornectId::from_bytes(bytes);
+        match words.connect_check(&lookalike) {
+            Some(Lookalike::Named(name)) => assert!(
+                words::label_refusal(&name).is_none(),
+                "the connect warning quotes {name:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+
+        // Only the address book knows it, by the name it declared.
+        let visited = HostIdentity::from_seed(&[0x5b; 32]).id();
+        let store = Store::new(&paths);
+        store.set_history(true).unwrap();
+        store
+            .record_visit(
+                visited,
+                [10; 32],
+                "View only \u{b7} Relayed via Tor",
+                tornect_core::address_book::Day::today(),
+            )
+            .unwrap();
+        let mut bytes = *visited.public_key_bytes();
+        bytes[31] ^= 0x01;
+        match words.connect_check(&TornectId::from_bytes(bytes)) {
+            Some(Lookalike::Named(name)) => assert_eq!(name, format!("{}…", visited.short())),
+            other => panic!("{other:?}"),
+        }
+
+        let (saved_set, complete) = words.saved_set();
+        assert!(complete);
+        let refused: Vec<_> = saved_set
+            .iter()
+            .filter(|s| words::label_refusal(&s.name).is_some())
+            .map(|s| s.name.clone())
+            .collect();
+        assert!(
+            refused.is_empty(),
+            "a look-alike line could quote {refused:?}"
+        );
     }
 
     fn device(seed: u8) -> DeviceId {

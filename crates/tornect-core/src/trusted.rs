@@ -457,6 +457,24 @@ impl KnownHost {
     }
 }
 
+/// What a viewer shows and pins as `host`'s name, from the name the host
+/// declared (`declared`, already normalized and sanitized) or pinned: that
+/// name when the label rules take it, or else the host's ID short form with an
+/// ellipsis, the form a computer with no name has in the window (the label
+/// rules are the host side's for a requester's name,
+/// [`crate::words::label_refusal`]: no quotation mark or middle dot, which
+/// could close a quote or imitate a sheet's separators, and no device words;
+/// app-ui-consent-5). A name the user typed for a computer is not a declared
+/// name and never goes through this.
+#[must_use]
+pub fn host_label(host: &TornectId, declared: &str) -> String {
+    if crate::words::label_refusal(declared).is_some() {
+        format!("{}…", host.short())
+    } else {
+        declared.to_owned()
+    }
+}
+
 /// The client's paired hosts (`known-hosts.toml`), keyed by onion address.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownHosts {
