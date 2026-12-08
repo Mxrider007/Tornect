@@ -217,8 +217,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    read) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
    published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
    `gh release edit --notes-file`). Its `@@TODO-GROUPS@@` comments mark sentences a fix group
-   still in work would change; the documentation pass after those groups removes them. Bring the body up to
-   this commit (what works, the evidence and the known limitations) from the zipped
+   still in work would change; the documentation pass after those groups removes them. Bring the
+   body up to this commit (what works, the evidence and the known limitations) from the zipped
    `README-release.md`, `docs/PLAN.md` Part C and `docs/VERIFICATION.md`, upgrading nothing (items
    3 and 4), and keep the download-location sentence (item 8). `grep '@@' <notes.md>` must print
    nothing. Step 6 publishes this file; the committed template keeps the markers.
