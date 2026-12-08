@@ -158,7 +158,7 @@ Host                          Tor network                       Viewer
   HELLO · PAIR (6-digit code on both screens) · SESSION_REQUEST
   question on the host: Deny / View only / Allow control
   after the accept: CANDIDATES over Tor ── STUN, router port, UDP hole punch ── QUIC (TLS 1.3, both keys pinned)
-        └─ no direct path within 4 s → the session stays on the Tor circuit
+        └─ no direct path within 8 s → the session stays on the Tor circuit
   video, input, chat, clipboard and files over the chosen path
 ```
 
