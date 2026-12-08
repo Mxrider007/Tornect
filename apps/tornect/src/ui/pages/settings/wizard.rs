@@ -34,6 +34,7 @@ use tornect_core::unattended::grant::{MAX_BLOCK_WINDOW_S, Preset};
 use tornect_core::unattended::guard::NewlyReaching;
 use tornect_core::unattended::ipc::GrantOptions;
 use tornect_core::unattended::password::{self, PolicyError};
+use tornect_core::unattended::readiness::{Probe, row_title};
 use zeroize::Zeroizing;
 
 use super::super::super::backend::Secret;
@@ -304,8 +305,97 @@ const FIELD_ROOM: usize = FIELD_CHARS * 4;
 /// allows, so that the meter can say so.
 const FIELD_CHARS: usize = password::MAX_CHARS + 1;
 
-/// The tick a red readiness row needs before ⑦ (§B.8.7.1 ⑥).
-pub(in super::super) const ENABLE_ANYWAY: &str = "Enable anyway — it will not work until fixed";
+/// How the tick a red readiness row needs before ⑦ begins (§B.8.7.1 ⑥);
+/// [`enable_anyway`] says the rest.
+pub(in super::super) const ENABLE_ANYWAY: &str = "Enable anyway";
+
+/// The readiness rows whose `Fail` refuses every unattended session with
+/// `HOST_NOT_READY` (§B.8.14): the host's gate is `readiness_reject` in
+/// tornect-signal's `unattended.rs`, and `ReadinessSnapshot::host_not_ready_cause`
+/// states the same rule. Every other red row raises the badge only.
+/// `tests::the_refusing_rows_are_the_gates` keeps this list and that rule
+/// together, and tornect-signal's `the_live_gate_refuses_on_the_rows_of_the_rule`
+/// the rule and the gate.
+pub(in super::super) const REFUSING_ROWS: [&str; 4] =
+    ["capture", "input", "lock_state", "console_owner"];
+
+/// ⑥'s tick over `rows`, the readiness rows as the window host last read
+/// them: what its red rows do (§B.8.14; the integration review's
+/// enable-anyway-says-wont-work-for-non-gating-rows). A red row of
+/// [`REFUSING_ROWS`] refuses unattended sessions while it stays red; any
+/// other red row does not stop them, and a red panic key does not end them
+/// (`Unknown` may not). The rows are read again every ten minutes, so the
+/// words describe these rows, nothing later.
+#[must_use]
+pub(in super::super) fn enable_anyway(rows: &[(&'static str, Probe)]) -> String {
+    let mut refusing = Vec::new();
+    let mut others = Vec::new();
+    let mut key = None;
+    for (name, probe) in rows {
+        if super::security::readiness_line(name, probe).0 != Tone::Danger {
+            continue;
+        }
+        if REFUSING_ROWS.contains(name) {
+            refusing.push(row_title(name));
+        } else {
+            if *name == "panic_key" {
+                key = Some(probe);
+            }
+            others.push(row_title(name));
+        }
+    }
+    let mut parts = Vec::new();
+    if !refusing.is_empty() {
+        let (rows, are) = if refusing.len() == 1 {
+            ("row", "is")
+        } else {
+            ("rows", "are")
+        };
+        parts.push(format!(
+            "unattended sessions are refused while the {rows} {} {are} red",
+            titles(&refusing)
+        ));
+    }
+    if !others.is_empty() {
+        let (rows, does) = if others.len() == 1 {
+            ("row", "does")
+        } else {
+            ("rows", "do")
+        };
+        let them = if refusing.is_empty() {
+            "unattended sessions"
+        } else {
+            "them"
+        };
+        let mut part = format!("the red {rows} {} {does} not stop {them}", titles(&others));
+        let ending = match key {
+            Some(Probe::Unknown) => Some("the panic key may not end them"),
+            Some(_) => Some("while the panic key is unavailable it ends none of them"),
+            None => None,
+        };
+        if let Some(ending) = ending {
+            part.push_str(&format!(
+                ", and {ending} (Stop in the sharing bar or the sharing indicator, or tornect \
+                 panic in a terminal, still does)"
+            ));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return ENABLE_ANYWAY.to_owned();
+    }
+    format!("{ENABLE_ANYWAY} — {}", parts.join("; "))
+}
+
+/// Row titles in quotes, the last two joined by "and".
+fn titles(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
 
 /// The wizard's steps, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1898,8 +1988,9 @@ fn administrator(
 }
 
 /// ⑥: this computer's readiness rows as the window host last read them,
-/// with the static advisory (§B.8.7.1 ⑥); a red row needs "Enable anyway —
-/// it will not work until fixed" before ⑦.
+/// with the static advisory (§B.8.7.1 ⑥); a red row needs the tick
+/// "Enable anyway", in words that say what the red rows do
+/// ([`enable_anyway`]), before ⑦.
 fn check(ui: &mut Ui, t: &Tokens, manager: &Manager, w: &mut Wizard, close: &mut bool) {
     let mut red = false;
     for (name, probe) in &manager.readiness {
@@ -1914,7 +2005,7 @@ fn check(ui: &mut Ui, t: &Tokens, manager: &Manager, w: &mut Wizard, close: &mut
     line(ui, super::security::ADVISORY, t.text_muted);
     if red {
         ui.add_space(8.0);
-        ui.checkbox(&mut w.enable_anyway, ENABLE_ANYWAY);
+        ui.checkbox(&mut w.enable_anyway, enable_anyway(&manager.readiness));
     } else {
         w.enable_anyway = false;
     }
@@ -2253,6 +2344,17 @@ mod tests {
                         Role::Button | Role::TextInput | Role::CheckBox | Role::RadioButton
                     )
             })
+        }
+
+        /// The label of ⑥'s tick, if one is on screen: the check box whose
+        /// label starts "Enable anyway".
+        fn tick(&self) -> Option<String> {
+            self.nodes
+                .iter()
+                .filter(|n| n.role() == Role::CheckBox)
+                .filter_map(|n| n.label())
+                .find(|label| label.starts_with("Enable anyway"))
+                .map(ToOwned::to_owned)
         }
 
         fn wizard(&self) -> Option<&Wizard> {
@@ -2763,25 +2865,76 @@ mod tests {
         assert!(window.has_control(TO_CONTROL), "its own answer");
     }
 
-    /// §B.8.7.1 ⑥: this computer's readiness rows as the host read them; a
-    /// red row needs "Enable anyway — it will not work until fixed" before ⑦
+    /// §B.8.7.1 ⑥ by the gate of §B.8.14: this computer's readiness rows as
+    /// the host read them; a red row needs the tick "Enable anyway" before ⑦
     /// (Continue does nothing until it is ticked), and with no red row
-    /// nothing is asked.
+    /// nothing is asked. The tick says what the red rows do (integration
+    /// review, enable-anyway-says-wont-work-for-non-gating-rows): a red
+    /// capture, input, lock-state or console-owner row refuses unattended
+    /// sessions; any other red row does not stop them, and with the panic key
+    /// unavailable the key ends none of them while Stop and `tornect panic`
+    /// do. It no longer says that nothing works until fixed.
     #[test]
     fn a_red_row_needs_enable_anyway() {
-        for (rows, red) in [
+        let failed = |name: &'static str| (name, Probe::Fail("not bound".to_owned()));
+        const REFUSED: &str = "unattended sessions are refused while";
+        const KEY_DEAD: &str = "while the panic key is unavailable it ends none of them (Stop in the \
+                        sharing bar or the sharing indicator, or tornect panic in a terminal, \
+                        still does)";
+        // The rows; what the tick says; what it never says.
+        type Case = (
+            Vec<(&'static str, Probe)>,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 5] = [
             (
                 vec![("panic_key", Probe::Ok), ("capture", Probe::Unknown)],
-                false,
+                &[],
+                &[],
+            ),
+            // The usual state on GNOME, and on Windows once the key's watch
+            // stopped (decision M1-138, integration-2): sessions start.
+            (
+                vec![failed("panic_key"), ("capture", Probe::Ok)],
+                &[
+                    "Enable anyway — the red row \"Panic key\" does not stop unattended sessions",
+                    KEY_DEAD,
+                ],
+                &["will not work", "refused"],
             ),
             (
-                vec![
-                    ("panic_key", Probe::Fail("not bound".to_owned())),
-                    ("capture", Probe::Ok),
+                vec![("panic_key", Probe::Ok), failed("capture")],
+                &[
+                    "Enable anyway — unattended sessions are refused while the row \"Screen \
+                   capture permission\" is red",
                 ],
-                true,
+                &["will not work", "does not stop", "panic key"],
             ),
-        ] {
+            (
+                // In the rows' own order, as the host reads them.
+                vec![
+                    failed("input"),
+                    failed("lock_state"),
+                    failed("panic_key"),
+                    failed("session_log"),
+                ],
+                &[
+                    "Enable anyway — unattended sessions are refused while the rows \"Input \
+                     permission\" and \"Lock state\" are red; the red rows \"Panic key\" and \
+                     \"Session log intact\" do not stop them, and ",
+                    KEY_DEAD,
+                ],
+                &["will not work"],
+            ),
+            (
+                vec![("panic_key", Probe::Unknown)],
+                &["the panic key may not end them"],
+                &["will not work", "refused", "ends none"],
+            ),
+        ];
+        for (rows, says, unsaid) in cases {
+            let red = !says.is_empty();
             let mut window = at_options("My machines", false);
             window.model.manager.as_mut().expect("a guard").readiness = rows;
             let sent = window.click("Continue");
@@ -2790,18 +2943,110 @@ mod tests {
             };
             window.model.wizard.preview = Some(((**chosen).clone(), Some(false)));
             window.pass(Vec::new());
-            assert_eq!(window.step(), Some(Step::Check), "{red}");
-            assert!(window.has_text("Panic key"), "{red}");
-            assert!(window.has_text(super::super::security::ADVISORY), "{red}");
-            assert_eq!(window.has_control(ENABLE_ANYWAY), red);
+            assert_eq!(window.step(), Some(Step::Check), "{says:?}");
+            assert!(window.has_text("Panic key"), "{says:?}");
+            assert!(
+                window.has_text(super::super::security::ADVISORY),
+                "{says:?}"
+            );
+            let tick = window.tick();
+            assert_eq!(tick.is_some(), red, "{tick:?}");
+            let tick = tick.unwrap_or_default();
+            for said in says {
+                assert!(tick.contains(said), "`{said}` not in: {tick}");
+            }
+            for not in unsaid {
+                assert!(!tick.contains(not), "`{not}` in: {tick}");
+            }
+            assert_eq!(
+                tick.contains(REFUSED),
+                says.iter().any(|s| s.contains(REFUSED))
+            );
             assert!(window.click("Continue").is_empty());
             if red {
                 assert_eq!(window.step(), Some(Step::Check), "not without the tick");
-                assert!(window.click(ENABLE_ANYWAY).is_empty());
+                assert!(window.click(&tick).is_empty());
                 assert!(window.click("Continue").is_empty());
             }
-            assert_eq!(window.step(), Some(Step::Summary), "{red}");
+            assert_eq!(window.step(), Some(Step::Summary), "{says:?}");
         }
+    }
+
+    /// A snapshot whose one row `name` fails and every other is `Unknown`.
+    fn failing(name: &str) -> tornect_core::unattended::readiness::ReadinessSnapshot {
+        let mut s = tornect_core::unattended::readiness::ReadinessSnapshot::unknown();
+        let fail = Probe::Fail("x".to_owned());
+        match name {
+            "capture" => s.capture = fail,
+            "input" => s.input = fail,
+            "autostart" => s.autostart = fail,
+            "auto_login" => s.auto_login = fail,
+            "keystore" => s.keystore = fail,
+            "os_password" => s.os_password = fail,
+            "idle_lock" => s.idle_lock = fail,
+            "lock_state" => s.lock_state = fail,
+            "console_owner" => s.console_owner = fail,
+            "tor_self_connect" => s.tor_self_connect = fail,
+            "panic_key" => s.panic_key = fail,
+            "consent_indicator" => s.consent_indicator = fail,
+            "admin_helper" => s.admin_helper = fail,
+            "session_log" => s.session_log = fail,
+            _ => panic!("a row this test does not know: {name}"),
+        }
+        let failed: Vec<&str> = s
+            .fields()
+            .into_iter()
+            .filter(|(_, p)| matches!(p, Probe::Fail(_)))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(failed, [name]);
+        s
+    }
+
+    /// §B.8.14: the rows the tick says refuse unattended sessions are the
+    /// rows whose failure the gate's rule (`host_not_ready_cause`) refuses
+    /// on, every row tried alone; tornect-signal's
+    /// `the_live_gate_refuses_on_the_rows_of_the_rule` holds the host's own
+    /// gate to the same rule, so the tick cannot part from the gate unseen.
+    #[test]
+    fn the_refusing_rows_are_the_gates() {
+        use tornect_core::unattended::readiness::FIELD_NAMES;
+        for name in FIELD_NAMES {
+            let refuses = failing(name).host_not_ready_cause().is_some();
+            assert_eq!(refuses, REFUSING_ROWS.contains(&name), "{name}");
+            let rows = vec![(name, Probe::Fail("x".to_owned()))];
+            let tick = enable_anyway(&rows);
+            assert_eq!(
+                tick.contains("unattended sessions are refused"),
+                refuses,
+                "{tick}"
+            );
+            assert_eq!(tick.contains("not stop"), !refuses, "{tick}");
+        }
+    }
+
+    /// The tick names each red row in its own words, only the red ones (a
+    /// warning is not red), and nothing when none is.
+    #[test]
+    fn the_tick_names_each_red_row_and_only_those() {
+        let failed = |name: &'static str| (name, Probe::Fail("x".to_owned()));
+        assert_eq!(
+            enable_anyway(&[
+                ("capture", Probe::Warn("no grant kept yet".to_owned())),
+                failed("autostart"),
+                failed("admin_helper"),
+                failed("session_log"),
+                ("panic_key", Probe::Ok),
+            ]),
+            "Enable anyway — the red rows \"Start at sign-in\", \"Administrator helper \
+             registered\" and \"Session log intact\" do not stop unattended sessions"
+        );
+        assert_eq!(
+            enable_anyway(&[failed("console_owner")]),
+            "Enable anyway — unattended sessions are refused while the row \"Console owner\" \
+             is red"
+        );
+        assert_eq!(enable_anyway(&[("panic_key", Probe::Ok)]), ENABLE_ANYWAY);
     }
 
     /// §B.8.7.2: a password field takes one character more than the policy
