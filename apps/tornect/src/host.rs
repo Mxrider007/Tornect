@@ -328,10 +328,16 @@ impl PanicPresses {
     /// What the panic key's system hot key does alone (Windows,
     /// `panic_hot_key::end_only`): every session ends, and what it says goes
     /// through these presses' own notes, which the window's recent activity
-    /// reads ([`panic_key_notes`]).
+    /// reads ([`panic_key_notes`]); on a host without its unattended store,
+    /// nothing of unattended access.
     #[must_use]
     pub fn hot_key_end(&self) -> tornect_platform::hotkey::Pressed {
-        crate::panic_hot_key::end_only(self.kill.clone(), self.notes.clone())
+        let note = if self.guard.is_some() {
+            crate::panic_hot_key::HOT_KEY_END_NOTE
+        } else {
+            crate::panic_hot_key::HOT_KEY_END_NOTE_WITHOUT_STORE
+        };
+        crate::panic_hot_key::end_only(self.kill.clone(), self.notes.clone(), note)
     }
 
     /// The callback the platform's watcher calls, on its own thread.
