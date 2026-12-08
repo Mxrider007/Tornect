@@ -1373,6 +1373,24 @@ mod tests {
         assert!(!dir.path().join("portal-restore-token.tmp").exists());
     }
 
+    /// A rename that fails (the token's name is taken by a directory that is
+    /// not empty) leaves no spare file beside it: the spare holds a bearer
+    /// token.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_that_fails_leaves_no_spare_beside_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("x"), "y").unwrap();
+        remember_token(&file, Some("new-token"));
+        assert!(
+            !dir.path().join("portal-restore-token.tmp").exists(),
+            "a bearer token was left beside a failed rename"
+        );
+        assert!(file.join("x").exists());
+    }
+
     /// Two writers of one token file at once (an ended session's restored
     /// start still in its grace and a new session's open) leave one token
     /// or the other, whole: they share the spare file, so one's truncating
