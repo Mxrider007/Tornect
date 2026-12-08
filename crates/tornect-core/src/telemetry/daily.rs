@@ -312,15 +312,11 @@ fn full_line(now: OffsetDateTime, cap: u64) -> Vec<u8> {
 
 /// Empty the daily file at `path` in place, under its lock, so that a writer
 /// that has it open (this process's or another's) goes on appending to it
-/// from its new end. The file is opened without following a link.
+/// from its new end. Only a regular file is emptied ([`open_regular`]), never
+/// what a link in its place points to.
 pub(super) fn empty(path: &Path) -> io::Result<()> {
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let file = OpenOptions::new().write(true).open(path)?;
+    std::fs::symlink_metadata(path)?;
+    let file = open_regular(path, |path| OpenOptions::new().write(true).open(path))?;
     let locked = lock_within(&file, LOCK_WAIT);
     let emptied = file.set_len(0);
     if locked {
@@ -396,23 +392,50 @@ fn open_day(dir: &Path, kept: usize, day: Date) -> io::Result<File> {
     let name = file_name(day);
     prune(dir, kept, &name);
     let path = dir.join(name);
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the day's log file is not a regular file",
-        ));
-    }
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
+    let file = open_regular(&path, |path| options.open(path))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+    }
+    Ok(file)
+}
+
+/// `open` of `path`, refused when something other than a regular file has
+/// its name (the second check of followups-b2, note 4): before the open, a
+/// link, a folder or a pipe in its place; after it, a handle that is not a
+/// regular file, or (on Unix) not the file the name holds now, which is how
+/// a link swapped in between the check and the open shows, since the open
+/// follows it. `O_NOFOLLOW` would refuse the link in the open itself, but
+/// its value differs between systems and processors and this crate does
+/// not depend on `libc`; the open with `create` can then leave an empty
+/// file where such a link pointed, and writes nothing into it. On Windows a
+/// link swapped in between the check and the open is followed; only the
+/// account that owns the folder can put one there.
+fn open_regular(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io::Result<File> {
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(not_regular());
+    }
+    let file = open(path)?;
+    let opened = file.metadata()?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).is_ok_and(|named| {
+            named.is_file() && (named.dev(), named.ino()) == (opened.dev(), opened.ino())
+        })
+    };
+    #[cfg(not(unix))]
+    let same = true;
+    if !opened.is_file() || !same {
+        return Err(not_regular());
     }
     Ok(file)
 }
@@ -845,6 +868,41 @@ mod tests {
         assert!(DailyFile::open(linked.path(), 7, SMALL, third).is_err());
         assert_eq!(read(&target), "not a log\n");
         assert_eq!(mode(&target), 0o644);
+    }
+
+    /// The second check of followups-b2, note 4: a link put in a day's
+    /// file's place between the check of its name and the open (here by the
+    /// open itself, which follows it) is refused, and so is a handle of
+    /// another file than the one the name holds when the open returns; what
+    /// the link points to is not touched. `empty` and the writer's open both
+    /// go through [`open_regular`].
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_after_the_check_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tornect.2026-12-07.log");
+        std::fs::write(&path, "ours\n").unwrap();
+        let target = dir.path().join("elsewhere.txt");
+        std::fs::write(&target, "not a log\n").unwrap();
+        let swap = |path: &Path| {
+            std::fs::remove_file(path)?;
+            std::os::unix::fs::symlink(&target, path)?;
+            OpenOptions::new().read(true).append(true).open(path)
+        };
+        assert!(open_regular(&path, swap).is_err(), "the link was followed");
+        assert_eq!(read(&target), "not a log\n");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "ours\n").unwrap();
+        let replaced = |path: &Path| {
+            let file = OpenOptions::new().read(true).append(true).open(path)?;
+            std::fs::remove_file(path)?;
+            std::fs::write(path, "a newer file\n")?;
+            Ok(file)
+        };
+        assert!(open_regular(&path, replaced).is_err(), "another file");
+        let same = |path: &Path| OpenOptions::new().read(true).append(true).open(path);
+        assert!(open_regular(&path, same).is_ok());
     }
 
     /// The class byte: only Tornect's own warnings and errors are reserved.
