@@ -1561,16 +1561,14 @@ fn sharing_banner(
                     .monospace()
                     .color(t.on_sharing),
             );
-            // The level the host signed: administrator only from an
-            // "Allow as administrator" answer (§B.2.1).
             let what = match sharing.capture.as_ref().map(|c| c.screens) {
                 Some(n) if n >= 2 => "this computer's screens",
                 _ => "this screen",
             };
-            let mode = match (sharing.control, admin) {
-                (true, true) => format!("sees and controls {what} as administrator"),
-                (true, false) => format!("sees and controls {what}"),
-                (false, _) => format!("sees {what} (view only)"),
+            let mode = if sharing.control {
+                format!("sees and controls {what}")
+            } else {
+                format!("sees {what} (view only)")
             };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(
@@ -1589,25 +1587,32 @@ fn sharing_banner(
             });
         });
     });
-    if sharing.capture.is_none() {
-        ui.label(
-            RichText::new("starting: the viewer's picture has not gone out yet")
-                .small()
-                .color(t.on_sharing),
-        );
-    }
-    if let Some(capture) = &sharing.capture {
-        ui.label(
-            RichText::new(format!(
-                "{} {}×{} · {}",
-                capture.source,
-                capture.width,
-                capture.height,
-                input_effect(sharing.control, capture.input)
-            ))
-            .small()
-            .color(t.on_sharing),
-        );
+    let detail = match &sharing.capture {
+        None => "starting: the viewer's picture has not gone out yet".to_owned(),
+        Some(capture) => format!(
+            "{} {}×{} · {}",
+            capture.source,
+            capture.width,
+            capture.height,
+            input_effect(sharing.control, capture.input)
+        ),
+    };
+    // The level the host signed, administrator only from an "Allow as
+    // administrator" answer (§B.2.1): first on the second line and a label
+    // of its own, never cut, as the indicator draws it. On the first line it
+    // was cut away at the window's default width (the review of the
+    // dependency refresh, 2026-12-07).
+    if sharing.control && admin {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add(
+                egui::Label::new(RichText::new(AS_ADMINISTRATOR).small().color(t.on_sharing))
+                    .extend(),
+            );
+            ui.add(egui::Label::new(RichText::new(detail).small().color(t.on_sharing)).wrap());
+        });
+    } else {
+        ui.label(RichText::new(detail).small().color(t.on_sharing));
     }
 }
 
@@ -1619,8 +1624,8 @@ fn stop_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
-/// The indicator's second line in an administrator session: the level the
-/// host signed, before what the viewer's input does (§B.2.1).
+/// The indicator's and the banner's second line in an administrator session:
+/// the level the host signed, before what the viewer's input does (§B.2.1).
 const AS_ADMINISTRATOR: &str = "as administrator · ";
 
 /// The indicator's first word: an unattended session says so (§B.8.7.3).
@@ -2596,6 +2601,18 @@ mod tests {
                 .and_then(egui::accesskit::Node::value)
                 .unwrap_or_else(|| panic!("no text starting with \"{start}\""))
                 .to_owned()
+        }
+
+        /// What was drawn of every text in the last pass: each label's rows
+        /// (its `TextRun` nodes), a truncated row as it was cut. A text
+        /// outside the clip has none: see [`settled`].
+        fn drawn(&self) -> Vec<String> {
+            self.nodes
+                .iter()
+                .filter(|n| n.role() == egui::accesskit::Role::TextRun)
+                .filter_map(egui::accesskit::Node::value)
+                .map(str::to_owned)
+                .collect()
         }
 
         /// Whether a widget labelled `label` was on screen in the last pass.
@@ -4104,7 +4121,8 @@ mod tests {
     }
 
     /// The banner says the level the host signed: "as administrator" only for
-    /// a session that an administrator answer started.
+    /// a session that an administrator answer started, drawn whole as a text
+    /// of its own on the banner's second line.
     #[test]
     fn the_banner_says_an_administrator_session() {
         for admin in [false, true] {
@@ -4124,13 +4142,93 @@ mod tests {
             if admin {
                 model.admin_sessions.insert("0011".to_owned());
             }
-            let window = Harness::new(model, t0);
+            let mut window = Harness::new(model, t0);
+            settled(&mut window, t0);
             let line = window.text("SHARING");
             assert!(
                 line.starts_with("SHARING · sees and controls this screen"),
                 "{line}"
             );
-            assert_eq!(line.contains("as administrator"), admin, "{line}");
+            let drawn = window.drawn();
+            assert_eq!(
+                drawn.iter().any(|row| row == AS_ADMINISTRATOR),
+                admin,
+                "{drawn:?}"
+            );
+        }
+    }
+
+    /// Two passes more: the banner's panel takes the height of its second
+    /// line only in the third pass, and a label outside the clip is laid
+    /// out but not drawn (no `TextRun`).
+    fn settled(window: &mut Harness, now: Instant) {
+        for _ in 0..2 {
+            window.pass(now, Vec::new());
+        }
+    }
+
+    /// The banner draws what the viewer may do whole at the window's default
+    /// size (560 points), with one screen and with several: the mode and
+    /// "as administrator" are never cut, only the viewer's label is (SLICE-E
+    /// E1-2); and Stop sharing stays where it is at every level. Read from
+    /// what is drawn (the rows of each text), not from the accessibility
+    /// label, which holds a cut line whole.
+    #[test]
+    fn the_banner_draws_the_level_whole_at_the_default_width() {
+        let t0 = Instant::now();
+        for screens in [1, 2] {
+            let mut stops = Vec::new();
+            for admin in [false, true] {
+                let mut model = Model {
+                    sharing: vec![Sharing {
+                        session_id: "0011".to_owned(),
+                        label: "Laptop".to_owned(),
+                        control: true,
+                        unattended: false,
+                        since: t0,
+                        services: None,
+                        capture: Some(CaptureNote {
+                            source: "gdi",
+                            width: 1920,
+                            height: 1080,
+                            input: true,
+                            shown: None,
+                            all: false,
+                            screens,
+                        }),
+                    }],
+                    ..with_popups(Vec::new())
+                };
+                if admin {
+                    model.admin_sessions.insert("0011".to_owned());
+                }
+                let mut window = Harness::new(model, t0);
+                settled(&mut window, t0);
+                let drawn = window.drawn();
+                let case = format!("{screens} screen(s), admin {admin}: {drawn:?}");
+                let what = if screens >= 2 {
+                    "this computer's screens"
+                } else {
+                    "this screen"
+                };
+                let mode = format!("SHARING · sees and controls {what}");
+                assert!(drawn.iter().any(|row| row.contains(&mode)), "{case}");
+                assert_eq!(
+                    drawn.iter().any(|row| row.contains("as administrator")),
+                    admin,
+                    "{case}"
+                );
+                assert!(
+                    !drawn
+                        .iter()
+                        .any(|row| row.contains("administrato…") || row.ends_with(" as…")),
+                    "{case}"
+                );
+                let stop = window.bounds("Stop sharing");
+                assert!(stop.0 >= 0.0 && stop.2 <= 560.0, "{case}: {stop:?}");
+                stops.push(stop);
+            }
+            assert_eq!(stops[0], stops[1], "Stop sharing moved with the level");
         }
     }
 
