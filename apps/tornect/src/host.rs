@@ -2344,10 +2344,30 @@ mod tests {
             let [without, with] = env.paths.portal_restore_tokens();
             std::fs::write(&without, "a grant without the clipboard").unwrap();
             std::fs::write(&with, "a grant with the clipboard").unwrap();
+            // The spare file a killed write leaves beside a token is a
+            // grant too, and goes with it (where the portal keeps tokens).
+            let spare = |token: &std::path::Path| {
+                let mut name = token.file_name().unwrap().to_owned();
+                name.push(".tmp");
+                token.with_file_name(name)
+            };
+            let portal = cfg!(all(target_os = "linux", target_pointer_width = "64"));
+            if portal {
+                std::fs::write(spare(&without), "a spare grant").unwrap();
+                std::fs::write(spare(&with), "a spare grant").unwrap();
+            }
             assert!(portal_token(&env.paths, &cfg).exists());
             revoke_portal_grants(&env.paths).unwrap();
             assert!(!without.exists(), "switch {switch}");
             assert!(!with.exists(), "switch {switch}");
+            assert!(
+                !spare(&without).exists(),
+                "switch {switch}: a spare grant left"
+            );
+            assert!(
+                !spare(&with).exists(),
+                "switch {switch}: a spare grant left"
+            );
             revoke_portal_grants(&env.paths).unwrap();
         }
     }
