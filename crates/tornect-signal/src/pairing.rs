@@ -519,6 +519,15 @@ pub const UNANSWERED_WINDOW: Duration = Duration::from_secs(600);
 /// [`UNANSWERED_WINDOW`]; past this the oldest is forgotten.
 const MAX_UNANSWERED_KEPT: usize = 4096;
 
+/// How often, at most, the host's person is told that one temp-banned key
+/// keeps asking to pair ([`PairingPolicy::ban_note_due`], finding
+/// premortem-e2e-6).
+pub const BAN_NOTE_EVERY: Duration = Duration::from_secs(3600);
+
+/// Most keys whose last ban note a [`PairingPolicy`] remembers: as many as
+/// the persisted ban records ([`trusted::MAX_BAN_RECORDS`]).
+const MAX_BAN_NOTES: usize = trusted::MAX_BAN_RECORDS;
+
 #[derive(Debug)]
 struct PolicyState {
     in_flight: HashSet<[u8; 32]>,
@@ -528,6 +537,8 @@ struct PolicyState {
     saved: Bucket,
     /// When attempts ended before anyone could answer them, oldest first.
     unanswered: VecDeque<Instant>,
+    /// Per temp-banned key, when its person was last told about it.
+    ban_notes: HashMap<[u8; 32], Instant>,
 }
 
 /// The host-wide pairing policy: exactly one in-flight `PAIR_REQUEST` per
@@ -554,8 +565,34 @@ impl PairingPolicy {
                 host: Bucket::full(limits.host_burst, Instant::now()),
                 saved: Bucket::full(limits.saved_burst, Instant::now()),
                 unanswered: VecDeque::new(),
+                ban_notes: HashMap::new(),
             }),
         }
+    }
+
+    /// Whether the host's person is to be told now about the temp-banned
+    /// key `pk` (finding premortem-e2e-6): when its ban `began` here, and
+    /// then at most once per [`BAN_NOTE_EVERY`] while its refused pairing
+    /// requests keep coming. Only a person's refusals ban a key, so the keys
+    /// noted are bounded by those; past [`MAX_BAN_NOTES`] keys noted within
+    /// the hour a note is skipped, never repeated sooner.
+    #[must_use]
+    pub fn ban_note_due(&self, pk: [u8; 32], began: bool) -> bool {
+        let now = Instant::now();
+        let mut st = lock(&self.state);
+        let notes = &mut st.ban_notes;
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < BAN_NOTE_EVERY;
+        if !began && notes.get(&pk).is_some_and(recent) {
+            return false;
+        }
+        if !notes.contains_key(&pk) && notes.len() >= MAX_BAN_NOTES {
+            notes.retain(|_, at| recent(at));
+            if notes.len() >= MAX_BAN_NOTES {
+                return false;
+            }
+        }
+        notes.insert(pk, now);
+        true
     }
 
     /// The limits in force.

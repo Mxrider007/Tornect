@@ -3690,6 +3690,60 @@ async fn stranger_attempt(host: &HostSide, seed: [u8; 32]) -> u16 {
     body.reason
 }
 
+/// Finding premortem-e2e-6: the host's person is told at WARN when a
+/// device's pairing requests start being refused for a time (after their own
+/// third refusal), and then at most once an hour per device while that
+/// device keeps asking; every other refused attempt stays at DEBUG. The
+/// device is named by the redacted `peer` field alone.
+#[tokio::test(start_paused = true)]
+async fn a_ban_is_told_once_and_then_once_an_hour() {
+    use super::host::{BAN_BEGAN, BAN_STILL};
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _log, _audit) = host_with_log(tmp.path(), 20);
+    let capture = capture_logs();
+    let warned = |what: &str| {
+        capture
+            .lines
+            .text()
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains(what))
+            .count()
+    };
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Reject));
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::DENIED
+        );
+    }
+    assert_eq!(warned(BAN_BEGAN), 1, "{}", capture.lines.text());
+    for _ in 0..3 {
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::BANNED
+        );
+    }
+    assert_eq!(
+        warned(BAN_STILL),
+        0,
+        "told when it began, an hour ago is not yet"
+    );
+    tokio::time::sleep(crate::pairing::BAN_NOTE_EVERY).await;
+    for _ in 0..3 {
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::BANNED
+        );
+    }
+    let text = capture.lines.text();
+    assert_eq!(warned(BAN_STILL), 1, "{text}");
+    assert_eq!(warned(BAN_BEGAN), 1, "{text}");
+    for line in text.lines().filter(|l| l.contains("WARN")) {
+        assert!(line.contains("peer="), "{line}");
+    }
+}
+
 /// signal-protocol-2, core-storage-1: once the host-wide pairing bucket is
 /// empty, a stranger who signs every attempt with a fresh key costs the log
 /// one aggregated line per reason and window, not one line per key (which

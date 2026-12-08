@@ -412,6 +412,18 @@ impl TrustedDevices {
         ban.temp_ban_until
     }
 
+    /// Forget the reject history of `device`, or of every peer (`None`):
+    /// its temp-ban and its count of rejects (finding premortem-e2e-6, the
+    /// owner's `tornect devices --clear-refusals`). It pins nothing and
+    /// touches no paired device. Returns the records removed.
+    pub fn clear_refusals(&mut self, device: Option<&DeviceId>) -> Vec<PeerBan> {
+        let (gone, kept) = std::mem::take(&mut self.bans)
+            .into_iter()
+            .partition(|b| device.is_none_or(|d| b.device == *d));
+        self.bans = kept;
+        gone
+    }
+
     fn evict_oldest_ban(&mut self) {
         if let Some((idx, _)) = self
             .bans
@@ -661,6 +673,32 @@ mod tests {
         t.pin(dev(9), "now trusted", 400);
         assert!(t.bans.is_empty());
         assert_eq!(t.banned_until(&dev(9), 400), None);
+    }
+
+    /// Finding premortem-e2e-6: the owner lifts one peer's refusals (its
+    /// ban and its count: the next reject starts again from one), or every
+    /// peer's; a paired device is untouched and nothing is pinned.
+    #[test]
+    fn refusals_are_cleared_for_one_peer_or_all() {
+        let policy = BanPolicy::default();
+        let mut t = TrustedDevices::default();
+        t.pin(dev(1), "Laptop", 10);
+        for _ in 0..3 {
+            t.record_reject(dev(9), 100, &policy);
+        }
+        t.record_reject(dev(8), 100, &policy);
+        assert!(t.banned_until(&dev(9), 101).is_some());
+        let gone = t.clear_refusals(Some(&dev(9)));
+        assert_eq!(gone.len(), 1);
+        assert_eq!((gone[0].device, gone[0].reject_count), (dev(9), 3));
+        assert_eq!(t.banned_until(&dev(9), 101), None);
+        assert_eq!(t.bans.len(), 1, "the other peer's count stays");
+        assert_eq!(t.record_reject(dev(9), 102, &policy), None, "counted anew");
+        assert!(!t.is_trusted(&dev(9)));
+        assert_eq!(t.clear_refusals(None).len(), 2);
+        assert!(t.bans.is_empty());
+        assert!(t.is_trusted(&dev(1)));
+        assert!(t.clear_refusals(None).is_empty());
     }
 
     #[test]

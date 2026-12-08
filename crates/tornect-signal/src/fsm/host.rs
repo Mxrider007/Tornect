@@ -2275,8 +2275,12 @@ where
                 let until = deps
                     .trusted
                     .record_reject(*device, &deps.policy.limits().ban)?;
+                // WARN, once (finding premortem-e2e-6): only the person's own
+                // refusals start a ban, and the device is named by the
+                // redacted `peer` field alone.
                 if let Some(until) = until {
-                    tracing::info!(peer = ?device, until, "peer temp-banned after repeated rejects");
+                    let _ = deps.policy.ban_note_due(*device.public_key_bytes(), true);
+                    tracing::warn!(peer = ?device, until, "{BAN_BEGAN}");
                 }
             }
             pair_refused(chan, refuse(messages::pair_reject::DENIED)).await
@@ -2328,6 +2332,19 @@ where
     }
 }
 
+/// The WARN line when a device's pairing requests start being refused for a
+/// time, after the person here refused them repeatedly (finding
+/// premortem-e2e-6).
+pub const BAN_BEGAN: &str = "pairing requests from this device are now refused for a time: they \
+     were refused here repeatedly (`tornect devices --clear-refusals` lifts it while no host runs)";
+
+/// The WARN line, at most once an hour per device
+/// ([`crate::pairing::BAN_NOTE_EVERY`]), while a temporarily refused device
+/// keeps asking to pair (finding premortem-e2e-6).
+pub const BAN_STILL: &str = "a device whose pairing requests are refused for a time asked again \
+     and was refused (said at most once an hour per device; `tornect devices --clear-refusals` \
+     lifts it while no host runs)";
+
 /// Admit `device` to a pairing (§B.3): its temp-ban, then the pairing
 /// limiter, from the saved devices' own budget for the re-pair of a pinned
 /// device (`saved`, [`PairingPolicy::admit_saved`]). The in-flight slot,
@@ -2345,8 +2362,13 @@ fn admit_pairing(
         // DEBUG: a banned key is refused at every HELLO it sends, and the
         // aggregated BANNED line of `sessions.log` already records it; at
         // INFO the daily log file would keep a line per attempt (finding C
-        // of the review of the first fix round).
-        tracing::debug!(peer = ?device, until, "pairing refused: temp-banned");
+        // of the review of the first fix round). The person is told at
+        // WARN at most once an hour per device (finding premortem-e2e-6).
+        if deps.policy.ban_note_due(*device.public_key_bytes(), false) {
+            tracing::warn!(peer = ?device, until, "{BAN_STILL}");
+        } else {
+            tracing::debug!(peer = ?device, until, "pairing refused: temp-banned");
+        }
         return Err(refuse_pairing(deps, device, declared_name, BANNED, false));
     }
     let pk = *device.public_key_bytes();

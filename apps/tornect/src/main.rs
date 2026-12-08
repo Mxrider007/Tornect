@@ -33,6 +33,7 @@ mod history;
 mod host;
 mod install_cmd;
 mod prompt;
+mod refusals;
 mod rotate;
 mod secure_screen;
 mod services;
@@ -221,6 +222,14 @@ enum Command {
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
+        /// Instead of listing: lift the temporary refusal of pairing that a
+        /// device earned when its requests were refused here repeatedly, and
+        /// forget its count of refusals; give its fingerprint or ID, or
+        /// `all`. It grants nothing (pairing still needs the code comparison
+        /// and someone's yes here), runs only while no host runs for this
+        /// home, and is written to sessions.log.
+        #[arg(long, value_name = "DEVICE", conflicts_with = "json")]
+        clear_refusals: Option<String>,
     },
     /// End every session now and, on a second press within 2 s, turn unattended
     /// access off host-wide (§B.8.7.4).
@@ -892,7 +901,11 @@ fn main() -> anyhow::Result<()> {
             })
         }
         Command::Unattended { action } => unattended::unattended(&paths, action),
-        Command::Devices { json } => unattended::devices(&paths, json),
+        Command::Devices {
+            clear_refusals: Some(which),
+            ..
+        } => refusals::clear_refusals(&paths, &which),
+        Command::Devices { json, .. } => unattended::devices(&paths, json),
         Command::Panic => unattended::panic_now(&paths),
         Command::Service { action } => unattended::service(&paths, action),
         Command::Backup { action } => unattended::backup(&paths, action),
@@ -1501,6 +1514,7 @@ mod tests {
             (vec!["tornect", "tor-check"], false),
             (vec!["tornect", "panic"], false),
             (vec!["tornect", "devices"], false),
+            (vec!["tornect", "devices", "--clear-refusals", "all"], false),
             (vec!["tornect", "--no-log-file"], false),
             (vec!["tornect", "host", "--no-log-file"], false),
             (vec!["tornect", "--no-log-file", "connect", ID], false),

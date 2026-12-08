@@ -2785,7 +2785,7 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
             }
             pair_reject::BANNED => {
                 "The host's user refused this device's pairing requests too often; the host \
-                 refuses this device for an hour or more."
+                 refuses this device for an hour or more. Ask the person there: they can lift it."
                     .into()
             }
             _ => "".into(),
@@ -2865,6 +2865,9 @@ mod tests {
         );
         assert!(limited.contains("few minutes"), "{limited}");
         assert!(banned.contains("an hour"), "{banned}");
+        // Finding premortem-e2e-6: the owner can lift it
+        // (`tornect devices --clear-refusals`).
+        assert!(banned.contains("they can lift it"), "{banned}");
         for said in [&in_flight, &limited, &banned] {
             assert!(!said.contains('`'), "{said}");
         }
