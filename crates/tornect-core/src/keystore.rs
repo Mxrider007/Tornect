@@ -145,13 +145,15 @@ impl FileSecretStore {
     /// temporary's (`is_temporary_name`) are touched; a link is neither
     /// followed nor removed. A writer in another process (two first starts at
     /// once, audit core-storage-4) holds an exclusive lock on its temporary
-    /// file from just after creating it until after its rename or link, so a
-    /// file is removed only when its lock can be taken, and only when it was
-    /// last written more than [`TEMPORARY_AGE`] ago, which covers the instant
-    /// between a writer's create and its lock. The lock is `flock` on Linux
-    /// and `LockFileEx` on Windows, both released by the system when their
-    /// process ends, so a crashed writer's file is free; a file whose time
-    /// lies in the future is kept.
+    /// file from just after creating it until it has written and synced it,
+    /// so a file is removed only when its lock can be taken, and only when it
+    /// was last written more than [`TEMPORARY_AGE`] ago, which covers the
+    /// instants between a writer's create and its lock and between its
+    /// unlock and its rename or link (the lock goes first: on Windows it
+    /// would stay on the secret and keep other processes from reading it).
+    /// The lock is `flock` on Linux and `LockFileEx` on Windows, both
+    /// released by the system when their process ends, so a crashed writer's
+    /// file is free; a file whose time lies in the future is kept.
     pub fn sweep_temporaries(&self) -> usize {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return 0;
@@ -187,7 +189,7 @@ impl FileSecretStore {
 /// How long ago a temporary file must have been last written before
 /// [`FileSecretStore::sweep_temporaries`] removes it (when no writer holds
 /// its lock): far longer than the instant between a writer's create and its
-/// lock.
+/// lock, or between its unlock and its rename or link.
 pub const TEMPORARY_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether `name` is a valid secret name: what [`FileSecretStore`] accepts.
@@ -233,12 +235,10 @@ impl SecretStore for FileSecretStore {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
         let tmp = Self::temporary_for(&path);
-        let held = write_temporary(&tmp, secret)?;
-        if let Err(e) = fs_err::rename(&tmp, &path) {
+        if let Err(e) = staged(&tmp, secret, |tmp| fs_err::rename(tmp, &path))? {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
-        drop(held);
         sync_parent(&path);
         Ok(())
     }
@@ -252,10 +252,8 @@ impl SecretStore for FileSecretStore {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
         let tmp = Self::temporary_for(&path);
-        let held = write_temporary(&tmp, secret)?;
-        let linked = std::fs::hard_link(&tmp, &path);
+        let linked = staged(&tmp, secret, |tmp| std::fs::hard_link(tmp, &path))?;
         let _ = std::fs::remove_file(&tmp);
-        drop(held);
         match linked {
             Ok(()) => {
                 sync_parent(&path);
@@ -319,9 +317,10 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Write `bytes` to the temporary file `tmp` as [`write_private_file`] does,
 /// holding an exclusive lock on it from just after it is created; the lock
-/// lasts as long as the returned file, which the caller keeps until its
-/// rename or link is done, so that [`FileSecretStore::sweep_temporaries`] in
-/// another process leaves the file alone.
+/// lasts as long as the returned file, so that
+/// [`FileSecretStore::sweep_temporaries`] in another process leaves the file
+/// alone while it is written and synced (a slow `sync_all` can take longer
+/// than [`TEMPORARY_AGE`]). [`staged`] closes it before the rename or link.
 fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
     use std::io::Write as _;
     let mut opts = fs_err::OpenOptions::new();
@@ -341,6 +340,26 @@ fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(f)
+}
+
+/// Write `bytes` to the temporary file `tmp` ([`write_temporary`]), then put
+/// it in place with `place` (a rename or a link), whose outcome this returns.
+///
+/// The temporary file is closed, and so its lock let go, before `place`
+/// runs: on Windows a `LockFileEx` lock is mandatory and belongs to the
+/// file, not the name, so a lock still held after the rename or the link
+/// made every read of the secret in another process fail with error 33
+/// (the second of two first starts reads the seed the first one linked).
+/// Between the close and the rename or link the file is protected from
+/// [`FileSecretStore::sweep_temporaries`] by its age: it was written a
+/// moment ago, far less than [`TEMPORARY_AGE`].
+fn staged<T>(
+    tmp: &Path,
+    bytes: &[u8],
+    place: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> Result<std::io::Result<T>> {
+    drop(write_temporary(tmp, bytes)?);
+    Ok(place(tmp))
 }
 
 /// Replace `path` with `bytes` so that a crash or a kill leaves either the old file
@@ -715,6 +734,50 @@ mod tests {
             !leftover.exists(),
             "a copy of the old seed outlived Rotate ID"
         );
+    }
+
+    /// The security review of followups-b2, note 2: the temporary file's lock
+    /// is let go before the rename or the link gives the secret its name. On
+    /// Windows a `LockFileEx` lock is mandatory and stays on the file under
+    /// its new name, so a reader of the secret in another process (the
+    /// second of two first starts, which reads the seed the first one
+    /// linked) failed with error 33 while it was held.
+    #[test]
+    fn the_temporary_files_lock_is_let_go_before_it_is_put_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("k.secret.4242-8.tmp");
+        let free = staged(&tmp, b"v", |tmp| {
+            let other = std::fs::File::options().read(true).open(tmp)?;
+            Ok(other.try_lock().is_ok())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(
+            free,
+            "the lock was still held when the secret took its name"
+        );
+    }
+
+    /// The second check of followups-b2, note 2: the temporary file a writer
+    /// is filling is locked, so a sweep leaves it alone however old it looks
+    /// (a writer stalled in a slow `sync_all`), and takes it once the writer
+    /// let it go.
+    #[test]
+    fn a_writers_temporary_file_is_locked_against_the_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let tmp = dir
+            .path()
+            .join("host-identity.ed25519-seed.secret.4242-7.tmp");
+        let held = write_temporary(&tmp, &[7u8; 32]).unwrap();
+        held.file()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        assert_eq!(store.sweep_temporaries(), 0);
+        assert!(tmp.exists(), "a live writer's file was swept");
+        drop(held);
+        assert_eq!(store.sweep_temporaries(), 1);
+        assert!(!tmp.exists());
     }
 
     #[test]

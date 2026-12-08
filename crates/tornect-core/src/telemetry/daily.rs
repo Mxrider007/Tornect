@@ -17,8 +17,9 @@
 //! * two processes of one home (the window and a terminal host) writing the
 //!   same file each count the other's lines, and the lock makes reading the
 //!   size and writing one step, so the bound below holds for any number of
-//!   processes. Where the file system refuses the lock, each further process
-//!   can pass the bound by one line per race.
+//!   processes. Where the file system refuses the lock, or another process
+//!   holds it longer than [`LOCK_WAIT`] (one stopped in the middle of a
+//!   line), each further process can pass the bound by one line per race.
 //!
 //! Bound: this writer never makes a day's file larger than
 //! `LOG_FILE_DAY_CAP + LOG_FILE_RESERVE` (22 MiB); a file that is already
@@ -28,7 +29,7 @@ use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use time::{Date, OffsetDateTime};
 
@@ -85,6 +86,24 @@ impl Limits {
 /// Where [`DailyFile`] reads the time: the system clock, or a test's.
 pub(super) type Clock = Box<dyn Fn() -> SystemTime + Send>;
 
+/// How long a day's file that could not be opened (a full disk, no file
+/// handle left, an antivirus holding it) stays closed before the next line
+/// tries it again.
+pub(super) const REOPEN_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a writer, or [`empty`], waits for the lock on a day's file that
+/// another handle holds (another process's writer holds it for one line)
+/// before it goes on without it, as where the file system refuses locks: a
+/// process of this home stopped while it held the lock (a terminal host
+/// suspended with Ctrl+Z in the middle of a line) must not stop every other
+/// process's log thread, nor Rotate ID's purge (the security review of
+/// followups-b2, note 6). A writer whose wait ran out tries the lock without
+/// waiting at its next lines, until it takes it again. Each line is one
+/// append, so lines written without the lock do not mix with another
+/// process's; on Windows, where the lock is mandatory, a line or an emptying
+/// tried without it fails while the holder keeps it.
+pub(super) const LOCK_WAIT: Duration = Duration::from_millis(100);
+
 /// The writer behind the file layer's background thread: each `write` is one
 /// line, behind its class byte.
 pub(super) struct DailyFile {
@@ -95,8 +114,12 @@ pub(super) struct DailyFile {
     /// The day `file` belongs to.
     day: Date,
     /// `None` when the day's file could not be opened: its lines are dropped
-    /// until the next day.
+    /// until it opens, tried again at most once each [`REOPEN_AFTER`].
     file: Option<File>,
+    /// When `file` was last tried and could not be opened.
+    tried: Option<SystemTime>,
+    /// The last line's wait for the lock ran out: the next one does not wait.
+    contended: bool,
 }
 
 impl DailyFile {
@@ -112,21 +135,40 @@ impl DailyFile {
             clock,
             day,
             file: Some(file),
+            tried: None,
+            contended: false,
         })
     }
 
     /// Append `line` of `class` to the day's file, if its bounds let it.
     fn write_line(&mut self, class: u8, line: &[u8]) -> io::Result<()> {
-        let now = OffsetDateTime::from((self.clock)());
+        let read = (self.clock)();
+        let now = OffsetDateTime::from(read);
         if now.date() != self.day {
             self.day = now.date();
             self.file = None;
+            self.tried = None;
+        }
+        // A clock set back counts as time gone by.
+        let due = self.tried.is_none_or(|at| {
+            !read
+                .duration_since(at)
+                .is_ok_and(|gone| gone < REOPEN_AFTER)
+        });
+        if self.file.is_none() && due {
             self.file = open_day(&self.dir, self.kept, self.day).ok();
+            self.tried = self.file.is_none().then_some(read);
         }
         let Some(file) = self.file.as_mut() else {
             return Ok(());
         };
-        let locked = file.lock().is_ok();
+        let wait = if self.contended {
+            Duration::ZERO
+        } else {
+            LOCK_WAIT
+        };
+        let locked = lock_within(file, wait);
+        self.contended = !locked;
         let written = append(file, class, line, &self.limits, now);
         if locked {
             let _ = file.unlock();
@@ -153,6 +195,22 @@ impl Write for DailyFile {
         match self.file.as_mut() {
             Some(file) => file.flush(),
             None => Ok(()),
+        }
+    }
+}
+
+/// Take `file`'s exclusive lock, trying again for up to `wait` while another
+/// handle holds it: whether it was taken. A file system that refuses locks
+/// is not waited for.
+fn lock_within(file: &File, wait: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return true,
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return false,
         }
     }
 }
@@ -254,16 +312,12 @@ fn full_line(now: OffsetDateTime, cap: u64) -> Vec<u8> {
 
 /// Empty the daily file at `path` in place, under its lock, so that a writer
 /// that has it open (this process's or another's) goes on appending to it
-/// from its new end. The file is opened without following a link.
+/// from its new end. Only a regular file is emptied ([`open_regular`]), never
+/// what a link in its place points to.
 pub(super) fn empty(path: &Path) -> io::Result<()> {
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let file = OpenOptions::new().write(true).open(path)?;
-    let locked = file.lock().is_ok();
+    std::fs::symlink_metadata(path)?;
+    let file = open_regular(path, |path| OpenOptions::new().write(true).open(path))?;
+    let locked = lock_within(&file, LOCK_WAIT);
     let emptied = file.set_len(0);
     if locked {
         let _ = file.unlock();
@@ -338,23 +392,50 @@ fn open_day(dir: &Path, kept: usize, day: Date) -> io::Result<File> {
     let name = file_name(day);
     prune(dir, kept, &name);
     let path = dir.join(name);
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the day's log file is not a regular file",
-        ));
-    }
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
+    let file = open_regular(&path, |path| options.open(path))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+    }
+    Ok(file)
+}
+
+/// `open` of `path`, refused when something other than a regular file has
+/// its name (the second check of followups-b2, note 4): before the open, a
+/// link, a folder or a pipe in its place; after it, a handle that is not a
+/// regular file, or (on Unix) not the file the name holds now, which is how
+/// a link swapped in between the check and the open shows, since the open
+/// follows it. `O_NOFOLLOW` would refuse the link in the open itself, but
+/// its value differs between systems and processors and this crate does
+/// not depend on `libc`; the open with `create` can then leave an empty
+/// file where such a link pointed, and writes nothing into it. On Windows a
+/// link swapped in between the check and the open is followed; only the
+/// account that owns the folder can put one there.
+fn open_regular(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io::Result<File> {
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(not_regular());
+    }
+    let file = open(path)?;
+    let opened = file.metadata()?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).is_ok_and(|named| {
+            named.is_file() && (named.dev(), named.ino()) == (opened.dev(), opened.ino())
+        })
+    };
+    #[cfg(not(unix))]
+    let same = true;
+    if !opened.is_file() || !same {
+        return Err(not_regular());
     }
     Ok(file)
 }
@@ -607,6 +688,83 @@ mod tests {
         }
     }
 
+    /// The security review of followups-b2, note 5: a day's file that cannot
+    /// be opened at the change of day (here a folder takes its name, as a
+    /// full disk or an antivirus would refuse it) is tried again, at most
+    /// once each [`REOPEN_AFTER`], rather than left closed until the next day.
+    #[test]
+    fn a_days_file_that_could_not_be_opened_is_tried_again_each_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let (now, clock) = clock();
+        let mut file = DailyFile::open(dir.path(), 7, SMALL, clock).unwrap();
+        let next = day_file(dir.path(), NOON + 86_400);
+        std::fs::create_dir(&next).unwrap();
+        let at = |secs: u64| UNIX_EPOCH + Duration::from_secs(NOON + 86_400 + secs);
+        *now.lock().unwrap() = at(0);
+        file.write_all(&line(OTHER, "a line nowhere")).unwrap();
+        std::fs::remove_dir(&next).unwrap();
+        *now.lock().unwrap() = at(30);
+        file.write_all(&line(OTHER, "a line within the minute"))
+            .unwrap();
+        assert!(!next.exists(), "tried again within the minute");
+        *now.lock().unwrap() = at(61);
+        file.write_all(&line(OTHER, "a line a minute later"))
+            .unwrap();
+        let text = std::fs::read_to_string(&next).unwrap_or_default();
+        assert_eq!(text, "a line a minute later\n");
+    }
+
+    /// The security review of followups-b2, note 6: another process of this
+    /// home that holds the day's file's lock and does not let go (a terminal
+    /// host stopped with Ctrl+Z in the middle of a line; here another handle
+    /// of this process) holds a writer up for [`LOCK_WAIT`] once, not for
+    /// each line, and Rotate ID's [`empty`] goes on as well.
+    #[test]
+    fn a_lock_that_is_never_let_go_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, clock) = clock();
+        let mut file = DailyFile::open(dir.path(), 7, SMALL, clock).unwrap();
+        let path = day_file(dir.path(), NOON);
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        holder.lock().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let emptied = path.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            for i in 0..20 {
+                file.write_all(&line(OTHER, &format!("line {i:02}")))
+                    .unwrap();
+            }
+            let wrote = started.elapsed();
+            let lines = std::fs::read_to_string(&emptied).unwrap_or_default();
+            let started = Instant::now();
+            let empty = empty(&emptied).is_ok();
+            let _ = done.send((wrote, lines, started.elapsed(), empty));
+        });
+        // Without a bound the writer never ends; the holder lets go when
+        // this test fails, so its thread ends too.
+        let (wrote, lines, emptying, empty) = finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a writer waited for a lock that is never let go");
+        assert!(wrote < Duration::from_secs(1), "{wrote:?} for 20 lines");
+        assert!(emptying < Duration::from_secs(1), "{emptying:?}");
+        // On Windows the lock is mandatory: the lines, the read and the
+        // emptying tried without it fail while the holder keeps it.
+        #[cfg(unix)]
+        {
+            assert_eq!(lines.lines().count(), 20, "{lines}");
+            assert!(empty);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        }
+        #[cfg(not(unix))]
+        let _ = (lines, empty);
+        drop(holder);
+    }
+
     /// Old files beyond the last seven are deleted at the open and at each
     /// change of day, by the date in their names; a link or a folder with a
     /// daily file's name, and every other file, are left alone.
@@ -710,6 +868,41 @@ mod tests {
         assert!(DailyFile::open(linked.path(), 7, SMALL, third).is_err());
         assert_eq!(read(&target), "not a log\n");
         assert_eq!(mode(&target), 0o644);
+    }
+
+    /// The second check of followups-b2, note 4: a link put in a day's
+    /// file's place between the check of its name and the open (here by the
+    /// open itself, which follows it) is refused, and so is a handle of
+    /// another file than the one the name holds when the open returns; what
+    /// the link points to is not touched. `empty` and the writer's open both
+    /// go through [`open_regular`].
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_after_the_check_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tornect.2026-12-07.log");
+        std::fs::write(&path, "ours\n").unwrap();
+        let target = dir.path().join("elsewhere.txt");
+        std::fs::write(&target, "not a log\n").unwrap();
+        let swap = |path: &Path| {
+            std::fs::remove_file(path)?;
+            std::os::unix::fs::symlink(&target, path)?;
+            OpenOptions::new().read(true).append(true).open(path)
+        };
+        assert!(open_regular(&path, swap).is_err(), "the link was followed");
+        assert_eq!(read(&target), "not a log\n");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "ours\n").unwrap();
+        let replaced = |path: &Path| {
+            let file = OpenOptions::new().read(true).append(true).open(path)?;
+            std::fs::remove_file(path)?;
+            std::fs::write(path, "a newer file\n")?;
+            Ok(file)
+        };
+        assert!(open_regular(&path, replaced).is_err(), "another file");
+        let same = |path: &Path| OpenOptions::new().read(true).append(true).open(path);
+        assert!(open_regular(&path, same).is_ok());
     }
 
     /// The class byte: only Tornect's own warnings and errors are reserved.

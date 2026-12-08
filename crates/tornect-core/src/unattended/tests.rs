@@ -7198,3 +7198,63 @@ fn a_password_change_whose_grant_went_creates_none() {
     assert!(store.grant(&d).is_none(), "no grant for the device");
     assert_eq!(created(&env), before, "no grant created after");
 }
+
+// ------------------------------------------- the outcome lines' walk at load
+
+/// The second check of followups-b2, note 3: a fragment torn by a crash in
+/// the middle of an append lies between the head and the genuine outcome line
+/// (the next append linked to it): the outcome line still counts at the load,
+/// and no "abandoned" line is added for the charge.
+#[test]
+fn qa_a_torn_line_before_a_genuine_outcome_line_still_counts() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(env.paths.sessions_log())
+            .unwrap();
+        write!(f, "{{\"ts\":\"2026-12-07T").unwrap();
+    }
+    store.fail_next_write(WriteClass::Runtime);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    drop((lim, g, store));
+    let _store = env.open();
+    let lines: Vec<_> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| (r.event, r.reason))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+/// The second check of followups-b2, note 3: blank lines between the head
+/// and the genuine outcome line are skipped by the walk.
+#[test]
+fn qa_blank_lines_before_a_genuine_outcome_line_still_count() {
+    let env = Env::new();
+    let store = env.open();
+    let d = dev(1);
+    let g = enable(&env, &store, d, Preset::MyMachines);
+    let lim = AttemptLimiter::new(store.clone());
+    lim.charge(&d).unwrap();
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(env.paths.sessions_log())
+            .unwrap();
+        write!(f, "\n\r\n\n").unwrap();
+    }
+    store.fail_next_write(WriteClass::Runtime);
+    assert!(lim.settle(&d, Settle::Ok).is_err());
+    drop((lim, g, store));
+    let _store = env.open();
+    let lines: Vec<_> = outcomes_of_last_charge(&env, &d)
+        .into_iter()
+        .map(|r| (r.event, r.reason))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
