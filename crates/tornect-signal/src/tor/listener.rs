@@ -668,8 +668,15 @@ where
 
 /// How often at most each kind of the listener's per-request lines is
 /// written (the security review of 2026-12-06, finding C): a peer causes one
-/// per rendezvous request or stream, and the log file keeps every warning.
-pub const WARN_EVERY: Duration = Duration::from_secs(60);
+/// per rendezvous request or stream, and the log file keeps every warning,
+/// past the day's cap too, in the part of `LOG_FILE_RESERVE` that Tornect's
+/// own warnings may use (1.5 MiB). Once a minute, the eight warning kinds
+/// firing all day took about 1.96 MB of it, all of it, and a session log
+/// that could not be appended to went unsaid for the rest of the day (the
+/// review of those throttles). Every ten minutes, the nine kinds (the
+/// `rendezvous budget full` line too) write at most 9 × 145 lines a day of
+/// at most 256 bytes, about 326 KiB, a fifth of that part.
+pub const WARN_EVERY: Duration = Duration::from_secs(600);
 
 /// One kind of the listener's per-request lines, written at most once per
 /// [`WARN_EVERY`], as Arti's own rate-limited logging does: the first at once,
@@ -845,15 +852,31 @@ async fn serve_rendezvous(
         handshake,
         circuit: _circuit,
     } = slot;
-    let accepted = tokio::time::timeout(RENDEZVOUS_TIMEOUT, request.accept()).await;
+    let accepted = complete_rendezvous(request.accept()).await;
     drop(handshake);
-    let stream_requests = match accepted {
-        Ok(Ok(stream_requests)) => stream_requests,
+    let Some(stream_requests) = accepted else {
+        return;
+    };
+    tracing::debug!("rendezvous established");
+    let end = serve_circuit(stream_requests, &incoming, idle, OnionStream::with_guard).await;
+    tracing::debug!(reason = ?end, "rendezvous circuit closed");
+}
+
+/// Wait for one rendezvous handshake (`accept`: `RendRequest::accept` on the
+/// host, a stand-in in the tests) for at most [`RENDEZVOUS_TIMEOUT`]: the
+/// circuit's stream requests, or `None` when it failed or timed out, each a
+/// per-request line of its own kind.
+async fn complete_rendezvous<S, E>(accept: impl Future<Output = Result<S, E>>) -> Option<S>
+where
+    E: fmt::Display,
+{
+    match tokio::time::timeout(RENDEZVOUS_TIMEOUT, accept).await {
+        Ok(Ok(stream_requests)) => Some(stream_requests),
         Ok(Err(e)) => {
             if let Some(left_out) = RENDEZVOUS_FAILED.now() {
                 tracing::warn!(error = %e, left_out, "rendezvous failed");
             }
-            return;
+            None
         }
         Err(_) => {
             if let Some(left_out) = RENDEZVOUS_TIMED_OUT.now() {
@@ -863,12 +886,9 @@ async fn serve_rendezvous(
                     "rendezvous handshake timed out"
                 );
             }
-            return;
+            None
         }
-    };
-    tracing::debug!("rendezvous established");
-    let end = serve_circuit(stream_requests, &incoming, idle, OnionStream::with_guard).await;
-    tracing::debug!(reason = ?end, "rendezvous circuit closed");
+    }
 }
 
 /// Why a circuit's per-rendezvous loop ended.
@@ -1458,6 +1478,26 @@ mod tests {
     enum Answer {
         /// `CONNECTED` (or `END(DONE)` when refused).
         Connect,
+        /// Answering fails.
+        Fail,
+        /// Answering never ends.
+        Hang,
+        /// `CONNECTED` (or `END(DONE)`) after a while.
+        After(Duration),
+    }
+
+    impl Answer {
+        async fn give(self) -> Result<(), &'static str> {
+            match self {
+                Self::Connect => Ok(()),
+                Self::Fail => Err("the stand-in's answer failed"),
+                Self::Hang => std::future::pending().await,
+                Self::After(wait) => {
+                    tokio::time::sleep(wait).await;
+                    Ok(())
+                }
+            }
+        }
     }
 
     /// A stand-in for Arti's `StreamRequest`: a `BEGIN` on `port` (judged
@@ -1488,15 +1528,11 @@ mod tests {
         fn destroy_circuit(self) {}
 
         async fn refuse(self) -> Result<(), Self::Error> {
-            match self.answer {
-                Answer::Connect => Ok(()),
-            }
+            self.answer.give().await
         }
 
         async fn connect(self) -> Result<(), Self::Error> {
-            match self.answer {
-                Answer::Connect => Ok(()),
-            }
+            self.answer.give().await
         }
     }
 
@@ -2286,10 +2322,10 @@ mod tests {
     }
 
     /// The security review of 2026-12-06, finding C: a kind of per-request
-    /// line is written once a minute at most, and the next one written says
-    /// how many were left out since.
+    /// line is written once per [`WARN_EVERY`] at most, the first at once,
+    /// and the next one written says how many were left out since.
     #[test]
-    fn a_throttle_writes_once_a_minute_with_the_count_left_out() {
+    fn a_throttle_writes_once_per_interval_with_the_count_left_out() {
         let throttle = Throttle::new();
         let t0 = tokio::time::Instant::now();
         assert_eq!(throttle.admit(t0), Some(0));
@@ -2307,7 +2343,8 @@ mod tests {
 
     /// Finding C: without proof-of-work every request that finds no slot is
     /// dropped, one warning each before; a flood of them is now counted by
-    /// its kind's throttle, at most one line a minute reaching the log.
+    /// its kind's throttle, at most one line per [`WARN_EVERY`] reaching the
+    /// log.
     #[tokio::test]
     async fn a_flood_of_dropped_requests_is_counted_not_written_each() {
         let h = Harness::start(Admission::Drop);
@@ -2327,6 +2364,183 @@ mod tests {
         );
         h.release.notify_one();
         h.finish().await;
+    }
+
+    /// After `n` lines of `kind` within its interval, at least `n - 1` were
+    /// counted, not written: the first may be written (when the kind's last
+    /// line is older than [`WARN_EVERY`]), and other tests' lines of the kind
+    /// only add to the count. A site that wrote each line would count none.
+    fn assert_counted(kind: &Throttle, n: u64, what: &str) {
+        let left_out = kind.left_out();
+        assert!(left_out >= n - 1, "{what}: {left_out} of {n} left out");
+    }
+
+    /// The host's handler answering one stand-in `BEGIN` on the media port
+    /// (no guard on the idle clock) as `answer` says, `incoming` its accept
+    /// queue.
+    async fn answer_one(answer: Answer, incoming: &mpsc::Sender<Served>) -> StreamOutcome {
+        let (live, _) = watch::channel(0usize);
+        let request = Fake {
+            port: MEDIA_PORT,
+            answer,
+        };
+        handle_stream_request(request, MEDIA_PORT, incoming, &Arc::new(live), served).await
+    }
+
+    /// Finding C's review, the throttle of `rendezvous budget full`: a
+    /// rendezvous circuit that ends while the budget is full, and the next
+    /// request that takes its slot, are written once per [`WARN_EVERY`].
+    #[tokio::test]
+    async fn a_budget_full_again_and_again_is_counted_not_written_each_time() {
+        let h = Harness::start(Admission::Backpressure);
+        let n = 10;
+        h.request();
+        wait_until(&h.started, 1).await;
+        for started in 2..=n {
+            // The circuit ends, the next request takes its slot, and the
+            // loop finds the budget full again.
+            h.request();
+            h.release.notify_one();
+            wait_until(&h.started, started).await;
+        }
+        assert_counted(&BUDGET_FULL, n as u64, "rendezvous budget full");
+        h.release.notify_one();
+        h.finish().await;
+    }
+
+    /// Finding C's review, `rendezvous failed`.
+    #[tokio::test]
+    async fn failed_rendezvous_are_counted_not_written_each() {
+        let n = 20;
+        for _ in 0..n {
+            let failed = async { Err::<(), _>("the stand-in's rendezvous failed") };
+            assert_eq!(complete_rendezvous(failed).await, None);
+        }
+        assert_counted(&RENDEZVOUS_FAILED, n, "rendezvous failed");
+    }
+
+    /// Finding C's review, `rendezvous handshake timed out`.
+    #[tokio::test(start_paused = true)]
+    async fn rendezvous_that_time_out_are_counted_not_written_each() {
+        let n = 5;
+        for _ in 0..n {
+            let hangs = std::future::pending::<Result<(), &str>>();
+            assert_eq!(complete_rendezvous(hangs).await, None);
+        }
+        assert_counted(&RENDEZVOUS_TIMED_OUT, n, "rendezvous handshake timed out");
+    }
+
+    /// Finding C's review, `refusing stream with END(DONE)`: a full accept
+    /// queue refuses every `BEGIN`.
+    #[tokio::test]
+    async fn streams_refused_on_a_full_queue_are_counted_not_written_each() {
+        let (incoming, queue) = mpsc::channel(1);
+        incoming.try_send(served((), None, MEDIA_PORT)).unwrap();
+        let n = 20;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Connect, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&STREAM_REFUSED, n, "refusing stream with END(DONE)");
+        drop(queue);
+    }
+
+    /// Finding C's review, `refusing stream timed out`: the listener is
+    /// gone, and answering `END(DONE)` never ends.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_that_time_out_are_counted_not_written_each() {
+        let (incoming, queue) = mpsc::channel::<Served>(1);
+        drop(queue);
+        let n = 5;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Hang, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&REFUSING_TIMED_OUT, n, "refusing stream timed out");
+    }
+
+    /// Finding C's review, `accept queue filled up meanwhile`: the queue has
+    /// room when the `BEGIN` is looked at and none once it is accepted.
+    #[tokio::test(start_paused = true)]
+    async fn streams_the_queue_filled_up_under_are_counted_not_written_each() {
+        let (incoming, mut queue) = mpsc::channel(1);
+        let n = 10;
+        for _ in 0..n {
+            let accepting = tokio::spawn({
+                let incoming = incoming.clone();
+                async move { answer_one(Answer::After(SHORT), &incoming).await }
+            });
+            // It looks at the queue and starts accepting; the queue fills.
+            tokio::task::yield_now().await;
+            incoming.try_send(served((), None, MEDIA_PORT)).unwrap();
+            assert_eq!(accepting.await.unwrap(), StreamOutcome::Failed);
+            queue.recv().await.unwrap();
+        }
+        assert_counted(&QUEUE_FILLED, n, "accept queue filled up meanwhile");
+    }
+
+    /// Finding C's review, `accepting stream failed`.
+    #[tokio::test]
+    async fn streams_whose_accept_fails_are_counted_not_written_each() {
+        let (incoming, _queue) = mpsc::channel(1);
+        let n = 20;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Fail, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&ACCEPT_FAILED, n, "accepting stream failed");
+    }
+
+    /// Finding C's review, `accepting stream timed out`.
+    #[tokio::test(start_paused = true)]
+    async fn streams_whose_accept_times_out_are_counted_not_written_each() {
+        let (incoming, _queue) = mpsc::channel(1);
+        let n = 5;
+        for _ in 0..n {
+            assert_eq!(
+                answer_one(Answer::Hang, &incoming).await,
+                StreamOutcome::Failed
+            );
+        }
+        assert_counted(&ACCEPT_TIMED_OUT, n, "accepting stream timed out");
+    }
+
+    /// Finding C's review: the nine kinds of per-request line, every one
+    /// firing all day, stay well under half of what Tornect's own warnings
+    /// may write past a day's log cap (the reserve less its errors' part),
+    /// so that a flood leaves the warnings that matter their room. A line
+    /// is at most 256 bytes: the longest, `rendezvous budget full` with
+    /// `budget` and the widest `left_out`, is 221 with its timestamp, level
+    /// and target; the errors in two of them are Arti's fixed texts.
+    #[test]
+    fn the_nine_kinds_firing_all_day_take_under_a_quarter_of_the_warnings_reserve() {
+        use tornect_core::telemetry::{LOG_FILE_ERROR_RESERVE, LOG_FILE_RESERVE};
+        const LINE: u64 = 256;
+        let kinds = [
+            &BUDGET_FULL,
+            &REQUEST_DROPPED,
+            &RENDEZVOUS_FAILED,
+            &RENDEZVOUS_TIMED_OUT,
+            &STREAM_REFUSED,
+            &REFUSING_TIMED_OUT,
+            &QUEUE_FILLED,
+            &ACCEPT_FAILED,
+            &ACCEPT_TIMED_OUT,
+        ];
+        // The first line of a kind at once, then one per interval.
+        let per_kind = 24 * 3600 / WARN_EVERY.as_secs() + 1;
+        let day = kinds.len() as u64 * per_kind * LINE;
+        let warnings = LOG_FILE_RESERVE - LOG_FILE_ERROR_RESERVE;
+        assert!(
+            day * 4 <= warnings,
+            "{day} bytes a day, more than a quarter of {warnings}"
+        );
     }
 
     #[test]
