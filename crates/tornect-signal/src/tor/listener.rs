@@ -100,7 +100,14 @@
 //! to the group's open circuit to that service (`tor-hsclient-0.49.0/src/
 //! state.rs` 304–335) and keeps that circuit for new streams for 10 minutes
 //! after the last one opened (`RETAIN_CIRCUIT_AFTER_LAST_USE`, 104); a
-//! session opens all of them within its accept and bind waits. On the Tor
+//! session opens all of them within its accept and bind waits. The longest
+//! gap is the first: the media stream is opened at the accept, after the
+//! client's handshake waits, at most `HELLO_ACK` (20 s) + `PAIR_ACCEPT`
+//! (90 s) + `AUTH_CHALLENGE` (30 s) + `SESSION_ACCEPT` (110 s) = 250 s after
+//! the signaling stream, well inside those 10 minutes (a stream opened past
+//! them would get a circuit of its own, with no signaling stream to keep
+//! it; the test `an_honest_sessions_streams_follow_one_another_within_arti_s_retention`
+//! holds the sum to half of them). On the Tor
 //! path these are up to two `BEGIN`s on [`MEDIA_PORT`] (the stream opened
 //! beside the path phase, decision M1-79, and a fresh one when that one
 //! failed or is older than 8 s) and one on [`SERVICES_PORT`] after the media
@@ -1802,6 +1809,26 @@ mod tests {
         // The stranger did hold it that long: the bound is the real one.
         assert!(after + Duration::from_secs(1) >= bound, "{after:?}");
         assert_eq!(end, CircuitEnd::Exhausted);
+    }
+
+    /// What the module docs' topology rests on: Arti's client hands a
+    /// session's media stream to its signaling stream's circuit only while
+    /// it opens within `RETAIN_CIRCUIT_AFTER_LAST_USE` of the stream before
+    /// (`tor-hsclient-0.49.0/src/state.rs` 104, 304–335); one opened later
+    /// would get a circuit with no signaling stream, which the idle clock
+    /// would end under a live session. The media stream is opened at the
+    /// accept, after every wait of the client's handshake: their sum stays
+    /// within half of that retention.
+    #[test]
+    fn an_honest_sessions_streams_follow_one_another_within_arti_s_retention() {
+        use crate::fsm::timeouts::{AUTH_CHALLENGE, HELLO_ACK, PAIR_ACCEPT, SESSION_ACCEPT};
+        const RETAIN_CIRCUIT_AFTER_LAST_USE: Duration = Duration::from_secs(10 * 60);
+        let handshake = HELLO_ACK + PAIR_ACCEPT + AUTH_CHALLENGE + SESSION_ACCEPT;
+        assert_eq!(handshake, Duration::from_secs(250));
+        assert!(
+            handshake * 2 <= RETAIN_CIRCUIT_AFTER_LAST_USE,
+            "{handshake:?}"
+        );
     }
 
     /// The lifetime budget holds what an honest viewer opens on its circuit
