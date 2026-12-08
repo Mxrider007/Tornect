@@ -359,7 +359,7 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
         },
         |(portal, session)| async move {
             let _portal = portal;
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
         },
     )
     .await;
@@ -391,7 +391,7 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
 
 /// How long the GlobalShortcuts portal is waited for, its dialog included.
 #[cfg(any(target_os = "linux", test))]
-const BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const BIND_WAIT: Duration = Duration::from_secs(60);
 
 /// `bound`, or an error once it has not answered within `wait`
 /// (platform-linux-ipc-3): the portal's requests never time out by
@@ -399,7 +399,7 @@ const BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// nothing said (§B.6: the panic key works, or the host says it does not).
 #[cfg(any(target_os = "linux", test))]
 async fn within<T>(
-    wait: std::time::Duration,
+    wait: Duration,
     bound: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     tokio::time::timeout(wait, bound).await.unwrap_or_else(|_| {
@@ -455,7 +455,7 @@ mod bind_wait_tests {
     async fn steps(
         open: Option<Result<(), String>>,
         bind: Option<Result<bool, String>>,
-    ) -> (KeyState, std::time::Duration, bool) {
+    ) -> (KeyState, Duration, bool) {
         let closed = Arc::new(AtomicBool::new(false));
         let began = tokio::time::Instant::now();
         let ran = tokio::time::timeout(
@@ -499,7 +499,7 @@ mod bind_wait_tests {
     /// closes the session, which takes its dialog down.
     #[tokio::test(start_paused = true)]
     async fn the_bind_never_waits_longer_than_its_bound() {
-        let second = std::time::Duration::from_secs(1);
+        let second = Duration::from_secs(1);
         let (state, took, closed) = steps(None, Some(Ok(true))).await;
         assert_eq!((state, closed), (KeyState::Unavailable, false));
         assert!(took >= BIND_WAIT && took < BIND_WAIT + second, "{took:?}");
