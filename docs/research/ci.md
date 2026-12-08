@@ -237,7 +237,10 @@ https://docs.github.com/en/actions/reference/limits , https://docs.github.com/en
 
 - Edition 2024 is stable since **Rust 1.85.0 (2025-02-20)** (https://doc.rust-lang.org/edition-guide/rust-2024/index.html,
   "Release version 1.85.0"). Workspace has `edition = "2024"`, `resolver = "3"`,
-  `rust-version = "1.90"` — fine on 1.96 locally and on CI's 1.98 (`@stable`).
+  `rust-version = "1.90"` — fine on 1.96 locally and on CI's 1.98 (`@stable`). **Superseded:**
+  `rust-version = "1.95"` (with clippy's `msrv`, decision M1-98); CI installs the
+  `rust-toolchain.toml` pin (1.96.1), and the gate and dist refuse any other release (the last
+  bullet of this section).
 - `ffmpeg-sys-next 9.0.0` needs ≥ 1.88 (let-chains, codecs.md); `windows 0.62.2`
   `rust-version = "1.82"`; objc2 family `1.71`; all under our 1.90 MSRV.
 - Because `@stable` on CI floats (1.98 today), **new clippy lints can turn the `-D warnings`
@@ -253,6 +256,26 @@ https://docs.github.com/en/actions/reference/limits , https://docs.github.com/en
   the real OS runner.
 - Nightly: `nightly-2026-08-28` (rustc 1.100.0-nightly e457a7b0d 2026-08-27) is the newest
   manifest; pin a **dated nightly** for the fuzz job so the ASan/`-Z` surface doesn't move.
+- **Since 2026-12-07** (`4cdc1ff9`, test `731dc090` and `b34daf59`; group release-tooling-2, merged
+  into `main` by `11260ae1` on 2026-12-08; decision M1-118) every job prints `rustup --version`
+  and `rustc -vV` after `rustup toolchain install` (the Windows install step is pwsh and checks
+  `$LASTEXITCODE`). The jobs that do not run `cargo xtask verify` (windows-lint, windows, macos)
+  compare `rustc -vV`'s `release:` with `rust-toolchain.toml`'s `channel` in a step of their own,
+  before rust-cache and any cargo command: bash `test "$release" = "$pin"` on Linux and macOS, pwsh
+  `throw` on Windows; the gate relies on xtask's own check (`xtask/src/toolchain.rs`), which
+  `cargo xtask verify` runs first. The gate installs `dbus-daemon` with nasm (the Ubuntu 26.04
+  package that owns `/usr/bin/dbus-daemon`; it depends on dbus-session-bus-common, which supplies
+  `session.conf`) and runs `cargo xtask verify` with `TORNECT_FAKE_BUS=1`, so the five fake-bus
+  tests (wayland::portal's `fake_bus_*` and `wayland::clip::tests::fake_bus_the_clipboard_end_to_end`)
+  fail instead of skipping when no daemon is found; they use a private bus by address and a
+  `/dev/null` PipeWire fd, so they need no session bus or display. The xtask test
+  `every_ci_job_prints_and_checks_its_toolchain` holds `ci.yml` to all of that, ignoring comment
+  lines; it does not catch `continue-on-error` or a shell without `-e`. Checked on the build VM with
+  PyYAML and actionlint 1.7.12, and the bash comparison run there (exit 0 on 1.96.1, exit 1 under
+  `RUSTUP_TOOLCHAIN=1.96.0` and `=stable`); the pwsh step was not executed (no pwsh on the build VM).
+  Not yet run on GitHub (2026-12-08). On the first run, watch the pwsh pin step and the fake-bus
+  tests' waits (INPUT_WAIT 1 s, CLOSE_WAIT 2 s, a 5 s `wait_for`) on a loaded runner; macos has
+  `continue-on-error`, so its pin step cannot fail the run.
 
 ## 6. cargo-fuzz — nightly vs stable, verified
 

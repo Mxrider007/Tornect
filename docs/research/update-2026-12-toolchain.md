@@ -274,9 +274,11 @@ Must change with the pin:
 | `packaging/licenses/SOURCES.md:17,20,22` | "Rust 1.96.0's ..." (hashes unchanged, verified section 2.1) |
 | `xtask/src/licences.rs:43` | stale "0.4 MB" comment |
 | `apps/tornect/src/main.rs:18-25` and `.cargo/config.toml:9-11,18-22`, `xtask/src/dist.rs:940,1789`, `docs/research/slice.md:36` | crt-static reasoning (section 3.1) |
+| `xtask/src/toolchain.rs` `PINNED_COMMIT` (added 2026-12-07, decision M1-118) | the new release and its full `commit-hash:` from its `rustc -vV`; the `docs/DEPENDENCIES.md` toolchain row must name `rustc <release> (<first nine hex digits> `, or `the_pinned_commit_matches_the_file_and_the_docs` fails, and the gate and dist refuse until the pair moves with the file |
+| `xtask/src/dist.rs` `LLVM_MINGW_LINKED` and the `BUILD-INFO.txt` lines made from it (added 2026-12-07) | derive the list again from a `-###` link line of the gnullvm link under the new rustc: 1.100.0 links libunwind itself (`-l:libunwind.a` in its `late-link-args`, section 3.1), so the reason for the `libunwind.a` entry changes and the list must be checked again |
 
 Correct as they are or historic: `Cargo.toml:24` and `clippy.toml:1` (MSRV 1.95, section 7),
-`xtask/src/avx512.rs:90,370` (comment and a test fixture string; `hazards` accepts any release without `-`),
+`xtask/src/avx512.rs:90,370` (comment and a test fixture string; `hazards` accepts any release without `-`; the exact release is enforced by `xtask/src/toolchain.rs` since 2026-12-07),
 `packaging/release/NOTES-v0.1.0-slice.1.md:111`, `...slice.2.md:230` (published release notes; the
 next notes need "1.100.1 (LLVM 23.1.5)"), `docs/notes/*.md`, `docs/research/*.md` (about 55 historic
 mentions), `docs/PLAN.md`. `deny.toml:63` says "the stable toolchain pinned in rust-toolchain.toml"
