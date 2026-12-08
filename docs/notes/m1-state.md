@@ -649,10 +649,11 @@ local when it was written, for push 2.
 - UNVERIFIED: GNOME dismissing the dialog on `Session.Close`; C1-3 at run time (XTest
   autorepeat, Arti's dead-circuit detection); `SystemBackend::view_only` (read, not tested); the
   first picture of a fully static screen; the runtime default of "Remember This Selection"; how a
-  non-Flatpak token binds to the app id; whether zbus logs message bodies at trace level; O1 (a
-  store-less host's untagged `sessions.log` lines) and the cross-process log race. (Added
-  2026-12-08: O1 was confirmed by the integration security review of that day, finding
-  `storeless-host-untagged-log`, medium, open, `docs/VERIFICATION.md`.)
+  non-Flatpak token binds to the app id; whether zbus logs message bodies at trace level; the cross-process log race. (O1, a
+  store-less host's untagged `sessions.log` lines, was confirmed by the integration security
+  review of 2026-12-08, finding `storeless-host-untagged-log`, medium, and closed the same day by
+  `10aacd0f`, merged by `751f1e1f`: that host's handle reads the home's log key at each append;
+  decision M1-142, `docs/VERIFICATION.md`, *Group integration-1*.)
 - Before unattended connects on Wayland: the §B.8.8 5 s dialog budget, no dialog without a valid
   token, and (M4) the block window and indicator.
 
