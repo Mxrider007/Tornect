@@ -2793,10 +2793,13 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
         HandshakeError::SessionRejected { reject } => match reject.reason {
             reject::DENIED => "The host's user refused the session.".into(),
             reject::POPUP_TIMEOUT => "Nobody answered on the host in time.".into(),
-            // Finding premortem-e2e-7: this device's own earlier session no
-            // longer makes the host busy (its new request replaces it).
-            reject::BUSY => "The host is busy: a session with another device is live there, or \
-                             it was asked too often; try again later."
+            // Finding premortem-e2e-7: this device's own earlier attended
+            // session no longer makes the host busy (its new request
+            // replaces it); whose session does is not said, as it can be
+            // this device's own unattended one.
+            reject::BUSY => "The host is busy: another session is live or starting there, the \
+                             request was taken down there before anyone answered, or it was \
+                             asked too often; try again later."
                 .into(),
             _ => "".into(),
         },
@@ -2873,9 +2876,12 @@ mod tests {
         }
     }
 
-    /// Finding premortem-e2e-7: `BUSY` for a session no longer says that the
-    /// host may be in this device's own session (its new request replaces
-    /// that one): another device's session, or too many requests.
+    /// Finding premortem-e2e-7 and its review: `BUSY` for a session says
+    /// what it can be without naming whose session holds the host, since it
+    /// can be this device's own (its unattended session, a session of it
+    /// being started, one that did not end in time when replaced), as well
+    /// as a request taken down there (Stop, the panic key) or too many
+    /// requests.
     #[test]
     fn a_busy_session_refusal_says_what_it_can_be() {
         let busy = format!(
@@ -2885,9 +2891,12 @@ mod tests {
             })
         );
         assert!(
-            busy.contains("another device") && busy.contains("asked too often"),
+            busy.contains("another session")
+                && busy.contains("taken down")
+                && busy.contains("asked too often"),
             "{busy}"
         );
+        assert!(!busy.contains("another device"), "{busy}");
         assert!(!busy.contains("  "), "one space between words: {busy:?}");
     }
 
