@@ -78,7 +78,7 @@ network; the window's check on a real desktop over real Tor with a person at the
 in background mode keeps an unattended connect on Tor until the window's notice is answered (see *Not verified*).
 Decision M1-123 publishes this pre-release without them. The owner's instruction of 2026-12-05 asks for a beta for
 a test between a Linux machine and a Windows machine at another location, and the waiver is read from that
-instruction, not given in these words. That test can cover the window's check on a real desktop, but not a direct
+instruction, not given in these words; the owner was told of this reading on 2026-12-08. That test can cover the window's check on a real desktop, but not a direct
 connection on one local network, which stays NOT PERFORMED. **Since `v0.1.0-slice.2` (2026-12-01)
 nothing has run between two machines or on a Windows desktop:** the Windows evidence of this work is GitHub's
 Windows Server runner, which ran the workspace's tests (built for msvc, with no one at its screen), and Wine, which
@@ -474,7 +474,11 @@ tried. This release is the first that `cargo xtask dist` builds with the refusal
 pin, release-profile and rustflags settings in any cargo configuration or the environment, an unchecked lyrebird
 signature, an llvm-mingw `bin` holding a Rust tool).
 
-**The advisory check,** cargo-deny 0.20.2, offline, run by `dist` before the build:
+**The advisory check,** cargo-deny 0.20.2, offline, run by `dist` before the build. On 2026-12-08 CI's gate of a
+trial branch stopped at three advisories against serde_json 1.0.154, RUSTSEC-2026-0659, RUSTSEC-2026-0649 and
+RUSTSEC-2026-0650; the last two need serde_json's `raw_value` feature, which cargo's feature resolution shows enabled
+nowhere in Tornect's build. This release carries serde_json 1.0.157, which fixes all three (*Dependency updates*).
+The line `dist` printed:
 
 @@ADVISORY_DB_LINE@@
 
