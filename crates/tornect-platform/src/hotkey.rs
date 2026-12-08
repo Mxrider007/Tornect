@@ -954,9 +954,9 @@ pub fn hot_key() -> HotKey {
 }
 
 /// `RegisterHotKey`'s modifier flags (`fsModifiers`; windows-sys 0.61.2
-/// `MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT`, `MOD_WIN`, `MOD_NOREPEAT`, and the
-/// Windows module checks that they agree), here so that the registrations
-/// are built and tested on every system.
+/// `MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT`, `MOD_WIN`, and the Windows module
+/// checks that they agree; no registration uses `MOD_NOREPEAT`), here so
+/// that the registrations are built and tested on every system.
 pub(crate) mod hot_key_mods {
     /// Alt, either side.
     pub(crate) const ALT: u32 = 0x0001;
