@@ -721,13 +721,14 @@ By the identifiers of the security reviews and the audit that found them:
   `sessions.log` gets no end record. Use Stop, the window's close button, or Ctrl-C.
 - **E2-8:** a `tornect.exe` that runs elevated while User Account Control is on refuses to accept connections,
   except on the built-in Administrator account without Admin Approval Mode: started as administrator, as SYSTEM or
-  by a service or a scheduled task as an administrator (these last two checked with simulated tokens only). Start
-  it normally. The refusal's message, "Start Tornect
-  normally; administrator access is given per session", is wrong in its second half for this build, whose
-  administrator helper is off (F-13). Where User Account Control is off, and on the built-in Administrator account
-  without Admin Approval Mode, every program runs as administrator, so a session with control is administrator
-  access: Tornect offers it only as "Allow as administrator", after its own confirmation (a copy run from outside
-  Program Files offers View only there).
+  by a service or a scheduled task as an administrator. None of these refusals has been seen with a real Windows
+  token: each case was checked with simulated tokens only (CIFIX-M2), and the only real token read so far, on
+  CI's runner, was the built-in Administrator's, which is served; NEEDS-DEVICE(windows). Start it normally. The
+  refusal's message, "Start Tornect normally; administrator access is given per session", is wrong in its second
+  half for this build, whose administrator helper is off (F-13). Where User Account Control is off, and on the
+  built-in Administrator account without Admin Approval Mode, every program runs as administrator, so a session
+  with control is administrator access: Tornect offers it only as "Allow as administrator", after its own
+  confirmation (a copy run from outside Program Files offers View only there).
 - **F-13:** administrator access for a session comes from a separate helper that Windows starts with its own
   prompt, and this build keeps the helper switched off. On an administrator account set to elevate without
   prompting, a session with control could make itself administrator unasked, so this build shares View only
