@@ -253,4 +253,56 @@ mod tests {
         assert_eq!(after.id(), before.id(), "the ID is unchanged");
         drop(held);
     }
+
+    /// The ID `paths` holds now.
+    fn current_id(paths: &Paths) -> TornectId {
+        let secrets = FileSecretStore::open(paths.keys_dir()).unwrap();
+        load_or_create_host_identity(&secrets).unwrap().0.id()
+    }
+
+    /// app-cli-host-7: a host that runs without the unattended store (one
+    /// started while another command held it, M1-46) holds only the host
+    /// lock. `tornect rotate-id --yes` refused only on the store's lock, so it
+    /// rotated under that host; it now refuses while any host holds the host
+    /// lock, and changes nothing.
+    #[test]
+    fn the_command_line_rotate_id_refuses_beside_a_host_without_its_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let before = current_id(&paths);
+        let host = crate::host::HostLock::acquire(&paths).unwrap();
+        let refused = crate::cmd_rotate_id(&paths, true).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains(crate::ROTATE_NEEDS_TORNECT_CLOSED),
+            "{refused:#}"
+        );
+        assert_eq!(current_id(&paths), before, "the ID is unchanged");
+        drop(host);
+    }
+
+    /// app-cli-host-7: a host that starts while `tornect rotate-id --yes`
+    /// runs, after its check and right before the rotation, cannot take the
+    /// host lock (the command holds it to the end), so no host serves the ID
+    /// being replaced; the rotation goes through and gives the lock back, and
+    /// a host started afterwards runs.
+    #[test]
+    fn a_host_cannot_start_between_the_check_and_the_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let before = current_id(&paths);
+        let mut started = None;
+        let rotated = crate::rotate_id_unless_hosting(&paths, || {
+            started = Some(crate::host::HostLock::acquire(&paths));
+        })
+        .expect("rotated");
+        let started = started.expect("the hook ran");
+        assert!(
+            started.is_err(),
+            "a host started between the check and the rotation"
+        );
+        assert_ne!(rotated.id, before);
+        assert_eq!(current_id(&paths), rotated.id);
+        assert_eq!(crate::host::HostLock::holder(&paths), None, "given back");
+        drop(crate::host::HostLock::acquire(&paths).expect("a host starts after"));
+    }
 }
