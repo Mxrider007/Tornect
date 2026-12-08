@@ -789,25 +789,26 @@ pub(crate) fn log_key(
 /// untagged where none does or where its entry does not parse, as the store appends
 /// then. Where it exists but cannot be read the line is not written: untagged after
 /// the chain started it would read as tampering at every host start, and this process
-/// has nowhere to hold it until the key can be read, as the host's store does.
+/// has nowhere to hold it until the key can be read, as the host's store does. The key
+/// is read by the append once it holds the log's lock ([`log_key`]): read before, a
+/// key the window's host created during the wait for the lock (up to 3 s) would leave
+/// this line untagged after that host's first tagged one.
 fn append_own(
     paths: &Paths,
     secrets: &dyn tornect_core::SecretStore,
     record: &SessionRecord,
 ) -> Result<(), String> {
-    use tornect_core::unattended::codec::StoreLoadError;
-    use tornect_core::unattended::store::GrantStore;
     let _one = OWN_APPENDS.lock().unwrap_or_else(PoisonError::into_inner);
-    let key = match GrantStore::current_log_key(secrets) {
-        Ok(key) => key,
-        Err(StoreLoadError::KeystoreLocked(_)) => {
-            return Err("this home's log key could not be read".to_owned());
-        }
-        Err(_) => None,
-    };
-    let log = SessionLog::new(paths.sessions_log());
-    log.set_log_key(key);
-    log.append(record).map_err(|e| e.to_string())
+    SessionLog::new(paths.sessions_log())
+        .append_keyed_by(record, &|| log_key(secrets))
+        .map(|_| ())
+        .map_err(|e| {
+            if SessionLog::withheld(&e) {
+                "this home's log key could not be read".to_owned()
+            } else {
+                e.to_string()
+            }
+        })
 }
 
 /// The delete that comes first (C2 step 1, C4), before `hosts.toml` is read; a refusal of
@@ -1516,6 +1517,53 @@ mod tests {
             Some(line_tag(&master.k_log(), &chain.without_tag)),
             "{}",
             lines[1]
+        );
+    }
+
+    /// Integration review, files and locks (low): a client line reads the home's log
+    /// key once its append holds the log's lock, so a key that appears while it waits
+    /// for that lock (the window's host turning unattended access on, whose first
+    /// tagged line waits for the same lock) tags it. Read before the wait, the key was
+    /// none, and the line went in untagged after that host's first tagged one, which
+    /// every later start read as "untagged line after the chain started".
+    #[test]
+    fn a_line_that_waits_for_the_lock_is_keyed_with_a_key_made_meanwhile() {
+        use tornect_core::keystore::{FileSecretStore, SecretStore as _};
+        use tornect_core::session_log::{line_tag, parse_line_chain};
+        use tornect_core::unattended::codec::{MASTER_KEY_ENTRY, MasterKey};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure().unwrap();
+        let known = KnownHost {
+            label: "Desk".to_owned(),
+            host_device_pk: [7; 32],
+            paired_at: 1,
+            last_seen: 1,
+        };
+        let record = attempt_record(&known, &Logged::Ended("unreachable"));
+        let secrets = FileSecretStore::open(paths.keys_dir()).unwrap();
+        // Another writer's append holds the log's lock.
+        std::fs::create_dir_all(&paths.log_dir).unwrap();
+        let held = std::fs::File::create(paths.sessions_log().with_file_name("sessions.log.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let writer = {
+            let (paths, secrets) = (paths.clone(), secrets.clone());
+            std::thread::spawn(move || append_own(&paths, &secrets, &record))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let master = MasterKey::generate().unwrap();
+        secrets.put(MASTER_KEY_ENTRY, &master.to_entry()).unwrap();
+        drop(held);
+        writer.join().unwrap().unwrap();
+
+        let log = std::fs::read_to_string(paths.sessions_log()).unwrap();
+        let chain = parse_line_chain(log.trim_end()).unwrap();
+        assert_eq!(
+            chain.tag,
+            Some(line_tag(&master.k_log(), &chain.without_tag)),
+            "{log}"
         );
     }
 
