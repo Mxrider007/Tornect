@@ -24,8 +24,9 @@
        keystore::tests::first_run_identity_is_created_once_under_contention, which failed since d8dada4b, has its fix
        merged (7a81c31a, group followups-b3) and passed in CI run 48044083470 of the trial branch ci/main-next and in
        the runs of main since (48057413884 at 560f4666, 48075253815 at 9a2aa8cb, 48082158417 at 8715d8d9); the
-       trial run 48093573633 on 7bd8af2f (main with group linux-host-1) was running when these notes were brought up
-       to date, and the ledger takes its result; if the release commit fails a job, the notes say so where @@CI_RUN@@
+       trial run 48093573633 on 7bd8af2f (main with group linux-host-1) failed at clippy in the Linux gate and the
+       Windows lint (the merged hotkey.rs; corrected by 4c74489c, whose own trial run the ledger records), with the
+       native Windows tests passing; if the release commit fails a job, the notes say so where @@CI_RUN@@
        stands, and in *Known limitations*;
      - the integration security review: its first two parts (four themes on a snapshot of main at 41caaaf8, two at
        9a2aa8cb) are recorded in *Security reviews* and *Known limitations*; its two medium findings must be closed by
@@ -410,9 +411,13 @@ database `35cac1c50546` of 2026-12-08 11:47:55 UTC), the Windows lint passed, th
 passed, 0 failed, 12 ignored); macOS 2985 passed, 45 failed, 11 ignored. `main` was pushed again at `8715d8d9` (a
 documentation pass that added one xtask test), and run 48082158417 succeeded: the Linux gate green (3210 passed, 0
 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2984 passed, 0 failed, 12 ignored);
-macOS 2985 passed, 46 failed, 11 ignored. Group linux-host-1 is in none of these: the trial run 48093573633 on
-`7bd8af2f` (`main` with that group) was running when these notes were brought up to date (`docs/VERIFICATION.md`
-records it). CI's run of this release's commit:
+macOS 2985 passed, 46 failed, 11 ignored. Group linux-host-1 is in none of these. The trial run 48093573633 on
+`7bd8af2f` (`main` with that group) **failed**: clippy stopped the Linux gate and the Windows lint on the merged
+`crates/tornect-platform/src/hotkey.rs` (six times "unnecessary qualification": the group's Linux half spelled
+`std::time::Duration`, and the file as merged imports `Duration`; each side's own lint had passed), so the gate's
+tests did not run there; the native Windows tests passed (2990 passed, 0 failed, 12 ignored); macOS 2991 passed, 46
+failed, 11 ignored. `main` on GitHub was not moved to that commit. `4c74489c` corrects the five places, with no
+change of behaviour (`docs/VERIFICATION.md` records it and its own trial run). CI's run of this release's commit:
 @@CI_RUN@@
 
 **The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08), its first whole run there
