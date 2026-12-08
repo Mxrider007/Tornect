@@ -329,43 +329,41 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
     use futures::Stream;
 
     const ID: &str = "tornect-panic";
-    let opened = within(BIND_WAIT, async {
-        let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
-        let session = portal
-            .create_session(CreateSessionOptions::default())
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>((portal, session))
-    })
+    let trigger = chord.portal_trigger();
+    let opened = bind_steps(
+        async {
+            let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
+            let session = portal
+                .create_session(CreateSessionOptions::default())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok((portal, session))
+        },
+        |opened| {
+            let (portal, session) = opened;
+            let shortcut = NewShortcut::new(ID, "End every session Tornect shares")
+                .preferred_trigger(trigger.as_str());
+            Box::pin(async move {
+                let answer = portal
+                    .bind_shortcuts(session, &[shortcut], None, BindShortcutsOptions::default())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .response()
+                    .map_err(|e| e.to_string())?;
+                Ok(answer.shortcuts().iter().any(|s| s.id() == ID))
+            })
+        },
+        |(portal, session)| async move {
+            let _portal = portal;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
+        },
+    )
     .await;
     let (portal, session) = match opened {
         Ok(opened) => opened,
-        Err(e) => return portal_state(Err(e)),
+        Err(state) => return state,
     };
-    let trigger = chord.portal_trigger();
-    let shortcut = NewShortcut::new(ID, "End every session Tornect shares")
-        .preferred_trigger(trigger.as_str());
-    let answer = within(BIND_WAIT, async {
-        portal
-            .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
-            .await
-            .map_err(|e| e.to_string())?
-            .response()
-            .map_err(|e| e.to_string())
-    })
-    .await;
-    let listed = match answer {
-        Ok(answer) => answer.shortcuts().iter().any(|s| s.id() == ID),
-        Err(e) => {
-            // Closing the session takes a dialog still up down with it.
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
-            return portal_state(Err(e));
-        }
-    };
-    let state = portal_state(Ok(listed));
-    if state != KeyState::Bound {
-        return state;
-    }
+    let state = KeyState::Bound;
     let activated = match portal.receive_activated().await {
         Ok(activated) => activated,
         Err(e) => return portal_state(Err(e.to_string())),
@@ -408,13 +406,122 @@ async fn within<T>(
     })
 }
 
+/// The GlobalShortcuts portal's bind, its calls given: `open` (the portal
+/// and its session), `bind` (whether the portal listed the shortcut back,
+/// perhaps after a dialog) and `close` (the session's close). Each of the
+/// first two waits at most [`BIND_WAIT`]; a bind that fails or is not
+/// answered in time closes the session, which takes a dialog still up down
+/// with it. What was opened when the shortcut is bound, the key's state
+/// otherwise.
+#[cfg(any(target_os = "linux", test))]
+async fn bind_steps<S, C>(
+    open: impl Future<Output = Result<S, String>>,
+    bind: impl for<'a> FnOnce(
+        &'a S,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<bool, String>> + Send + 'a>,
+    >,
+    close: impl FnOnce(S) -> C,
+) -> Result<S, KeyState>
+where
+    C: Future<Output = ()>,
+{
+    let opened = within(BIND_WAIT, open)
+        .await
+        .map_err(|e| portal_state(Err(e)))?;
+    match within(BIND_WAIT, bind(&opened)).await {
+        Ok(true) => Ok(opened),
+        Ok(false) => Err(portal_state(Ok(false))),
+        Err(e) => {
+            close(opened).await;
+            Err(portal_state(Err(e)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod bind_wait_tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
-    /// platform-linux-ipc-3: a bind the desktop never answers (its dialog
-    /// is up and nobody answers it) ends after [`BIND_WAIT`] as "not bound",
-    /// so the host says that the key does nothing instead of saying nothing.
+    /// One run of [`bind_steps`] over fakes: `open` and `bind` answer at
+    /// once, or never (`None`). The state, how long it took (paused time),
+    /// and whether the session was closed.
+    async fn steps(
+        open: Option<Result<(), String>>,
+        bind: Option<Result<bool, String>>,
+    ) -> (KeyState, std::time::Duration, bool) {
+        let closed = Arc::new(AtomicBool::new(false));
+        let began = tokio::time::Instant::now();
+        let ran = tokio::time::timeout(
+            BIND_WAIT * 3,
+            bind_steps(
+                async move {
+                    match open {
+                        Some(opened) => opened,
+                        None => std::future::pending().await,
+                    }
+                },
+                move |()| {
+                    Box::pin(async move {
+                        match bind {
+                            Some(answer) => answer,
+                            None => std::future::pending().await,
+                        }
+                    })
+                },
+                {
+                    let closed = Arc::clone(&closed);
+                    move |()| async move { closed.store(true, Ordering::SeqCst) }
+                },
+            ),
+        )
+        .await;
+        let Ok(ran) = ran else {
+            panic!("the bind still waited after {:?}", BIND_WAIT * 3);
+        };
+        let state = match ran {
+            Ok(()) => KeyState::Bound,
+            Err(state) => state,
+        };
+        (state, began.elapsed(), closed.load(Ordering::SeqCst))
+    }
+
+    /// platform-linux-ipc-3: the portal's session never opens, or the bind
+    /// is never answered (its dialog is up and nobody answers it): either
+    /// ends after [`BIND_WAIT`] as "not bound", so the host says that the
+    /// key does nothing instead of saying nothing, and an unanswered bind
+    /// closes the session, which takes its dialog down.
+    #[tokio::test(start_paused = true)]
+    async fn the_bind_never_waits_longer_than_its_bound() {
+        let second = std::time::Duration::from_secs(1);
+        let (state, took, closed) = steps(None, Some(Ok(true))).await;
+        assert_eq!((state, closed), (KeyState::Unavailable, false));
+        assert!(took >= BIND_WAIT && took < BIND_WAIT + second, "{took:?}");
+        let (state, took, closed) = steps(Some(Ok(())), None).await;
+        assert_eq!((state, closed), (KeyState::Unavailable, true), "not closed");
+        assert!(took >= BIND_WAIT && took < BIND_WAIT + second, "{took:?}");
+        // The portal's own answers, at once.
+        let cases = [
+            (Ok(()), Ok(true), KeyState::Bound, false),
+            (Ok(()), Ok(false), KeyState::Unavailable, false),
+            (Ok(()), Err("refused".into()), KeyState::Unavailable, true),
+            (
+                Err("no portal".into()),
+                Ok(true),
+                KeyState::Unavailable,
+                false,
+            ),
+        ];
+        for (open, bind, want, want_closed) in cases {
+            let (state, took, closed) = steps(Some(open), Some(bind)).await;
+            assert_eq!((state, closed), (want, want_closed), "{want:?}");
+            assert!(took < second, "{took:?}");
+        }
+    }
+
+    /// The bound's own words.
     #[tokio::test(start_paused = true)]
     async fn an_unanswered_bind_ends_as_not_bound() {
         let never = std::future::pending::<Result<bool, String>>();
