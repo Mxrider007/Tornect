@@ -35,6 +35,17 @@ pub const ROTATE_KEEP: u32 = 9;
 /// line is a few hundred bytes; a longer tail falls back to a full read).
 const TAIL_WINDOW: u64 = 64 * 1024;
 
+/// How long an append waits for another writer's lock on the log
+/// ([`SessionLog::append_chained`]); a writer holds it for one append, a few
+/// milliseconds around an fsync. Past it the append fails and writes nothing.
+pub const APPEND_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long an append waits once a wait for the same log ran out in this
+/// process, until one gets the lock again: a holder that stopped (Ctrl+Z)
+/// holds the lock until it goes on, and the host's loops must not wait
+/// [`APPEND_LOCK_WAIT`] on it at every line.
+pub const STALLED_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// What happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -919,18 +930,190 @@ fn is_json_object(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v.is_object())
 }
 
+/// One rename of a rotation. `from` gone already is no error: a writer that takes
+/// no lock (a published build) rotated meanwhile, and this append goes on with the
+/// file it finds.
+fn rename_unless_gone(from: &Path, to: &Path) -> Result<()> {
+    match fs_err::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(from)
+                    .is_err_and(|gone| gone.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 struct ChainState {
     /// Hash of the last line this handle wrote or saw (`None` until the first append);
-    /// compared with the file's real tail before every append, so two handles on one
-    /// file — or another process — never fork the chain.
+    /// compared with the file's real tail before every append, which tells whether
+    /// another writer appended since (the link itself is always to the real tail).
     last_hash: Option<Option<[u8; 32]>>,
     key: Option<Zeroizing<[u8; 32]>>,
 }
 
+/// The lock files (see [`SessionLog::lock_path`]) whose last wait in this process ran
+/// out: until one of its appends gets the lock again, an append waits
+/// [`STALLED_LOCK_WAIT`] only, by polling, with no waiting thread. Kept for the
+/// process, not the handle: some callers build a new handle for every line.
+static STALLED_LOCKS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the last wait for the lock file `path` ran out.
+fn lock_stalled(path: &Path) -> bool {
+    STALLED_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|p| p == path)
+}
+
+/// Note that a wait for the lock file `path` ran out (`true`) or that the lock was
+/// taken (`false`); `true` when this changed what was noted.
+fn note_lock_stalled(path: &Path, stalled: bool) -> bool {
+    let mut noted = STALLED_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = noted.iter().position(|p| p == path);
+    match (at, stalled) {
+        (None, true) => {
+            noted.push(path.to_path_buf());
+            true
+        }
+        (Some(at), false) => {
+            noted.swap_remove(at);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Wait up to `wait` for the lock on `file` on a thread of its own, blocked in the
+/// system's lock call, which wakes as soon as the holder lets go (a poll could be
+/// passed over for as long as other writers keep taking the lock in turn). When the
+/// wait runs out, that thread waits on; once it has the lock it finds nobody to hand
+/// the file to and drops it, which closes the file and so lets go again. `Ok(None)`
+/// when the wait ran out.
+fn wait_for_lock(
+    file: std::fs::File,
+    wait: std::time::Duration,
+) -> std::io::Result<Option<std::fs::File>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("sessions-log-lock".into())
+        .spawn(move || {
+            let locked = file.lock().map(|()| file);
+            let _ = tx.send(locked);
+        })?;
+    match rx.recv_timeout(wait) {
+        Ok(locked) => locked.map(Some),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other(
+            "the wait for the session log's lock ended without an answer",
+        )),
+    }
+}
+
+/// Poll the lock on `file` for up to `wait`.
+fn poll_for_lock(
+    file: std::fs::File,
+    wait: std::time::Duration,
+) -> std::io::Result<Option<std::fs::File>> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// The exclusive lock on the sidecar file that one append holds from its rotation
+/// check to its fsync (audit core-storage-3); let go when dropped, and by the
+/// system when the process ends however it ends (`flock` on Unix, `LockFileEx`
+/// on Windows), so a crashed holder never blocks the next writer.
+struct AppendLock(std::fs::File);
+
+impl Drop for AppendLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Open the sidecar lock file at `path`, creating it owner-only (`0600` on Unix; on
+/// Windows it takes the log folder's ACL, the account's own). A link or anything
+/// else that is not a regular file in its place is refused, never followed: a new
+/// file is created with `create_new`, which never follows a link, and an existing
+/// one is opened only after `symlink_metadata` found a regular file, which on Unix
+/// must still be the file opened (same device and inode). Opened for reading and
+/// writing: Windows grants its lock only to a handle that may read or write the
+/// whole file. Nothing ever reads or writes its bytes (it stays empty), so on
+/// Windows, where a locked range cannot be read through another handle, the lock
+/// keeps no reader from anything: the readers open `sessions.log` and its
+/// rotations, which carry no lock.
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    let not_a_file = || {
+        Error::new(
+            ErrorKind::InvalidInput,
+            "the session log's lock file is not a regular file",
+        )
+    };
+    // A second pass only when another writer created the file between our look
+    // and our create.
+    for _ in 0..2 {
+        match std::fs::symlink_metadata(path) {
+            Ok(found) if !found.is_file() => return Err(not_a_file()),
+            Ok(found) => {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+                    let opened = file.metadata()?;
+                    if (opened.dev(), opened.ino()) != (found.dev(), found.ino()) {
+                        return Err(not_a_file());
+                    }
+                    if opened.permissions().mode() & 0o777 != 0o600 {
+                        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = found;
+                return Ok(file);
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let mut opts = std::fs::OpenOptions::new();
+                opts.read(true).write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+                match opts.open(path) {
+                    Ok(file) => return Ok(file),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(not_a_file())
+}
+
 /// Append-only writer/reader for `sessions.log`. Clones share one chain state; every
-/// append re-reads the file's tail under the chain mutex before linking, so
-/// independently constructed handles on the same path stay on one chain (a fresh
-/// handle is nevertheless the expensive form — prefer cloning the host's).
+/// append re-reads the file's tail under the chain mutex and the exclusive lock on
+/// the sidecar file `sessions.log.lock` (which every writer, in every process, holds
+/// from its rotation check to its fsync) before linking, so independently
+/// constructed handles and processes on the same path stay on one chain (a fresh
+/// handle is nevertheless the expensive form — prefer cloning the host's). Readers
+/// take no lock.
 #[derive(Clone)]
 pub struct SessionLog {
     path: PathBuf,
@@ -985,6 +1168,18 @@ impl SessionLog {
             .map(|s| s.to_os_string())
             .unwrap_or_default();
         name.push(format!(".{n}"));
+        self.path.with_file_name(name)
+    }
+
+    /// The sidecar file whose lock every writer holds across an append
+    /// (`sessions.log.lock`). No reader opens it.
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self
+            .path
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
+        name.push(".lock");
         self.path.with_file_name(name)
     }
 
@@ -1073,12 +1268,51 @@ impl SessionLog {
         for n in (1..ROTATE_KEEP).rev() {
             let from = self.rotated_path(n);
             if from.exists() {
-                fs_err::rename(&from, self.rotated_path(n + 1))?;
+                rename_unless_gone(&from, &self.rotated_path(n + 1))?;
             }
         }
-        fs_err::rename(&self.path, self.rotated_path(1))?;
+        rename_unless_gone(&self.path, &self.rotated_path(1))?;
         tracing::info!(path = %self.path.display(), "rotated sessions.log");
         Ok(())
+    }
+
+    /// Take the sidecar lock for one append, waiting up to [`APPEND_LOCK_WAIT`] for
+    /// another writer to let go, or [`STALLED_LOCK_WAIT`] once a wait for this file
+    /// ran out in this process and until an append gets the lock again. A holder that
+    /// does not let go in that time (a process stopped with Ctrl+Z in the middle of an
+    /// append) fails the append: nothing is written, the caller gets the error, and the
+    /// warning is logged once, when the waits start to run out, not at every append.
+    fn lock_for_append(&self) -> Result<AppendLock> {
+        let path = self.lock_path();
+        let file = open_lock_file(&path)?;
+        let locked = match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            Err(std::fs::TryLockError::WouldBlock) if lock_stalled(&path) => {
+                poll_for_lock(file, STALLED_LOCK_WAIT)?
+            }
+            Err(std::fs::TryLockError::WouldBlock) => wait_for_lock(file, APPEND_LOCK_WAIT)?,
+        };
+        match locked {
+            Some(file) => {
+                if note_lock_stalled(&path, false) {
+                    tracing::info!("the session log's lock is free again");
+                }
+                Ok(AppendLock(file))
+            }
+            None => {
+                if note_lock_stalled(&path, true) {
+                    tracing::warn!(
+                        waited_ms = APPEND_LOCK_WAIT.as_millis(),
+                        "another process holds the session log's lock and does not let go; \
+                         lines are not written to sessions.log until it does"
+                    );
+                }
+                Err(CoreError::SessionLog(
+                    "another process holds the session log's lock and does not let go".into(),
+                ))
+            }
+        }
     }
 
     /// Append one record and flush (chain members added; see [`Self::append_chained`]).
@@ -1087,12 +1321,17 @@ impl SessionLog {
     }
 
     /// Append one record with `prev`/`tag`, fsync, and return the line hash — the
-    /// value to store as `log_chain_head` *after* this call returns (§B.8.13).
+    /// value to store as `log_chain_head` *after* this call returns (§B.8.13). Fails,
+    /// writing nothing, when another writer holds the log's lock past
+    /// [`APPEND_LOCK_WAIT`].
     pub fn append_chained(&self, record: &SessionRecord) -> Result<[u8; 32]> {
         if let Some(parent) = self.path.parent() {
             crate::keystore::create_private_dir(parent)?;
         }
         let mut st = self.chain.lock();
+        // Every writer of this file, in this process or another, holds the sidecar
+        // lock from here to the fsync, so no two link to the same tail.
+        let _lock = self.lock_for_append()?;
         self.rotate_if_needed()?;
         // Link to the file's real tail, not to a cached one: another handle or process
         // may have appended since (the cache only tells us whether that happened).
@@ -2719,5 +2958,239 @@ mod tests {
         std::fs::create_dir(log.path()).unwrap();
         assert!(log.read_all_including_rotated().is_err());
         assert_eq!(log.read_all_readable(), (vec![r1], false));
+    }
+
+    /// What a child process of the tests below is told by its environment,
+    /// when this test binary was started as one.
+    const CHILD_ROLE: &str = "TORNECT_TEST_SESSION_LOG_ROLE";
+    const CHILD_LOG: &str = "TORNECT_TEST_SESSION_LOG_PATH";
+    const CHILD_SIGNAL: &str = "TORNECT_TEST_SESSION_LOG_SIGNAL";
+    /// How many records each appending child writes.
+    const CHILD_APPENDS: usize = 150;
+
+    /// Whether this process is a child of one of the tests below, after it
+    /// did its part: `append` waits for the signal file and appends
+    /// [`CHILD_APPENDS`] records; `hold` takes the log's lock as a writer
+    /// does, writes the signal file and sleeps until it is killed (a writer
+    /// stopped with Ctrl+Z holds the lock as long; a killed one, like a
+    /// crashed one, lets the system release it).
+    fn ran_as_child() -> bool {
+        let Ok(role) = std::env::var(CHILD_ROLE) else {
+            return false;
+        };
+        let log = SessionLog::new(std::env::var(CHILD_LOG).unwrap());
+        let signal = PathBuf::from(std::env::var(CHILD_SIGNAL).unwrap());
+        match role.as_str() {
+            "append" => {
+                wait_for(&signal);
+                for _ in 0..CHILD_APPENDS {
+                    log.append(&SessionRecord::now(SessionEvent::GrantChanged))
+                        .unwrap();
+                }
+            }
+            "hold" => {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(log.lock_path())
+                    .unwrap();
+                file.lock().unwrap();
+                std::fs::write(&signal, b"held").unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(120));
+            }
+            other => panic!("unknown role {other}"),
+        }
+        true
+    }
+
+    fn wait_for(path: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !path.exists() {
+            assert!(std::time::Instant::now() < deadline, "{path:?} never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// This test binary again, running only the test `name`, as a child in
+    /// `role` on the log at `log`.
+    fn spawn_child(name: &str, role: &str, log: &Path, signal: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1", "--quiet"])
+            .env(CHILD_ROLE, role)
+            .env(CHILD_LOG, log)
+            .env(CHILD_SIGNAL, signal)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// core-storage-3: eight handles on one file, each on its own thread,
+    /// append at once. The tail read and the append were serialised per
+    /// handle only, so two handles could link to the same tail and fork the
+    /// chain (a false "log modified" at every start); the sidecar lock now
+    /// spans the rotation check, the tail read, the write and the fsync.
+    #[test]
+    fn concurrent_handles_never_fork_the_chain() {
+        const THREADS: usize = 8;
+        const EACH: usize = 100;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let start = Arc::new(std::sync::Barrier::new(THREADS));
+        let writers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (path, start) = (path.clone(), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    let log = SessionLog::new(path);
+                    start.wait();
+                    for _ in 0..EACH {
+                        log.append(&SessionRecord::now(SessionEvent::GrantChanged))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let rep = SessionLog::new(&path).verify_links().unwrap();
+        assert_eq!(rep.status, ChainStatus::MissingHead, "{rep:?}");
+        assert_eq!(rep.lines, THREADS * EACH);
+    }
+
+    /// core-storage-3, across processes: two children of this test binary
+    /// and this process append to one log at once (a window host beside a
+    /// command-line `connect` in the same home), and the chain stays one.
+    #[test]
+    fn two_processes_never_fork_the_chain() {
+        if ran_as_child() {
+            return;
+        }
+        let name = "session_log::tests::two_processes_never_fork_the_chain";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let go = dir.path().join("go");
+        let mut children: Vec<_> = (0..2)
+            .map(|_| spawn_child(name, "append", &path, &go))
+            .collect();
+        std::fs::write(&go, b"go").unwrap();
+        let log = SessionLog::new(&path);
+        for _ in 0..CHILD_APPENDS {
+            log.append(&SessionRecord::now(SessionEvent::GrantRevoked))
+                .unwrap();
+        }
+        for child in &mut children {
+            assert!(child.wait().unwrap().success(), "a child failed");
+        }
+        let rep = log.verify_links().unwrap();
+        assert_eq!(rep.status, ChainStatus::MissingHead, "{rep:?}");
+        assert_eq!(rep.lines, 3 * CHILD_APPENDS);
+    }
+
+    /// core-storage-3: a holder that never lets go (stopped with Ctrl+Z)
+    /// bounds the wait: the append fails after [`APPEND_LOCK_WAIT`] and
+    /// writes nothing, and the next one of that handle gives up after
+    /// [`STALLED_LOCK_WAIT`] instead of waiting the whole time again.
+    /// Readers take no lock and read on meanwhile. A holder that dies (here
+    /// killed) frees the log for the next append, and the chain is whole.
+    #[test]
+    fn a_stopped_holder_bounds_the_wait_and_a_dead_one_frees_the_log() {
+        if ran_as_child() {
+            return;
+        }
+        let name =
+            "session_log::tests::a_stopped_holder_bounds_the_wait_and_a_dead_one_frees_the_log";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let held = dir.path().join("held");
+        let log = SessionLog::new(&path);
+        let first = SessionRecord::now(SessionEvent::PairAccepted);
+        log.append(&first).unwrap();
+        let mut holder = spawn_child(name, "hold", &path, &held);
+        wait_for(&held);
+        let record = SessionRecord::now(SessionEvent::GrantChanged);
+        let t = std::time::Instant::now();
+        let refused = log.append(&record);
+        let waited = t.elapsed();
+        assert!(refused.is_err(), "appended while another holds the lock");
+        assert!(
+            waited >= APPEND_LOCK_WAIT
+                && waited < APPEND_LOCK_WAIT + std::time::Duration::from_secs(3),
+            "{waited:?}"
+        );
+        let t = std::time::Instant::now();
+        assert!(log.append(&record).is_err(), "still held");
+        let waited = t.elapsed();
+        assert!(
+            waited >= STALLED_LOCK_WAIT && waited < APPEND_LOCK_WAIT / 2,
+            "{waited:?}"
+        );
+        assert_eq!(log.read_all().unwrap(), vec![first.clone()], "readers read");
+        assert_eq!(log.verify_links().unwrap().status, ChainStatus::MissingHead);
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        log.append(&record).expect("a dead holder frees the log");
+        assert_eq!(log.read_all().unwrap(), vec![first, record]);
+        let rep = log.verify_links().unwrap();
+        assert_eq!(rep.status, ChainStatus::MissingHead, "{rep:?}");
+    }
+
+    /// core-storage-3: the lock file is this user's only, and a link in its
+    /// place is refused, never followed: the append fails, and the link's
+    /// target is neither created nor touched.
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_private_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let log = SessionLog::new(dir.path().join("sessions.log"));
+        log.append(&SessionRecord::now(SessionEvent::PairAccepted))
+            .unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&log.lock_path()), 0o600);
+        // one an earlier writer left readable is made private
+        std::fs::set_permissions(log.lock_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let record = SessionRecord::now(SessionEvent::GrantChanged);
+        log.append(&record).unwrap();
+        assert_eq!(mode(&log.lock_path()), 0o600);
+        for existing in [false, true] {
+            std::fs::remove_file(log.lock_path()).unwrap();
+            let target = dir.path().join(format!("elsewhere-{existing}"));
+            if existing {
+                std::fs::write(&target, b"untouched").unwrap();
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            std::os::unix::fs::symlink(&target, log.lock_path()).unwrap();
+            assert!(log.append(&record).is_err(), "a link is refused");
+            if existing {
+                assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+                assert_eq!(mode(&target), 0o644, "its mode is not changed");
+            } else {
+                assert!(!target.exists(), "nothing is created through a link");
+            }
+        }
+        std::fs::remove_file(log.lock_path()).unwrap();
+        log.append(&record).expect("a new lock file");
+        assert_eq!(log.verify_links().unwrap().lines, 3);
+    }
+
+    /// core-storage-3: a rotation that finds a file another writer already
+    /// renamed (a published build, which takes no lock) goes on; another
+    /// failure is still one.
+    #[test]
+    fn a_rename_another_writer_already_did_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("sessions.log");
+        rename_unless_gone(&gone, &dir.path().join("sessions.log.1")).unwrap();
+        std::fs::create_dir(dir.path().join("a-folder")).unwrap();
+        std::fs::write(dir.path().join("a-folder").join("x"), b"x").unwrap();
+        std::fs::write(&gone, b"x").unwrap();
+        assert!(
+            rename_unless_gone(&gone, &dir.path().join("a-folder")).is_err(),
+            "another failure is still one"
+        );
     }
 }
