@@ -117,13 +117,13 @@ say in your report which program you used.
    a few minutes later. **Before the Linux computer connects, look at the
    Windows console:** it must show `Tornect ID: …`, and it must not show
    `warning: stdin is not a terminal, so this host answers pings only: …`. If
-   it shows that warning, or nothing at all, the host cannot ask its questions
-   and refuses every pairing as if you had said no: press Ctrl-C there and do
-   not run steps 6 and 7 on Windows' command line. Each connect would count as
-   a refusal, and three refusals ban the Linux computer on that host for an
-   hour or more, in the window too. Go on with step 8 and use the window
-   instead (Home › **Copy ID** gives the Windows computer's ID).
-   <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 4: a host that cannot ask no longer counts a refusal ("nobody was asked"); the check of the console before connecting still holds -->
+   it shows that warning, or nothing at all, the host cannot ask its questions:
+   it answers every pairing and session request as unanswered (the Linux
+   computer reads "Nobody answered the pairing request on the host in time."),
+   so nothing can pair with it, though nothing is counted toward a ban either.
+   Press Ctrl-C there and do not run steps 6 and 7 on Windows' command line.
+   Go on with step 8 and use the window instead (Home › **Copy ID** gives the
+   Windows computer's ID).
    From now on Windows may ask whether Tornect may use your networks; when it
    asks has not yet been seen with Tornect. Allowing needs an administrator;
    do not cancel it (*Direct connections*, "Firewalls and routers"), and take
@@ -145,17 +145,19 @@ say in your report which program you used.
    asks "Did it show 123 456? Type `yes` only if the codes matched (50 s):":
    type `yes` there too. If the codes differ, answer anything else on both
    sides and stop: that is a finding to report. If the Windows console shows
-   no `PAIRING REQUEST` within a minute, do not try again: each attempt can
-   count as a refusal. Stop the host with Ctrl-C, pair from the window instead
-   (step 8), and report it. A device has 3 pairing attempts, then one every
-   100 s, and three refused pairings ban it for an hour (the time doubles with
-   each further refusal, up to 24 hours), so do not refuse a device of your
-   own three times. No command lifts a ban: to lift one, close Tornect on the
-   host, open `trusted-devices.toml` in the `state` folder that
-   `tornect doctor` lists under `directories:` (`~/.local/share/tornect/` on
-   Linux, `%LOCALAPPDATA%\Tornect\` on Windows), and delete every `[[bans]]`
-   block (they concern only devices that are not paired).
-   <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: a pairing nobody was asked about no longer counts toward the ban, and a command lifts temporary refusals: name it in place of the editing of trusted-devices.toml -->
+   no `PAIRING REQUEST` within a minute, do not try again: each try draws on
+   the device's pairing limit. Stop the host with Ctrl-C, pair from
+   the window instead (step 8), and report it. A device has 3 pairing
+   attempts, then one every 100 s, and three pairings refused by a person ban
+   it for an hour (the time doubles with each further refusal, up to 24
+   hours), so do not refuse a device of your own three times; a request
+   nobody was asked about never counts. To lift a ban, stop the host (Ctrl-C,
+   or quit the window), then run on that computer
+   `./tornect devices --clear-refusals all` or
+   `start /wait tornect.exe devices --clear-refusals all`. The other computer
+   can then ask again, and is paired only if the codes match and you say yes.
+   In a home with unattended access the command needs the home's log key to
+   be readable; otherwise it refuses and changes nothing.
 7. **A session with the test card.** Right after the pairing, the Linux
    terminal prints `asking for a session; the host's user has to accept it
    (up to 110 s)...`, and the Windows console asks
@@ -186,7 +188,6 @@ say in your report which program you used.
    turn, paste the other computer's ID into the Connect field and press
    Connect; the sharing side answers Deny, View only or Allow control, and the
    picture opens in its own window.
-   <!-- @@TODO-GROUPS@@ linux-host-1, item 1: a locked GNOME host gets its own reason, which the viewer names -->
 9. **The route, and what it means.** The command-line viewer prints
    `ROUTE direct lan` (the same local network), `ROUTE direct internet`
    (across the internet; `ipv6` after it over IPv6) or `ROUTE tor <reason>`;
@@ -348,7 +349,6 @@ with earlier code; since the desktop-portal library was updated on
 **Keep a GNOME host unlocked while it shares.** When its screen is locked, a
 session fails, and the other computer is told only that screen capture failed,
 with no hint to unlock this computer (read from the code; not seen live).
-<!-- @@TODO-GROUPS@@ linux-host-1, item 1: a locked GNOME host gets its own reason, which the viewer names -->
 
 ## Windows
 
@@ -656,8 +656,11 @@ input, chat, clipboard text and files then go over that connection, which is
 encrypted (QUIC, each computer checking the other's key). Tor still finds the
 other computer, checks who it is and carries the question, and the two
 computers exchange their addresses over Tor only after the accept. When no
-direct path is ready within 4 seconds, the session goes over Tor as before.
-<!-- @@TODO-GROUPS@@ r2-host-cli-1, item 2: the default punch window goes from 4 s to 8 s; write "within 8 seconds" -->
+direct path is ready within 8 seconds, the session goes over Tor as before.
+A `config.toml` written by `v0.1.0-slice.2` holds `punch_timeout_ms = 4000`;
+this version reads exactly 4000 as the new 8 s default, and writes 8000
+the next time it saves its settings. To keep a short window on purpose, set
+another value (for example 3999).
 `tornect connect` prints which way the picture went: `ROUTE direct lan` or
 `ROUTE direct internet` (each with `ipv6` after it over IPv6), or `ROUTE tor
 <reason>`; `tornect host` prints `SESSION ROUTE <session> lan`, `direct` or
@@ -677,8 +680,9 @@ paired, learns nothing. Two other parties take part:
   That server sees this computer's IP address and when a session starts, never
   which computer it connects to (when both computers use the same list, as with
   the default) and never the picture. Tornect looks these servers' names up
-  once Tor is connected and every 10 minutes, so the DNS resolver this computer
-  uses can tell that Tornect runs with direct connections on.
+  once Tor is connected and every 10 minutes (while none has answered, every
+  30 to 60 s and at the start of each session), so the DNS resolver this
+  computer uses can tell that Tornect runs with direct connections on.
 - **This network's router.** Each computer asks its router (PCP or NAT-PMP
   first, UPnP otherwise) to open one UDP port for the session. A UPnP opening
   shows as "Tornect" in the router's settings; Tornect's PCP and NAT-PMP
@@ -1014,16 +1018,12 @@ release notes of this pre-release list each run with its date:
 - With Automatic, two starts in a row of Tor that needed a bridge keep later
   sessions on Tor until `tornect --bridges off tor-check` (*Where Tor is
   blocked*).
-- Three refused pairings ban a device for an hour or more. No command lifts
-  a ban: to lift one, close Tornect on the host, open `trusted-devices.toml`
-  in the `state` folder that `tornect doctor` lists under `directories:`
-  (`~/.local/share/tornect/` on Linux, `%LOCALAPPDATA%\Tornect\` on Windows),
-  and delete every `[[bans]]` block (they concern only devices that are not
-  paired). A host that cannot ask (no terminal) refuses pairings as if a
-  person had said no, and so does a pairing request the window takes away
-  (step 5 of *Testing between two computers* says how to tell, on Windows,
-  whether the host can ask).
-  <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: "nobody was asked" no longer counts as a refusal, and a command lifts temporary refusals: name it in place of the editing of trusted-devices.toml -->
+- Three pairings refused by a person ban a device for an hour or more; a
+  request nobody was asked about, or one the window takes away, never counts.
+  `tornect devices --clear-refusals all` lifts bans while no host runs (step 6
+  of *Testing between two computers*). A host that cannot ask (no terminal)
+  answers every pairing as unanswered, so nothing can pair with it (step 5
+  says how to tell, on Windows, whether the host can ask).
 - On Windows, the program may be stopped by SmartScreen or Smart App Control,
   and a console window titled `lyrebird.exe` may open when bridges are used
   (*Windows*).

@@ -4837,6 +4837,1192 @@
    ],
    "read": "The source diff of serde_json 1.0.154 to 1.0.157 in the registry, in full. ignore_value and MapKey::deserialize_bool in both versions. The arbitrary_precision gating in number.rs. Every serde_json call in the lane-e tree. session_log.rs around 920-935 and 1465-1495. main.rs id_output, id_json and the two id tests. The JSON formatter in tracing-subscriber 0.3.23 (json.rs 160-200, 395-440). The persisted Arti types' map fields (pareto.rs, guard.rs, sample.rs, guardmgr lib.rs, hsservice ipt_set.rs and pow/v1.rs) and the serde_json lines of tor-dirmgr sqlite.rs. The xtask tests that read DEPENDENCIES.md and Cargo.lock. Both CI workflows (fuzz and deny steps). The author's diff to DEPENDENCIES.md and VERIFICATION.md, and §5-8 of the research note. The author's logs: test-core, test-app, clippy, winlint, doc, checks-summary, the cargo-deny logs from before and after the change, and the advisory logs. Git log and status of lane-e, and the serde_json version locked by tag v0.1.0-slice.2 (1.0.151).",
    "not_read": "The 1.0.155 and 1.0.156 crates on their own (only 1.0.154 to 1.0.157 was diffed). The tor-persist load_store.rs body and the full Deserialize code of GuardSets, VanguardSets and the hsservice StateRecord, beyond their map fields. The tor-dirmgr ProtoStatuses type. §1-4 of the research note. The CI run 48030430038 log itself (I relied on the author's local logs). docs/notes/decisions.md and docs/audit. No full gate, no tests of the other workspace crates, no live Tor run, no fuzz build. Scratch files are left only under /home/mx/Tornect/target/tmp/research/serde-json/refute/ and the two logs /home/mx/Tornect/target/tmp/logs/serde-json-refute-*.log; the lane-e tree is clean (git status empty)."
+  },
+  "fix:r2-host-cli-1": {
+   "start": "f94d20d81e0a1240a3c652f2e8a01d7ea5d007f8",
+   "head": "0418d5cf4c0926961f79a4521da4d13c02ad7841",
+   "outcomes": [
+    {
+     "id": "premortem-e2e-8",
+     "outcome": "fixed",
+     "commits": [
+      "6b786574"
+     ],
+     "test": "gather::tests::{a_round_in_which_no_name_answered_leaves_the_cache_cold, a_cold_cache_is_retried_within_a_minute, the_refresh_retries_a_round_that_answered_nothing, after_a_refresh_round_a_session_looks_no_name_up}. I took the fix out with the earlier author's revert123.py: the refreshed flag was set after every round, round_delay always used refresh_delay, and no_name was never counted. All four tests failed. Failing lines: 'gather/tests.rs:1314: nothing answered: still cold'; 'gather/tests.rs:1344: left: 540s right: 30s'; 'gather/tests.rs:1376: the first round answered nothing'; 'gather/tests.rs:1517: assertion failed: finding premortem-e2e-8 left: 0 right: 3'. With the fix restored they pass.",
+     "notes": "The previous author committed this; I read it and ran its tests. The cache counts as refreshed only after a round in which a name answered, or a round that listed no names. A cold cache is retried after 30 to 60 s (DNS_RETRY 45 s, jitter 15 s, drawn per round), so a network that drops DNS cannot make the host retry faster than that. A session-time lookup still runs, bounded by DNS_TIMEOUT, while the cache is cold. stun_no_name is a count in the give-up line and in PathCounts, which is #[serde(default)]; the slice.2 reader neither has PathCounts nor denies unknown fields."
+    },
+    {
+     "id": "premortem-e2e-10",
+     "outcome": "fixed",
+     "commits": [
+      "aa7db050",
+      "ae3b8a1a",
+      "e658529c"
+     ],
+     "test": "config::tests::the_direct_knobs_are_validated, direct::tests::the_punch_timeout_is_kept_within_its_bounds_and_settings_are_shared, direct::viewer::tests::late_candidates_are_the_ones_that_left_no_time_to_punch, tests::direct_path::late_host_candidates_are_waited_for_and_named_late. With punch_timeout_ms set back to 4000 and late_candidates forced to false, all failed: 'config.rs:1566 finding premortem-e2e-10 left: 4000 right: 8000'; 'direct.rs:473 left: 4s right: 8s'; 'viewer.rs:1064 PunchTiming { ..., late_candidates: false }'; 'direct_path.rs:1377 Fallback(HostSilent) left: 4s right: 8s'. All pass with the fix.",
+     "notes": "The previous author committed aa7db050; I read it and ran its tests. Nothing else derives from the old 4 s. HOST_DIRECT_LINGER is a fixed 20 s, above the 10 s cap. MEDIA_BIND_WAIT and the orphan timer do not use the punch window. A peer cannot make the host wait longer: the host's linger does not depend on the viewer's setting. Nothing new travels; the TOR_FALLBACK reasons are unchanged. ae3b8a1a corrects the comment on the direct_path tests' PUNCH constant: it is a fixed 4 s, the old default, and those tests still pass it explicitly. e658529c fixes a rustdoc -D warnings failure that aa7db050 introduced (a public doc linked to the private LATE_MARGIN), which the end-of-run doc step found."
+    },
+    {
+     "id": "premortem-e2e-7",
+     "outcome": "partly",
+     "commits": [
+      "f94d20d8",
+      "50a69d84"
+     ],
+     "test": "fsm::tests::a_devices_new_request_replaces_its_own_vanished_session and a_replacing_request_is_still_asked_and_can_be_refused. With replace_own_session taken out of the attended path, both failed: 'tests.rs:2540 called Result::unwrap() on an Err value: SessionRejected { reject: SessionReject { reason: 3 (BUSY) ...' and 'tests.rs:950 session rejected (BUSY)'. tor_cmd::tests::a_busy_session_refusal_says_what_it_can_be gained an assertion that no two spaces follow each other. Before 50a69d84 it failed with: 'one space between words: \"The host is busy: a session with another device is live there, or                              it was asked too often...\"'.",
+     "notes": "The previous author committed f94d20d8; I read it and ran its tests. For an attended request: the request is signed and passes the session limiter. If every live session belongs to that same device and none is reserved, the host ends those sessions with BYE{REPLACED}. It waits up to REPLACE_WAIT (3 s) for the old session's own end (its sink on_end, media, indicator and sessions.log end line), then asks the person as for any request; a refusal starts nothing. Another device's request, a reservation in progress, or a slower end still gets BUSY. f94d20d8 shipped a broken client BUSY text: a string literal split over two lines without a backslash, which put about 30 spaces in the middle of the sentence. 50a69d84 fixes it. Open: the old brief asked for the same replacement for an UNATTENDED request ('the unattended checks for an unattended one'). An unattended request from the same device still gets SESSION_ACTIVE (crates/tornect-signal/src/unattended.rs, the ctx.activity.session_live() check after the PAKE). A vanished unattended viewer therefore still blocks its own reconnect for up to 90 s. I did not build that: it needs a replacement hook in UnattendedContext and an unattended live-session fixture. An unattended session of the same device IS replaced by that device's attended request, and only after the person answers the new question does anything start."
+    },
+    {
+     "id": "app-cli-host-1",
+     "outcome": "fixed",
+     "commits": [
+      "99407da9",
+      "913d7958"
+     ],
+     "test": "fsm::tests::a_host_that_cannot_ask_refuses_as_nobody_and_bans_no_one; prompt::tests::{consent_says_nobody_answered_when_the_terminal_is_gone, questions_held_to_their_time_out_are_counted_as_nobodys, the_no_terminal_line_names_the_stream}; fsm::tests::a_pairing_that_asked_is_not_counted_as_abandoned (updated). With revert4.py (AutoDeny back to Reject/Deny, NotAsked and Withdrawn handled as refusals, time-out counted as answered, no in-flight-cap clause in starved(), no ARM_AFTER skip, a fixed start line), all failed: 'fsm/tests.rs:4063 attempt 0 left: 1 (DENIED) right: 2 (TIMEOUT)'; 'prompt.rs:1022 left: Deny right: NotAsked'; 'prompt.rs:1145 left: 8 right: 1' (all eight queued pairing questions shown); 'prompt.rs:1177 warning: stdin is not a terminal ...' for the stderr case; 'fsm/tests.rs:4365 left: Some(1) right: Some(2)'. All pass with the fix.",
+     "notes": "Kept the earlier author's draft for the eight files, after reading it part by part; I did not restore those files, following the orchestrator's note. No hunk was discarded. Changes: I moved its session-BUSY whitespace fix into its own commit (50a69d84, item 3). The draft never ran the whole suite: dispatch::tests::a_hello_stream_runs_the_handshake_over_the_replay still expected DENIED from the headless host and failed in my full run. 913d7958 changes it to TIMEOUT. Design: PairDecision and SessionDecision gain NotAsked and Withdrawn, which are local enums and never travel. Neither ever calls record_reject. Both are logged as pair_rejected or session_denied with detail NOT_ASKED or WITHDRAWN; the slice.2 reader keeps detail as a free string. The requester gets existing codes: TIMEOUT or POPUP_TIMEOUT for NotAsked, BUSY for Withdrawn. No line is written twice: a NotAsked pairing writes its own line, and the admission's drop only counts it (stage Asked), with no PAIR_ABANDONED line. Re-check case: I took the proposal 'count a time-out of a key the host does not pin as unanswered'. HelloAdmission exists only for unpinned keys, so pinned re-pairs are unaffected. Also: the terminal skips a question whose turn comes within ARM_AFTER of its deadline, and starved() also reports while in_flight >= max_in_flight. The window host is not affected by the queue, because GuiConsent pushes every sheet into the model at once with no lock. Its time-outs also count as unanswered now, which there means the owner did not answer; that is still nobody's answer and still never a ban. A person's refusal is unchanged: DENIED, counted (a_withdrawn_card_bans_no_one_and_a_refusal_still_counts). The start line names stdin, stderr or both."
+    },
+    {
+     "id": "app-ui-consent-2",
+     "outcome": "fixed",
+     "commits": [
+      "99407da9"
+     ],
+     "test": "ui::consent::tests::{a_kill_withdraws_an_open_popup, a_session_start_withdraws_open_popups}; fsm::tests::a_withdrawn_card_bans_no_one_and_a_refusal_still_counts; tor_cmd::tests::a_busy_pairing_refusal_names_a_withdrawn_request. With revert4.py: 'ui/consent.rs:977 left: Deny right: Withdrawn'; 'ui/consent.rs:1028 left: Deny right: Withdrawn'; 'fsm/tests.rs:4133 left: 1 (DENIED) right: 3 (BUSY)'; 'tor_cmd.rs:2899 The host is in a session; try again when it has ended.: pairing rejected (BUSY)'. All pass with the fix.",
+     "notes": "Same commit and design as app-cli-host-1. A window sheet withdrawn by a kill or by another session going live returns Withdrawn, and a failed word or screen derivation returns NotAsked. Neither is counted toward a ban. Popups::answer_session now marks 'accepted' only for an Allow answer. Nothing is ever accepted automatically: both new variants map to a refusal path."
+    },
+    {
+     "id": "premortem-e2e-6",
+     "outcome": "fixed",
+     "commits": [
+      "e2053872",
+      "6e1a4739",
+      "0418d5cf"
+     ],
+     "test": "fsm::tests::a_ban_is_told_once_and_then_once_an_hour; trusted::tests::refusals_are_cleared_for_one_peer_or_all; refusals::tests::{one_devices_refusals_are_cleared_and_logged, all_clears_every_record_and_a_wrong_name_changes_nothing, a_running_host_keeps_its_refusals}; tor_cmd::tests::each_pairing_refusal_says_what_it_is (extended). With the WARN lines put back to info/debug, clear_refusals removing nothing and the BANNED text without its last sentence, all six failed: 'fsm/tests.rs:3720 left: 3 right: 4' (no WARN line); 'trusted.rs:692 left: 0 right: 1'; 'refusals.rs:192 [\"No device is refused ... nothing to clear.\"]'; 'refusals.rs:229 left: 1 right: 3'; 'refusals.rs:258 left: 1 right: 3'; 'tor_cmd.rs:2870 ... for an hour or more.: pairing rejected (BANNED)'. All pass with the fix.",
+     "notes": "The earlier author left an untracked, unwired draft, apps/tornect/src/refusals.rs, which the orchestrator did not mention. I kept it after review, wired it in and wrote what it was missing: TrustedDevices::clear_refusals in tornect-core trusted.rs, the clap flag and dispatch in main.rs, and the host-side WARN. Command name: tornect devices --clear-refusals <fingerprint|ID|all>. `devices` is a listing command with flags only and no subcommands, so a flag fits it with the smallest change to main.rs. The name follows the audit reviewer's proposal, conflicts with --json, and keeps `tornect devices --json` unchanged. What it does: it grants nothing and pins nothing; pairing still needs the code comparison and someone's yes. It refuses while a host (terminal or window) holds the host lock, and holds that lock while it works. It writes one pair_rejected line per device with detail REFUSALS_CLEARED and by:cli. That kind is known to the slice.2 reader, which skips lines of an unknown kind as malformed. Host logging: the ban's start is now WARN. A banned device that keeps asking gets at most one WARN line per device per hour (PairingPolicy::ban_note_due, BAN_NOTE_EVERY 3600 s, at most MAX_BAN_RECORDS keys tracked); every other refused attempt stays at DEBUG. The device is named only by the redacted peer field. The sessions.log BANNED record stays aggregated. 6e1a4739 updates what_a_stranger_repeats_is_logged_below_info, which my change made fail in the whole run: 3 DEBUG lines plus 1 WARN line instead of 4 DEBUG lines. 0418d5cf fixes a rustdoc private-link error. The client's BANNED text (already its own since round 1) now ends with 'Ask the person there: they can lift it.' RATE_LIMITED and IN_FLIGHT keep their texts. Runtime demo with the built binary on /home/mx/Tornect/target/tornect-test/r2-host-cli-1-clear and two hand-written ban records: a wrong fingerprint printed the two fingerprints and exited 1; 'all' printed 'Cleared the pairing refusals of 2 device(s); ...' and wrote two chained pair_rejected/REFUSALS_CLEARED/by:cli lines; a second 'all' printed 'nothing to clear'; the file then read 'devices = [] bans = []'."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "README.md",
+     "change": "Line 138: replace \"no direct path within 4 s → the session stays on the Tor circuit\" with \"no direct path within 8 s → the session stays on the Tor circuit\"."
+    },
+    {
+     "file": "README.md",
+     "change": "In the pairing or troubleshooting section, add: \"If this computer refused a device's pairing requests three times, it refuses that device for an hour, and longer after further refusals. To lift that sooner, quit Tornect's window or stop `tornect host`, then run `tornect devices --clear-refusals all` (or give the device's fingerprint instead of `all`). The device can then ask again, and it is paired only if the codes match and you say yes.\""
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-79, point (2): replace \"(default 4000; `Config::validate` refuses values outside 1000 to 10000)\" with \"(default 8000 since v0.1.0-slice.3, finding premortem-e2e-10, a decision the orchestrator made for the owner; 4000 until slice.2, which two Tor one-way trips, the host's gathering and the probes could use up on a slow circuit; `Config::validate` refuses values outside 1000 to 10000)\". Append to M1-79: \"**Amended 2026-12-08 (premortem-e2e-10):** a session that cannot connect directly now falls back to Tor after up to 8 s instead of 4 s. The viewer's give-up line carries tor_trip_ms, host_candidates_ms, srflx_in and late_candidates (durations and flags only; late_candidates is set when the window ran out without a path and the host's server-reflexive candidate, or without one its first candidates, came within 1.5 s of the window's end). Nothing new travels.\""
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-13: append \"**Amended 2026-12-08 (premortem-e2e-7, a rule the orchestrator decided for the owner):** an attended SESSION_REQUEST that is signed by the device's key and admitted by the session limiter, from the device whose sessions are the only live ones (none reserved), ends those sessions with BYE{REPLACED} (KillSwitch::replace_device). It waits up to REPLACE_WAIT (3 s) for the host to be free, then asks the person as for any request; a refusal starts nothing. Another device's request, a reservation in progress, or an end slower than 3 s keep BUSY. An unattended request of that device is still answered SESSION_ACTIVE, so a vanished unattended viewer still waits out ESTABLISHED_IDLE (90 s).\""
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-9: append \"**Amended 2026-12-08 (app-cli-host-1, app-ui-consent-2, the re-check of the follow-ups):** a question no person answered is not a refusal. This covers a host without a terminal (AutoDeny), a terminal question that could not be put, a window sheet withdrawn by a kill or by another session going live, and a failed device-word derivation. These are PairDecision::NotAsked or ::Withdrawn (SessionDecision likewise). They never count toward the ban. They are logged as pair_rejected or session_denied with the detail NOT_ASKED or WITHDRAWN, and answered TIMEOUT or POPUP_TIMEOUT (not asked) or BUSY (withdrawn). A popup time-out of a key the host does not pin still never feeds the ban, but it counts as unanswered for PairingPolicy::starved: the terminal shows one question at a time, so such a card may never have come up, and the terminal now skips a question whose turn comes within ARM_AFTER of its end. starved() also reports while the in-flight cap (8) is full and such attempts are recent. Only a person's Deny counts, as before. **Amended 2026-12-08 (premortem-e2e-6):** `tornect devices --clear-refusals <fingerprint|ID|all>` removes a key's ban record, both its temp_ban_until and its reject_count. It runs only while no host holds the home's host lock and writes pair_rejected/REFUSALS_CLEARED by cli to sessions.log. The host logs a ban at WARN when it begins, then at most once per device per hour while that device keeps asking (BAN_NOTE_EVERY); the per-attempt line stays at DEBUG.\""
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Mark premortem-e2e-8, premortem-e2e-10, app-cli-host-1, app-ui-consent-2 and premortem-e2e-6 as fixed on fix/slice3-a (commits 6b786574, aa7db050+ae3b8a1a+e658529c, 99407da9+913d7958, e2053872+6e1a4739+0418d5cf). Mark premortem-e2e-7 as partly fixed (f94d20d8, 50a69d84): an attended request replaces the same device's live session; an unattended request still gets SESSION_ACTIVE."
+    }
+   ],
+   "behaviour_changes": "Viewer: the default punch window is 8 s instead of 4 s, so a session that cannot connect directly moves to Tor after up to 8 s. The viewer's give-up log line gains tor_trip_ms, host_candidates_ms, srflx_in, late_candidates and stun_no_name; the host's sessions.log path counts gain the optional stun_no_name. A STUN-name round in which no name answered is retried after 30 to 60 s instead of 9 to 11 minutes, and sessions still look names up while the cache is cold. Host, sessions: a device asking for an attended session while only its own session is live ends that session (the old viewer receives BYE{REPLACED}, and its end is logged as usual), and the person is then asked about the new request. The client text for a session BUSY now reads 'The host is busy: a session with another device is live there, or it was asked too often; try again later.' Host with no terminal (stdin or stderr not a terminal): at start it prints a warning that names which stream is not a terminal. It answers pairing with PAIR_REJECT{TIMEOUT} instead of DENIED, and sessions with SESSION_REJECT{POPUP_TIMEOUT} instead of DENIED. It no longer counts these toward a temporary ban, and logs pair_rejected/session_denied with detail NOT_ASKED. Window host: a sheet withdrawn by a kill or by another session going live answers BUSY instead of DENIED, logs detail WITHDRAWN, and never counts toward a ban. The client text for a pairing BUSY now says the request may have been taken down before anyone answered. Terminal host: of several pairing questions queued at once, one whose turn comes too late to be answered is not shown. A pairing time-out of an unpinned key counts toward the 'pairing is being refused' state, which now also appears while all 8 pairing slots are held. Bans: a new command, `tornect devices --clear-refusals <fingerprint|ID|all>`, refuses while a host runs and writes pair_rejected/REFUSALS_CLEARED by cli lines to sessions.log. The host writes a WARN line (stderr and the log file, device redacted) when a ban begins, and at most once per device per hour while a banned device keeps asking. The client text for BANNED ends with 'Ask the person there: they can lift it.' Nothing new travels on the wire; all reason codes are existing ones.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast (at 6e1a4739; log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-full2.log)",
+     "result": "sumtests: 3046 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets). An earlier full run at ae3b8a1a found 2 failures: dispatch::tests::a_hello_stream_runs_the_handshake_over_the_replay ('pairing rejected (TIMEOUT)') and fsm::tests::what_a_stranger_repeats_is_logged_below_info ('left: 3 right: 4'). Both were real expectation changes from items 4 and 5, fixed in 913d7958 and 6e1a4739. No test failed in the whole run and then passed alone."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (at 6e1a4739)",
+     "result": "exit 0; '    Finished `dev` profile [optimized] target(s) in 1m 58s'"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "At 6e1a4739 it failed: 'public documentation for `ban_note_due` links to private item `MAX_BAN_NOTES`' and 'public documentation for `late_candidates` links to private item `LATE_MARGIN`'. After e658529c and 0418d5cf, at HEAD 0418d5cf: exit 0, 'Finished `dev` profile [optimized] target(s) in 1m 05s / Generated .../doc/tornect/index.html and 11 other files'."
+    },
+    {
+     "command": "clippy --workspace --all-targets -D warnings and fmt --check (the pre-commit hook, run by /home/mx/Tornect/target/tools/locked git commit for every commit)",
+     "result": "Passed for all 8 commits of this session (for example 'Finished `dev` profile [optimized] target(s) in 2m 05s'). One commit attempt failed clippy (unused_qualifications in a test); I fixed it before committing."
+    },
+    {
+     "command": "Fix taken out, its tests run: revert123.py + revert4.py, then filtered tests (logs r2-host-cli-1-revert1.log, -revert2.log), then revert5.py (r2-host-cli-1-revert5.log)",
+     "result": "Every listed test of items 1 to 5 failed with the fix taken out (failing lines are in outcomes) and passed with it restored (r2-host-cli-1-draft1.log, -item5.log). Exceptions: the_give_up_line_carries_the_links_counts_only and a_refresh_round_replaces_keeps_and_forgets pass either way, because they check field presence and a pre-existing case."
+    },
+    {
+     "command": "/home/mx/Tornect/target/wt-target/lane-a/debug/tornect devices --clear-refusals {0000-0000-0000-0000 | all | all} with TORNECT_HOME=/home/mx/Tornect/target/tornect-test/r2-host-cli-1-clear",
+     "result": "Wrong name: exit 1, listing '4bb0-6f8e-4e3a-7715  (3 refusal(s) counted; refused for about 60 more min)' and '8c0c-c17a-0494-2cc4  (1 refusal(s) counted; not refused now)'. 'all': exit 0, 'Cleared the pairing refusals of 2 device(s); ...', and two sessions.log lines {\"event\":\"pair_rejected\",...,\"detail\":\"REFUSALS_CLEARED\",\"by\":\"cli\"} chained by prev. A second 'all': 'No device is refused or has refusals counted here: nothing to clear.'"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "premortem-e2e-7, unattended half: an unattended SESSION_REQUEST from the device whose unattended or attended session is the only live one still gets SESSION_ACTIVE (crates/tornect-signal/src/unattended.rs, the ctx.activity.session_live() check after the PAKE). A vanished unattended viewer therefore still blocks its own reconnect until ESTABLISHED_IDLE (90 s). Building it needs a replacement hook in UnattendedContext, called after the PAKE succeeds, plus a test with a live unattended session.",
+    "The terminal host's per-handshake outcome line (apps/tornect/src/host.rs describe_outcome: 'pairing refused for device <fp> (BANNED)') is still printed for every refused attempt. That is app-cli-host-5, the shared line budget, which belongs to the next group (item 7). Item 5's WARN line itself is bounded to one per device per hour.",
+    "Working tree: the harness started this session with /home/mx/Tornect/target/wt/lane-d (branch fix/slice3-d) as its directory, while the task named lane-a. All work, builds and commits were in /home/mx/Tornect/target/wt/lane-a (fix/slice3-a), as the task says. I did not touch lane-d.",
+    "The earlier author's scratch files and my backups stay in /home/mx/Tornect/target/tmp/r2-host-cli-1/ (revert123.py, revert4.py, revert5.py, item4-draft/, item5-fixed/, backup-2126/). They can serve the second check.",
+    "No security-reviewer pass was run in this lane; the orchestrator's reviewers run afterwards."
+   ]
+  },
+  "review:r2-host-cli-1": {
+   "verdict": "CHANGES REQUESTED: 3 blocking findings (1 high, 2 medium) and 11 nonblocking. Read statically from a snapshot at 0418d5cf, which I removed afterwards. I built nothing and ran nothing. Items 4 (app-cli-host-1, app-ui-consent-2) and 1 (premortem-e2e-8) hold up: NotAsked and Withdrawn never accept anything and never reach record_reject, and a person's Reject is still DENIED and counted. Item 5's new command (premortem-e2e-6) writes an untagged line into sessions.log's keyed chain, which permanently breaks the log's tamper check (high). Item 3 (premortem-e2e-7) lets an attended request signed by the device key alone, with no password, end the same device's live unattended session before anyone answers; the plan replaces a password-authenticated session only after a successful PAKE (medium). Item 2's (premortem-e2e-10) new default never reaches installs whose config.toml the slice.2 window already wrote (medium, functional, not a security hole). Charter checklist, items 1 to 11: (1) consent gating PASS: fsm/host.rs:1570-1585, 1905 and 2257-2271 have no accept path, and the replacement path asks the person (1522-1546). (2) Envelope rules PASS / N/A: nothing new travels on the wire, and replacement needs the signature-verified SESSION_REQUEST (host.rs:1373). (3) Pairing PASS: the SAS is unchanged, only a person's Reject counts toward the ban (2272-2287), and bans stay persisted. (4) Unattended FAIL: see blocking #2. Per-attempt logging PASS. (5) Key material: no change, but refusals.rs never loads K_log (blocking #1). (6) Transport N/A. (7) Unsafe N/A: the range adds no unsafe. (8) Abuse/UX: the old session's end and its sessions.log line run through on_end (PASS from reading; a runtime check is requested); sessions.log integrity FAIL (#1). (9) Fuzz: no wire or decoder change; not run (requested). (10) Dependencies PASS: no Cargo or Cargo.lock change in 556a94ea..0418d5cf; cargo deny not run. (11) §B.8.16: Logs bullet FAIL (#1). Popups suppressed during remote sessions PASS: a question is shown only after the live entry is gone. Unattended rejects never feed the temp-ban PASS. The PAKE, store and client bullets are N/A for this range. Not read: the full bodies of the gather/direct_path/direct_nat tests, crates/tornect-signal/src/unattended.rs, the window's app.rs answer handlers beyond grep, and describe_outcome in host.rs.",
+   "blocking": [
+    {
+     "title": "HIGH: `tornect devices --clear-refusals` appends an untagged line to the keyed sessions.log chain, so its tamper check reports a break at every start from then on",
+     "file": "apps/tornect/src/refusals.rs, function clear (lines 64-72)",
+     "detail": "clear() writes through `SessionLog::new(paths.sessions_log())` and never calls `set_log_key`, so the line ends in \"tag\":null. Everywhere else, a sessions.log writer outside the host takes the log key first. ua_client.rs append_own (771-789) does `GrantStore::current_log_key(secrets)` then `log.set_log_key(key)`. The store holds its own lines while the keystore is locked precisely because untagged lines after the key epoch and past log_chain_head make `verify_chain` report Broken forever (unattended/store.rs:163-167). Scenario: (1) A home where unattended access was ever set up: the store and K_master exist, and every host line is tagged and recorded as the stored head. (2) The owner refuses a device three times, it is banned, the owner stops the host and runs `tornect devices --clear-refusals all`, as the proposed README text tells them to. (3) The command appends pair_rejected/REFUSALS_CLEARED untagged, after the stored head. (4) At the next `tornect host` or window start, GrantStore::verify_log runs verify_chain(head, epoch). session_log.rs walk returns Broken at that line: 'line beyond the stored head without a valid tag' (1453-1459), or 'untagged line after the chain started' (1439-1446). (5) verify_log advances the head only on Valid or MissingHead (store.rs:1349-1357), so the head stays behind. host.rs check_log (600-617) prints 'warning: sessions.log: log modified or truncated at line N' and the readiness row 'Session log intact' turns red (readiness.rs:294-307). That happens at every start until rotation discards the file, which can take up to 10 x 10 MiB of log. (6) walk() returns at the first break, so no line after it is ever tag-checked again. The §B.8.13 tamper evidence is off for everything written later, and the owner learns to ignore the red row. Neither the three refusals tests nor the demo run caught it: both used a home without an unattended store, where there is no key and therefore no tags.",
+     "fix": "Get K_log the way ua_client::append_own does: `GrantStore::current_log_key(&*FileSecretStore::open(paths.keys_dir())?)`, then `log.set_log_key(key)` before appending; better, call or share append_own. Read the key before changing trusted-devices.toml. If the keystore is locked (StoreLoadError::KeystoreLocked), refuse with a clear message and change nothing, rather than write an untagged line. Add a test that bootstraps a GrantStore in the temp home (as the unattended.rs tests do) so the log is tagged and has a head, runs clear(), then reopens the store and asserts that verify_log() is Valid with tagged_beyond_head == 1. It fails today."
+    },
+    {
+     "title": "MEDIUM: an attended request signed by the device key alone ends that device's live unattended session before anyone answers, against §B.8.6.4 and §B.3",
+     "file": "crates/tornect-signal/src/fsm/host.rs: LiveSessions::live_only_of (1031-1036), replace_own_session (666-680) called at 1522, kill.watch_replacement(device) at 1675 (armed for unattended sessions too)",
+     "detail": "live_only_of ignores LiveEntry.unattended, so an attended SESSION_REQUEST (device key only, no PAKE) whose device owns the only live session ends it with BYE{REPLACED} even when that session is unattended and was accepted after a successful PAKE. The plan pre-empts such a session only on 'a post-F2 success from a pk that already has a live session', and shows 'already connected from this device' on the host and both clients, 'the cheapest clone detector' (§B.8.6.4; also the §B.3 HelloVerified row: 'A live session ... from this pk ⇒ decided post-F2'). Under the new rule a request without the second factor does it, and the replacing question does not say that a live session was just ended. The proposed M1-13 amendment does not mention that it reaches unattended sessions. Scenario (T11, a copied device key without the password): (1) The owner has an unattended session from laptop D. (2) The attacker, holding a copy of D's key file, sends a signed attended SESSION_REQUEST. The session limiter admits it (6 per device per 5 min). (3) replace_device(D) ends the owner's session at once. (4) The host now asks 'D wants to connect'. A person at the host who just saw the owner's session end reads this as the owner reconnecting and clicks Allow, which gives the attacker an attended Control session with one factor. If nobody is there, the attacker repeats about every 50 s (the per-device budget) and the owner cannot keep an unattended session up. Before this change the request got BUSY and the owner's session went on. T11 accepts that a cloned key can lock its own grant; it does not cover ending live sessions or a pretext for the person at the host.",
+     "fix": "Preferred: an attended request replaces only the same device's attended live sessions. Pass the request kind into live_only_of and require `s.device == *device && !s.unattended` for every live entry. A live unattended session is then pre-empted only after a successful PAKE by its own grant, which is the open unattended half of the finding. Add a test: an attended request from D while D's unattended session is live gets BUSY, the session goes on, and no question is shown. Alternative, if the orchestrator keeps the cross-kind rule: record it as an explicit owner decision in M1-13 and in §B.8.6.4's wording, with the T11 reasoning, and make the replacing question (window sheet and terminal) say that this device's live session was just ended by this request (the §B.8.6.4 notice). Test that as well."
+    },
+    {
+     "title": "MEDIUM (functional, not security): the 8 s punch default never reaches installs whose config.toml slice.2 already wrote",
+     "file": "crates/tornect-core/src/config.rs: Network::default (538) and Network::migrate_defaults (545-562); Config::to_toml (905-909)",
+     "detail": "Config::save writes every field (toml::to_string_pretty of the whole Config), so any config.toml slice.2 wrote contains `punch_timeout_ms = 4000`. Slice.2's window writes it through save_settings when the person clicks OK on the one-time direct-path notice (SettingsChange::DirectNoticeSeen, ui/backend.rs at a141b29d around 684-702), at any settings change, and `tornect config init` writes it too. After upgrading, such a viewer keeps the 4 s window. premortem-e2e-10's scenario, a two-machine test whose fallbacks are artefacts of Tor latency, therefore remains on exactly the beta testers' upgraded machines, and the proposed README and M1-79 sentences ('now falls back to Tor after up to 8 s') are false there. The codebase already has the precedent for a changed default: migrate_defaults replaces OLD_DEFAULT_STUN on load (design §5.4 'Migration').",
+     "fix": "In Network::migrate_defaults (called by Config::load), replace a punch_timeout_ms of exactly 4000 (the old default) with 8000, so the next save writes the new value; any other value is the user's and stays. Add a config test: loading `[network]\\npunch_timeout_ms = 4000` gives 8000, and 5000 stays 5000. Say so in the M1-79 amendment. If the orchestrator rejects a migration, the minimum is a release-note and README line telling slice.2 users to delete the line or set 8000."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "Item 3: the replacing question does not say that a live session of this device was just ended",
+     "detail": "For attended-to-attended replacement, which the orchestrator decided: the plan's §B.8.6.4 'already connected from this device' notice is absent. The person sees a session end and, less than a second later, the same device asking again, which is the natural pretext a copied key would use. Consider a line on the window sheet and the terminal question ('ended this device's live session to ask again'). Severity: low."
+    },
+    {
+     "title": "Item 3: the test does not check that the question came after the old session's end",
+     "detail": "a_devices_new_request_replaces_its_own_vanished_session asserts end_old < start_new and that the popup count went up, but not that the consent was called after on_end. Record a 'asked' marker in the Ordered sink through a consent hook and assert end_old < asked. replace_own_session waits only for the live entry to go (LiveSessions::on_end inside CliSessions::on_end). MediaHost::on_end only signals its tasks (host.rs:1831-1840), so capture, input and services stop asynchronously. The 1 s ARM_AFTER and the person's answer leave slack, and a device could already get the same timing with BYE followed by a new request, so this is not new. It should still be shown by a test."
+    },
+    {
+     "title": "Session BUSY client text is now false in several cases",
+     "detail": "tor_cmd.rs explain_handshake gives 'The host is busy: a session with another device is live there, or it was asked too often'. Session BUSY is also the answer for: a withdrawn session sheet (the owner pressed Stop or the panic key, or the same device's unattended session went live), an old session of the same device that did not end within REPLACE_WAIT, and a reservation lost to the same device. 'another device' is untrue in those cases. Low."
+    },
+    {
+     "title": "Item 1: while DNS keeps failing, every session looks STUN names up at session time",
+     "detail": "With the cache cold indefinitely, the 'the resolver never learns when a session starts' property (gather.rs module doc 52-61, §5.3/§9.3) holds only after a round in which a name answered. This is inside the reviewer's fix plan and design §4 ('used only when the cache is empty'), but the module doc still says 'only a cold cache (no round completed yet ...)', and random_u64's doc still says a failed draw puts the next round DNS_REFRESH − DNS_JITTER away. Update both, and the decision note. Each session-time lookup holds a blocking-pool getaddrinfo thread past its 5 s timeout. Only accepted sessions trigger lookups, so this is bounded."
+    },
+    {
+     "title": "Item 4: a host that can never ask now prints the 'pairing is being refused' advice",
+     "detail": "Every AutoDeny attempt is now unanswered, so once the host-wide bucket is empty or all 8 slots are held, a host without a terminal prints starved_line: '... restart Tornect just before pairing ...'. That host can never ask, so the advice is wrong there; NO_TERMINAL_LINE is the right message. Low. Consider suppressing the watcher when the consent is AutoDeny."
+    },
+    {
+     "title": "Item 4: the Sessions page shows NOT_ASKED and WITHDRAWN session_denied lines as 'refused'",
+     "detail": "ui/pages/sessions.rs:101-107 maps every SessionDenied to 'refused', including the new lines that record that nobody answered. Same as POPUP_TIMEOUT before. UX only."
+    },
+    {
+     "title": "Item 5: clear() saves the file before writing the log line, and the command is a second sessions.log writer outside the host",
+     "detail": "refusals.rs saves trusted-devices.toml before appending the log line. If the append fails, the refusals are gone without a line, against the B11 'logged first' habit. Fold the ordering into blocking #1's fix: get the key, then log, then save, or at least get the key before any change. A viewer (`tornect connect`, `gui --no-host`) appending client lines at the same moment does not take the host lock, so the chain can fork: core-storage-3, the next group's item."
+    },
+    {
+     "title": "Item 5: lifting a ban needs no OS re-authentication",
+     "detail": "§B.8.6.2 classes the unattended 'unlock' as access-increasing, which needs OS re-auth. A pairing ban lift is arguably not access-increasing, because pairing still needs the code comparison and a person's yes, and the same user can edit trusted-devices.toml. Accepting this is fine; say so in the M1-9 amendment."
+    },
+    {
+     "title": "Item 2: the plan still says 4 s in places the proposed doc changes do not cover",
+     "detail": "PLAN.md line 425 (§B.2 flow), §B.8.17 item 7 and the Part E punch-success row state 'network.punch_timeout_ms (4 s)'. The M1-79 amendment covers the decision, but those rows should point to it. The late_candidates flag also cannot mark a host-silent fallback where the host's candidates never arrived inside the window (latest = None), which is a diagnostic gap only."
+    },
+    {
+     "title": "Open item stays open: an unattended viewer that vanished still blocks its own reconnect",
+     "detail": "An unattended request from the same device still gets SESSION_ACTIVE after the PAKE, for up to the 90 s ESTABLISHED_IDLE. §B.8.6.4 and the §B.8.15 A7 row (M4) require replacement after a successful PAKE there. Keep it listed in the audit README as partly fixed, as the author proposes."
+    },
+    {
+     "title": "Pre-existing per-attempt terminal line for refused pairings",
+     "detail": "host.rs describe_outcome still prints 'pairing refused for device <fp> (BANNED|TIMEOUT)' once per attempt on the terminal. That is app-cli-host-5, the next group's item. Item 5's WARN lines are bounded to one per device per hour, with the peer field redacted (telemetry SENSITIVE_FIELDS includes 'peer')."
+    }
+   ],
+   "requested_checks": [
+    "Blocking #1, demo (expected to fail today): in a fresh TORNECT_HOME, bootstrap the unattended store (create a grant or run the store bootstrap a test helper uses), start and stop `tornect host`, hand-write a ban record, run `tornect devices --clear-refusals all`, start `tornect host` again. Look for 'warning: sessions.log: log modified or truncated at line N' and a red 'Session log intact' row in `tornect doctor` or the readiness output.",
+    "Blocking #1 after the fix: a refusals.rs test over a home with a GrantStore; after clear(), GrantStore::open plus verify_log() is Valid and tagged_beyond_head == 1. Also: a locked keystore makes the command refuse with trusted-devices.toml unchanged.",
+    "Blocking #2: an fsm test where device D holds a live unattended session (or a LiveSessions with an unattended LiveEntry for D) and D sends an attended SESSION_REQUEST. After the fix: BUSY, the session goes on, no popup counted. If the orchestrator keeps the rule instead: the question names the replacement.",
+    "Blocking #3: load a config.toml written by the slice.2 window (contains `punch_timeout_ms = 4000`) and print DirectOptions::from_network(..).punch_timeout. Expected 8 s after the fix; 4 s today.",
+    "Item 3 runtime check on the Linux VM, terminal host with --capture test-card: connect from h2, kill the h2 client process with SIGSTOP (so it vanishes without a BYE), reconnect from h2 within 90 s. The old session must log session_ended REPLACED, the SHARING indicator must stop before the new question shows, and the new question must be asked. Then answer 'n': nothing starts and the old session stays ended.",
+    "Item 3: extend a_devices_new_request_replaces_its_own_vanished_session to assert that the consent call happened after the old session's on_end (an 'asked' marker in the Ordered sink).",
+    "Run `cargo xtask verify` at HEAD 0418d5cf. The author's full test run was at 6e1a4739, and the two later commits change only rustdoc, but the gate should be green on the commit that is tagged.",
+    "Run `cargo +nightly fuzz run framing -- -max_total_time=600` and the envelope target as a regression, and report any crash. No wire format changed in this range, so no new fuzz target is due.",
+    "Run `target/tools/cargo-deny check` at HEAD; Cargo.lock is unchanged in the range, so it is expected to be clean.",
+    "Windows cross-check (winlint) at HEAD for apps/tornect/src/refusals.rs and main.rs. The author's winlint run was at 6e1a4739 and predates nothing relevant, but confirm HostLock::holder/acquire behaviour on Windows, where the locked file cannot be read and the message falls back to 'pid unknown'."
+   ]
+  },
+  "refute:r2-host-cli-1": {
+   "verdict": "Not ready: one blocking finding. Every product fix in 556a94ea..0418d5cf has a test that passed 3 times out of 3 and failed in its own assertion when I took the fix out. The whole workspace suite, the Windows lint and the documentation step are green at 0418d5cf. One of my hostile tests found a real defect in premortem-e2e-10. The new 8 s default punch window does not reach an existing install that already has a config.toml. The slice.2 window wrote `punch_timeout_ms = 4000` into that file at its first-run name question and when its direct-connection notice was dismissed. `Config::load` has no migration for that old default, so those users keep the 4 s window. The tree is clean at 0418d5cf.",
+   "commits": [
+    {
+     "commit": "6b786574",
+     "tests": "gather::tests::{a_round_in_which_no_name_answered_leaves_the_cache_cold, a_cold_cache_is_retried_within_a_minute, the_refresh_retries_a_round_that_answered_nothing, after_a_refresh_round_a_session_looks_no_name_up}, direct::tests::the_give_up_line_carries_the_links_counts_only, a_refresh_round_replaces_keeps_and_forgets (an older test), telemetry::tests::every_info_line_of_ours_names_nobody",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD (logs /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-qa-base{1,2,3}.log, 33 passed, 0 failed each)",
+     "fails_without_fix": "yes",
+     "evidence": "/home/mx/Tornect/target/tmp/r2-host-cli-1-qa/revert_b1.py, log r2-host-cli-1-qa-rev1.log. Failures: 'gather/tests.rs:1314:5: nothing answered: still cold'; 'gather/tests.rs:1344:5 left: 540s right: 30s'; 'gather/tests.rs:1376:5: the first round answered nothing'; 'gather/tests.rs:1517:5: finding premortem-e2e-8 left: 0 right: 3'; 'direct.rs:672:13: stun_no_name=2: [... \"stun_no_name=0\"]' (with the path_counts mapping set to 0)",
+     "notes": "The author says the_give_up_line_carries_the_links_counts_only passes either way. That is wrong, and in the author's favour: with the path_counts mapping set to 0 it fails, so it does cover the new field. a_refresh_round_replaces_keeps_and_forgets passes either way, as the author says. Two hostile tests passed: a resolver that never answers is asked no faster than every 30 s and at least every 60 s over an hour, and a hung resolver does not stop the retry."
+    },
+    {
+     "commit": "aa7db050",
+     "tests": "config::tests::the_direct_knobs_are_validated, direct::tests::the_punch_timeout_is_kept_within_its_bounds_and_settings_are_shared, direct::viewer::tests::late_candidates_are_the_ones_that_left_no_time_to_punch, tests::direct_path::late_host_candidates_are_waited_for_and_named_late, plus the tests it adjusted: a_host_ping_is_answered_while_punching, a_write_stalled_past_the_cap_falls_back_at_once, tor_cmd a_stop_ends_the_path_phase_whatever_the_host_does, a_stop_ends_a_direct_bind_the_host_has_not_answered, ui::pages the_internet_switches_say_what_the_stun_server_and_the_router_see",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD (base1-3 and base-extra1-3 logs)",
+     "fails_without_fix": "yes",
+     "evidence": "Default set back to 4000 and late_candidates forced to false (rev1.log): 'config.rs:1566:9 finding premortem-e2e-10 left: 4000 right: 8000'; 'direct.rs:473:9 left: 4s right: 8s'; 'viewer.rs:1064:9 PunchTiming { tor_trip_ms: Some(600), host_candidates_ms: Some(1000), srflx_in: true, late_candidates: false }'; 'direct_path.rs:1379:5 Fallback(HostSilent) left: 4s right: 8s'",
+     "notes": "The tests do cover the fix. The fix is incomplete for upgraded installs (blocking finding 1): a slice.2 config.toml keeps punch_timeout_ms = 4000. Three test comments still say '4 s punch window' (direct_bind.rs:1231, direct_path.rs:1117, net link/tests/memnet.rs:123)."
+    },
+    {
+     "commit": "f94d20d8",
+     "tests": "fsm::tests::a_devices_new_request_replaces_its_own_vanished_session, fsm::tests::a_replacing_request_is_still_asked_and_can_be_refused, tor_cmd::tests::a_busy_session_refusal_says_what_it_can_be",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD",
+     "fails_without_fix": "yes",
+     "evidence": "With replace_own_session disabled (rev1.log): 'fsm/tests.rs:2540:6 called Result::unwrap() on an Err value: SessionRejected { reject: SessionReject { reason: 3 ...' and 'fsm/tests.rs:950:5: session rejected (BUSY)'. With the old BUSY text (rev2.log): 'tor_cmd.rs:2884:9 The host is busy (in a session, or asked too often); try again later.: session rejected (BUSY)'",
+     "notes": "The request's signature is verified, and the session limiter admits it, before replace_own_session runs. live_only_of needs reserved == 0 and every live entry to be this device's. The unattended half is still open, as the author reports."
+    },
+    {
+     "commit": "50a69d84",
+     "tests": "tor_cmd::tests::a_busy_session_refusal_says_what_it_can_be (its no-double-space assertion)",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD",
+     "fails_without_fix": "yes",
+     "evidence": "With the broken literal put back (rev1.log): 'tor_cmd.rs:2890:9 one space between words: \"The host is busy: a session with another device is live there, or                              it was asked too often; try again later.: session rejected (BUSY)\"'",
+     "notes": ""
+    },
+    {
+     "commit": "99407da9",
+     "tests": "fsm::tests::{a_host_that_cannot_ask_refuses_as_nobody_and_bans_no_one, a_withdrawn_card_bans_no_one_and_a_refusal_still_counts, a_pairing_that_asked_is_not_counted_as_abandoned}, prompt::tests::{consent_says_nobody_answered_when_the_terminal_is_gone, questions_held_to_their_time_out_are_counted_as_nobodys, the_no_terminal_line_names_the_stream}, ui::consent::tests::{a_kill_withdraws_an_open_popup, a_session_start_withdraws_open_popups}, tor_cmd::tests::a_busy_pairing_refusal_names_a_withdrawn_request, dispatch::tests::a_hello_stream_runs_the_handshake_over_the_replay",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD",
+     "fails_without_fix": "yes",
+     "evidence": "In build 1 I took out only the in-flight-cap clause of starved(): 'prompt.rs:1150:9 pairing is being refused, and nobody could answer left: None right: Some(8)'. The rest of the fix taken out (/home/mx/Tornect/target/tmp/r2-host-cli-1-qa/revert_b2.py, log rev2.log): 'fsm/tests.rs:4117:9 attempt 0 left: 1 right: 2'; 'fsm/tests.rs:4187:9 left: 1 right: 3'; 'fsm/tests.rs:4419:5 left: Some(1) right: Some(2)'; 'prompt.rs:1022:9 left: Deny right: NotAsked'; 'prompt.rs:1145:9 left: 8 right: 1'; 'prompt.rs:1177:9 warning: stdin is not a terminal ...' (stderr case); 'ui/consent.rs:977:9 left: Deny right: Withdrawn'; 'ui/consent.rs:1028:9 left: Deny right: Withdrawn'; 'tor_cmd.rs:2903:9 The host is in a session; try again when it has ended.: pairing rejected (BUSY)'; 'dispatch.rs:450:9 pairing rejected (DENIED)'",
+     "notes": "Each part of the fix is covered on its own, including the slots_full clause of starved(). In the window, the oneshot sender is dropped only by OnScreen's drop, so a person's click always sends a decision. NotAsked and Withdrawn therefore cannot replace a real Deny, and a person's Deny still bans."
+    },
+    {
+     "commit": "e2053872",
+     "tests": "fsm::tests::a_ban_is_told_once_and_then_once_an_hour, fsm::tests::what_a_stranger_repeats_is_logged_below_info, trusted::tests::refusals_are_cleared_for_one_peer_or_all, refusals::tests::{one_devices_refusals_are_cleared_and_logged, all_clears_every_record_and_a_wrong_name_changes_nothing, a_running_host_keeps_its_refusals}, tor_cmd::tests::each_pairing_refusal_says_what_it_is",
+     "passes_with_fix": "Passed 3 of 3 runs at HEAD",
+     "fails_without_fix": "yes",
+     "evidence": "Hourly throttle removed (rev1.log): 'fsm/tests.rs:3727:5 told when it began, an hour ago is not yet left: 3 right: 0'; 'fsm/tests.rs:4681:5 left: 1 right: 3'. Host-lock refusal removed: 'refusals.rs:252:47 called Result::unwrap_err() on an Ok value: [\"Cleared the pairing refusals of 2 device(s)...'. WARN lines put back to info/debug, clearing that removes nothing, and the old BANNED text (rev2.log): 'fsm/tests.rs:3720:5 ...'; 'trusted.rs:692:9 left: 0 right: 1'; 'refusals.rs:195:9 [\"No device is refused ... nothing to clear.\"]'; 'refusals.rs:235:9 left: 1 right: 3'; 'refusals.rs:264:9 left: 1 right: 3'; 'tor_cmd.rs:2867:9 ... for an hour or more.: pairing rejected (BANNED)'",
+     "notes": "telemetry::tests::every_info_line_of_ours_names_nobody also failed in rev2. That failure comes from my revert (info! with the interpolated BAN_BEGAN), not from the product. Hostile test: clearing by a whole device ID with spaces around it, and clearing on a fresh empty home, both pass. On a home whose state directory does not exist, the command prints the wrong error (non-blocking finding 1). The slice.2 reader knows the event kind pair_rejected and Actor::Cli, and denies no unknown fields."
+    },
+    {
+     "commit": "ae3b8a1a",
+     "tests": "tests::direct_path (comment only)",
+     "passes_with_fix": "Passed (the direct_path tests in base1-3)",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Changes only a test comment",
+     "notes": ""
+    },
+    {
+     "commit": "913d7958",
+     "tests": "dispatch::tests::a_hello_stream_runs_the_handshake_over_the_replay",
+     "passes_with_fix": "Passed 3 of 3 runs",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Test-only update of an expectation. It fails with item 4 taken out: 'dispatch.rs:450:9 pairing rejected (DENIED)'",
+     "notes": ""
+    },
+    {
+     "commit": "6e1a4739",
+     "tests": "fsm::tests::what_a_stranger_repeats_is_logged_below_info",
+     "passes_with_fix": "Passed 3 of 3 runs",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Test-only. It fails with the hourly throttle removed: 'fsm/tests.rs:4681:5 left: 1 right: 3'",
+     "notes": ""
+    },
+    {
+     "commit": "e658529c",
+     "tests": "the gate's documentation step",
+     "passes_with_fix": "RUSTDOCFLAGS=\"-D warnings\" doc at HEAD: exit 0",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Doc comment only",
+     "notes": ""
+    },
+    {
+     "commit": "0418d5cf",
+     "tests": "the gate's documentation step",
+     "passes_with_fix": "RUSTDOCFLAGS=\"-D warnings\" doc at HEAD: exit 0",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Doc comment only",
+     "notes": ""
+    }
+   ],
+   "blocking": [
+    {
+     "title": "premortem-e2e-10: an existing install keeps the 4 s punch window, because a config.toml saved by slice.2 is not migrated",
+     "file": "crates/tornect-core/src/config.rs",
+     "detail": "`Config::save` writes every key. Slice.2 (a141b29d) saved the whole file at its first-run name question (apps/tornect/src/ui/backend.rs ask_the_name, SettingsChange::DeviceName) and on its one-time direct-connection notice (DirectNoticeSeen), as well as on any settings change and on `tornect config init`. So nearly every slice.2 window user's config.toml has `punch_timeout_ms = 4000`, a key no settings page can edit. `Config::load` runs only `Network::migrate_defaults`, which migrates only the old STUN list. After the update those users keep the 4 s window. The behaviour change 'the default punch window is 8 s instead of 4 s' and the fix for premortem-e2e-10 therefore miss the very testers who hit it. I added a throw-away test to config.rs tests (log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-qa-hostile.log). It failed: 'config.rs:1941:9 assertion `left == right` failed: a slice.2 file keeps the 4 s window it never chose left: 4000 right: 8000'. The test, to keep:\n\n    #[test]\n    fn qa_a_slice2_file_with_the_old_punch_default_gets_the_new_one() {\n        let dir = tempfile::tempdir().unwrap();\n        let path = dir.path().join(\"config.toml\");\n        let mut old = Config::default();\n        old.network.punch_timeout_ms = 4000;\n        let text = toml::to_string_pretty(&old).unwrap();\n        assert!(text.contains(\"punch_timeout_ms = 4000\"), \"{text}\");\n        std::fs::write(&path, &text).unwrap();\n        let loaded = Config::load(&path).unwrap();\n        assert_eq!(\n            loaded.network.punch_timeout_ms, 8000,\n            \"a slice.2 file keeps the 4 s window it never chose\"\n        );\n    }",
+     "fix": "Make `Network::migrate_defaults` also read `punch_timeout_ms == 4000` (the old default, which no page can set) as 8000, as it already does for OLD_DEFAULT_STUN, with an OLD_DEFAULT_PUNCH_TIMEOUT_MS constant. Keep the test above, extended like an_untouched_old_stun_default_is_migrated_on_load: the next save writes 8000, and any other value is left as it is. Record it in the M1-79 amendment in doc_changes_needed."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "tornect devices --clear-refusals blames a running host for any lock error",
+     "detail": "apps/tornect/src/refusals.rs turns every `HostLock::acquire` error into 'a Tornect host is running for … Quit Tornect's window, or stop `tornect host`'. On a home that was never used (no state directory), my throw-away test qa_a_home_never_used got: 'Err(a Tornect host is running for …/never/state (opening …/never/state/host.lock: No such file or directory (os error 2)); it keeps the refusals in memory …'. A permission or disk error would be reported the same way. Fix: say 'a host is running' only when `HostLock::holder` names one. On any other acquire error, give a plain 'could not take the host lock' message, or answer 'nothing to clear' when the trusted-devices file is missing. Nothing is cleared either way, so this is a wording defect, not a safety one."
+    },
+    {
+     "title": "premortem-e2e-8: a cache that stays cold means sessions look names up at their start",
+     "detail": "By design, the cache now stays cold for as long as no name answers. While it is cold, every session does its own STUN-name lookups (bounded by DNS_TIMEOUT). On a network that drops DNS for good, the resolver therefore sees a query at each session start, which design §5.3 meant to avoid. The background retry is bounded: my hostile tests saw 30 to 60 s between rounds over an hour, and a hung resolver did not stop it. This is a trade-off for the security reviewer to weigh, not a defect."
+    },
+    {
+     "title": "Stale '4 s punch window' comments in tests",
+     "detail": "crates/tornect-session/src/tests/direct_bind.rs:1231, crates/tornect-session/src/tests/direct_path.rs:1117 and crates/tornect-net/src/link/tests/memnet.rs:123 still describe the punch window as 4 s. These tests pass their own fixed 4 s value, so the comments are not wrong about the tests, but they read as the default."
+    },
+    {
+     "title": "The author's coverage note for item 1 is too modest",
+     "detail": "The author says direct::tests::the_give_up_line_carries_the_links_counts_only passes either way. With path_counts' stun_no_name set to 0 it fails ('direct.rs:672:13: stun_no_name=2: [... \"stun_no_name=0\"]'), so the new field's mapping is covered."
+    },
+    {
+     "title": "premortem-e2e-7 is still half open (the author reports this)",
+     "detail": "An unattended SESSION_REQUEST from the device whose session is live still gets SESSION_ACTIVE, so a vanished unattended viewer blocks its own reconnect until ESTABLISHED_IDLE (90 s). The attended path also ends the old session before the person answers the new question, so a refusal leaves that device with no session. The commit describes this as intended."
+    }
+   ],
+   "checks": [
+    {
+     "command": "git status --porcelain; git rev-parse HEAD (start and end, in /home/mx/Tornect/target/wt/lane-a)",
+     "result": "empty; 0418d5cf4c0926961f79a4521da4d13c02ad7841 at both start and end"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast at 0418d5cf (log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-qa-full.log)",
+     "result": "EXIT 0; sumtests: 3046 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint at 0418d5cf (log r2-host-cli-1-qa-winlint.log)",
+     "result": "'Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 1m 49s', EXIT 0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps at 0418d5cf (log r2-host-cli-1-qa-doc.log)",
+     "result": "'Finished `dev` profile [optimized] target(s) in 1m 19s / Generated /home/mx/Tornect/target/wt-target/lane-a/doc/tornect/index.html and 11 other files', EXIT 0"
+    },
+    {
+     "command": "cg test --workspace -- <the 35 named tests>, 3 times (logs r2-host-cli-1-qa-base{1,2,3}.log), plus 3 runs of the 3 extra item-2 tests (base-extra{1,2,3}.log)",
+     "result": "33 passed, 0 failed in each of the 3 runs; 3 passed, 0 failed in each of the 3 extra runs. No test failed once."
+    },
+    {
+     "command": "Build 1, fixes taken out: python3 -I /home/mx/Tornect/target/tmp/r2-host-cli-1-qa/revert_b1.py (items 1, 2 and 3, 50a69d84, the starved() in-flight clause, the hourly ban-note throttle, the host-lock refusal), then the named tests (log r2-host-cli-1-qa-rev1.log)",
+     "result": "20 passed, 16 failed. Every targeted test failed in its own assertion (lines in commits)."
+    },
+    {
+     "command": "Build 2, fixes taken out: python3 -I /home/mx/Tornect/target/tmp/r2-host-cli-1-qa/revert_b2.py (the rest of item 4, the old session BUSY text, item 5's WARN, clearing and BANNED text), then the named tests (log r2-host-cli-1-qa-rev2.log)",
+     "result": "17 passed, 19 failed. Every targeted test failed in its own assertion. The telemetry test failure there comes from the revert itself."
+    },
+    {
+     "command": "Hostile tests (throw-away, then deleted): cg test --workspace --no-fail-fast -- qa_a_ (log r2-host-cli-1-qa-hostile.log)",
+     "result": "3 passed (both gather retry-rate tests, refusals by whole ID and on a fresh home), 2 failed: config qa_a_slice2_file_with_the_old_punch_default_gets_the_new_one ('left: 4000 right: 8000', blocking) and refusals qa_a_home_never_used (the wrong 'host is running' message, non-blocking)"
+    },
+    {
+     "command": "git checkout HEAD -- . after each experiment; git status --porcelain",
+     "result": "empty after each restore and at the end. My scratch files are only in /home/mx/Tornect/target/tmp/r2-host-cli-1-qa/ (outside the worktree)."
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:r2-host-cli-1": {
+   "start": "0418d5cf4c0926961f79a4521da4d13c02ad7841",
+   "head": "201ebdec41625f571480e6fc9601289358d5b33b",
+   "outcomes": [
+    {
+     "id": "HIGH: `tornect devices --clear-refusals` appends an untagged line to the keyed sessions.log chain, so its tamper check reports a break at every start from then on",
+     "outcome": "fixed",
+     "commits": [
+      "2c72d3d7"
+     ],
+     "test": "Added apps/tornect/src/refusals.rs tests::a_keyed_log_stays_intact_after_clearing. It bootstraps a GrantStore (MutationGuard::master_on) in the temp home, runs clear(), reopens the store as a host does, and checks take_found_log and verify_log. Before the fix it failed with: refusals.rs:330:9 assertion `left == right` failed, left: (Broken { file: \"sessions.log\", line: 2, reason: \"untagged line after the chain started\" }, 0), right: (Valid, 1). Also added tests::an_unreadable_log_key_clears_nothing: the K_master entry file is chmod 000, so clear() must refuse and leave both trusted-devices.toml and sessions.log byte-identical. Its first run failed for a reason in the test itself: the key path lacked the `.secret` suffix (NotFound at refusals.rs:365:44). After I corrected the path, this test never ran against the old code. It passes with the fix.",
+     "notes": "refusals.rs clear() now calls a new keyed_log(paths) helper, which reads K_log the way ua_client::append_own does: FileSecretStore::open(keys_dir), then GrantStore::current_log_key, then set_log_key. On StoreLoadError::KeystoreLocked it refuses with 'this home's log key could not be read, so nothing was cleared'. On any other error it uses no key, which matches how the store appends. The order is now: key, then the log lines, then devices.save. This also covers the security note that the file was saved before the line was written. The log event kind and detail are unchanged (pair_rejected / REFUSALS_CLEARED), so the published slice.2 reader still accepts the lines. I did not refactor ua_client.rs; the key-mapping logic is duplicated in a few lines, and the doc comment points to it."
+    },
+    {
+     "id": "MEDIUM: an attended request signed by the device key alone ends that device's live unattended session before anyone answers, against §B.8.6.4 and §B.3",
+     "outcome": "fixed",
+     "commits": [
+      "98e785ed"
+     ],
+     "test": "Added crates/tornect-signal/src/fsm/tests.rs an_attended_request_never_ends_the_devices_unattended_session. It uses unattended_pair, a real PAKE and a live unattended session, then an attended request from the same device with an AllowOnce scripted. Expected: BUSY, no question, the session still answers pings. It also calls kill.replace_device(D) directly and expects the session to go on. Before the fix it failed with: tests.rs:1007:10 called `Result::unwrap_err()` on an `Ok` value: Session { host_label: \"Desk of Bob\", .. }. With only the arming change reverted (watch_replacement armed for every session), it failed with: tests.rs:1027:26 called `Result::unwrap()` on an `Err` value: Frame(Io(Kind(BrokenPipe))).",
+     "notes": "I took the preferred fix. LiveSessions::live_only_of now requires `s.device == *device && !s.unattended` for every live entry. In serve_host, KillGuard::watch_replacement is armed only when the session is attended, which also closes the window between the check and replace_device. Docs on the trait, replace_device, watch_replacement and replace_own_session were updated. Attended-to-attended replacement is unchanged; its tests a_devices_new_request_replaces_its_own_vanished_session and a_replacing_request_is_still_asked_and_can_be_refused pass. The unattended half (replacement after a successful PAKE) stays open, as before."
+    },
+    {
+     "id": "MEDIUM (functional, not security): the 8 s punch default never reaches installs whose config.toml slice.2 already wrote",
+     "outcome": "fixed",
+     "commits": [
+      "8b418a8e"
+     ],
+     "test": "Added crates/tornect-core/src/config.rs tests::a_slice2_file_with_the_old_punch_default_gets_the_new_one. It is the QA test, extended: the next save writes 8000; `[network]\\npunch_timeout_ms = 4000` loads as 8000; 1000, 3999, 4001, 5000 and 10000 are kept; migrate_defaults reports the change once. Before the fix it failed with: config.rs:1695:9 assertion `left == right` failed: a slice.2 file keeps the 4 s window it never chose, left: 4000, right: 8000.",
+     "notes": "New constant OLD_DEFAULT_PUNCH_TIMEOUT_MS = 4000. Network::migrate_defaults, which Config::load runs, now replaces exactly 4000 with Network::default().punch_timeout_ms (8000), next to the OLD_DEFAULT_STUN migration. It returns whether anything changed; no caller uses the return value. A slice.2 binary still accepts 8000 (its validate range is 1000 to 10000)."
+    },
+    {
+     "id": "premortem-e2e-10: an existing install keeps the 4 s punch window, because a config.toml saved by slice.2 is not migrated",
+     "outcome": "fixed",
+     "commits": [
+      "8b418a8e"
+     ],
+     "test": "Same test as the finding above: config::tests::a_slice2_file_with_the_old_punch_default_gets_the_new_one (the QA's test, kept and extended). Before the fix: config.rs:1695:9 left: 4000 right: 8000.",
+     "notes": "Same fix as the MEDIUM security finding: the OLD_DEFAULT_PUNCH_TIMEOUT_MS migration in Network::migrate_defaults."
+    },
+    {
+     "id": "Item 5 / QA: tornect devices --clear-refusals blames a running host for any lock error",
+     "outcome": "fixed",
+     "commits": [
+      "26fe1d37"
+     ],
+     "test": "Added apps/tornect/src/refusals.rs tests::a_lock_error_does_not_blame_a_host. Before the fix it failed with: refusals.rs:390:44 called `Result::unwrap()` on an `Err` value: a Tornect host is running for .../never/state (opening .../never/state/host.lock: No such file or directory (os error 2)); it keeps the refusals in memory and would write them back. ...",
+     "notes": "The command says a host is running only when HostLock::holder names one, either before acquiring or after an acquire error. A home with no trusted-devices file has nothing to clear and nothing is created. Any other lock error now reads 'could not take the host lock of <dir> (...), so nothing was cleared'."
+    },
+    {
+     "id": "Item 5: clear() saves the file before writing the log line, and the command is a second sessions.log writer outside the host",
+     "outcome": "partly",
+     "commits": [
+      "2c72d3d7"
+     ],
+     "test": "Covered by refusals::tests::an_unreadable_log_key_clears_nothing: if the key cannot be read, no line is written and no file is saved. The order (log, then save) is in the code; there is no fault-injection test for a failed save after a successful append.",
+     "notes": "The order is fixed: key, then lines, then save. The other half is not addressed here: a viewer appending client lines at the same moment, without the host lock, can fork the chain. That is core-storage-3, the next group's item."
+    },
+    {
+     "id": "Session BUSY client text is now false in several cases",
+     "outcome": "fixed",
+     "commits": [
+      "10236efa"
+     ],
+     "test": "Changed apps/tornect/src/tor_cmd.rs tests::a_busy_session_refusal_says_what_it_can_be so that the text must not say 'another device' and must name 'another session', 'taken down' and 'asked too often'. Before the fix it failed with: tor_cmd.rs:2890:9 The host is busy: a session with another device is live there, or it was asked too often; try again later.: session rejected (BUSY)",
+     "notes": "The new text is: 'The host is busy: another session is live or starting there, the request was taken down there before anyone answered, or it was asked too often; try again later.' I checked that a withdrawn session sheet answers BUSY (session_not_asked with withdrawn=true) and that NotAsked answers POPUP_TIMEOUT."
+    },
+    {
+     "id": "Item 3: the test does not check that the question came after the old session's end",
+     "outcome": "fixed",
+     "commits": [
+      "a4c0fc3d"
+     ],
+     "test": "In a_devices_new_request_replaces_its_own_vanished_session, an AskedInOrder consent wrapper now records 'asked' in the Ordered sink, and the test asserts end_old < asked_new < start_new. It passes on the current code. This adds a test for existing behaviour; there is no code fix to remove, and I did not run a mutation check on it.",
+     "notes": "Test-only change."
+    },
+    {
+     "id": "Item 1: while DNS keeps failing, every session looks STUN names up at session time",
+     "outcome": "fixed",
+     "commits": [
+      "03f0c6b0"
+     ],
+     "test": "Documentation only; no test is possible.",
+     "notes": "The gather.rs module doc now says a cold cache is looked up at session time for as long as no name answers, not only before the first round. random_u64's doc now gives the DNS_RETRY - DNS_RETRY_JITTER delay for a failed draw while the cache is cold. Behaviour is unchanged, by design: design section 4, and the QA's trade-off note. The decision note is listed under doc_changes_needed."
+    },
+    {
+     "id": "Item 4: a host that can never ask now prints the 'pairing is being refused' advice",
+     "outcome": "fixed",
+     "commits": [
+      "201ebdec"
+     ],
+     "test": "Added apps/tornect/src/host.rs tests::a_host_that_cannot_ask_is_not_told_that_pairing_is_refused. With the new helper's body reverted to always start the watcher, it failed with: host.rs:2221:13 assertion `left == right` failed: asks=false, left: [Some(\"pairing is being refused for now (the pairing limit is used up): 1 attempt in the last 10 minutes ...\")], right: []",
+     "notes": "New helper host::watch_starved_if_asking(asks, policy, say) returns None when asks is false. tor_cmd run_host takes `asks = prompter.is_some()` before wire_cli moves the prompter, and aborts the watcher only if one was started. The window is unchanged: its watcher is in ui/backend.rs, which always asks."
+    },
+    {
+     "id": "QA: Stale '4 s punch window' comments in tests",
+     "outcome": "fixed",
+     "commits": [
+      "109abc88"
+     ],
+     "test": "Comments only.",
+     "notes": "Updated the comments in memnet.rs twenty_percent_loss_still_connects, direct_bind.rs a_five_second_open_on_the_direct_path_still_binds and direct_path.rs a_five_second_dialog_binds_through_the_caller. They now say the 4 s is the test's own value (slice.2's default) and that the default is 8 s."
+    },
+    {
+     "id": "Item 3: the replacing question does not say that a live session of this device was just ended",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Left alone. It needs a new field on tornect_signal::pairing::SessionRequestSummary, the Consent seam's request summary, which the terminal prompt and the window's consent code both build. It also needs new words on the window sheet and the terminal question; the sheet is the window lane's area, and the orchestrator should choose the wording. After blocking fix 2, only attended-to-attended replacement is left. As the reviewer notes, a device could already stage the same thing with BYE followed by a new request. Severity: low."
+    },
+    {
+     "id": "Item 4: the Sessions page shows NOT_ASKED and WITHDRAWN session_denied lines as 'refused'",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "apps/tornect/src/ui/pages/sessions.rs belongs to lane D (the brief allows me only ui/consent.rs). This is a UX-only issue and is listed in doc_changes_needed for the audit README."
+    },
+    {
+     "id": "Item 5: lifting a ban needs no OS re-authentication",
+     "outcome": "refuted",
+     "commits": [],
+     "test": "none",
+     "notes": "No code change; I accept the reviewer's reasoning. A pairing ban lift grants no access: pairing still needs the code comparison and a person's yes, and the same OS user can edit trusted-devices.toml. It is therefore not access-increasing in the §B.8.6.2 sense. Recorded as text for the M1-9 amendment in doc_changes_needed."
+    },
+    {
+     "id": "Item 2: the plan still says 4 s in places the proposed doc changes do not cover",
+     "outcome": "partly",
+     "commits": [],
+     "test": "none",
+     "notes": "Exact text changes for PLAN.md (§B.2 flow, §B.8.17 item 7, Part E punch row) are in doc_changes_needed. I made no code change for the late_candidates gap (latest = None when the host's candidates never arrive): it is diagnostic only and left open."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-79 row: append '**Amended 2026-12-08 (review of group r2-host-cli-1):** v0.1.0-slice.2 wrote every key of `config.toml`, its 4 s `punch_timeout_ms` included (the first-run name, the one-time direct-path notice, any settings change, `tornect config init`), and no settings page sets the key. `Network::migrate_defaults`, which `Config::load` runs, therefore reads a value of exactly 4000 (`OLD_DEFAULT_PUNCH_TIMEOUT_MS`) as today\\'s 8000, and the next save writes 8000; any other value is the user\\'s and is kept (a 4 s window chosen on purpose is written as 3999 or 4001), as the old STUN list is migrated (design `direct` §5.4).'"
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-44 row (it owns the BUSY / SESSION_ACTIVE answer to a request while a session is live, and lists same-device replacement as a rejected alternative), and the M1-13 amendment the orchestrator adds for premortem-e2e-7: append '**Amended 2026-12-08 (premortem-e2e-7 and its review):** an attended `SESSION_REQUEST` of a device whose live sessions are all its own *attended* sessions ends them with `BYE{REPLACED}`, waits at most `REPLACE_WAIT` (3 s) for their end, then asks the person as for any request (past the wait: `BUSY`). It never ends an unattended session: `LiveSessions::live_only_of` counts only attended entries of the requester, and `KillGuard::watch_replacement` is armed only for attended sessions. A request signed by the device key alone (no second factor; threat T11, a copied key) is therefore answered `BUSY`, with no question, while that device\\'s unattended session is live. The unattended half (a post-PAKE request of the same grant replacing its session, §B.8.6.4, §B.8.15 A7) stays open for M4 and still gets `SESSION_ACTIVE`.'"
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-9 (the amendment that introduces `tornect devices --clear-refusals`): add 'Each `pair_rejected` line with detail `REFUSALS_CLEARED` is written with the home\\'s `K_log` where a `K_master` exists (as the client\\'s own appends and the unattended store write theirs; untagged where none exists) and before `trusted-devices.toml` is saved. Where the key exists but cannot be read, the command refuses and changes nothing, because an untagged line after the key epoch reads as tampering at every host start (§B.8.13). It runs only while no host holds the host lock, and it says that a host is running only when one holds that lock. It asks for no OS re-authentication: lifting a pairing ban grants nothing (pairing still needs the code comparison and a person\\'s yes at the host), and the same user can edit `trusted-devices.toml`, so it is not access-increasing in the §B.8.6.2 sense.' Also note there: a terminal host without a terminal (AutoDeny) no longer starts the \"pairing is being refused\" watcher (`watch_starved_if_asking`)."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "In the decision note for premortem-e2e-8 (the STUN-name retry): add 'While no round has had a name answer, the cache stays cold, and every session looks the STUN names up itself (bounded by `DNS_TIMEOUT`, one blocking-pool thread per lookup). On a network that drops DNS for good, the resolver therefore sees a query at each accepted session start. This is accepted as the trade-off of not caching failures; design §4 \"used only when the cache is empty\".'"
+    },
+    {
+     "file": "docs/PLAN.md (and the verbatim TORNECT_PLAN.md)",
+     "change": "Three places, each pointing to the amended decision. (1) §B.2 flow (line ~425): replace 'network.punch_timeout_ms (4 s; 1–10 s)' with 'network.punch_timeout_ms (8 s since v0.1.0-slice.3, decision M1-79 as amended; 1–10 s)'. (2) §B.8.17 item 7 (line ~2442): replace '`network.punch_timeout_ms` (4 s)' with '`network.punch_timeout_ms` (8 s since v0.1.0-slice.3, decision M1-79 as amended)'. (3) Part E punch-success row (line ~2870): make the same replacement as in (2)."
+    },
+    {
+     "file": "docs/PLAN.md (and the verbatim TORNECT_PLAN.md)",
+     "change": "§B.8.6.4 Sessions: after '...without locking the owner out after a client crash or link loss.' add 'An attended request (device key only) never pre-empts a live unattended session: it is answered `BUSY` and nobody is asked. An attended request from a device whose live sessions are all its own attended sessions replaces them before its question (decision M1-44 as amended, finding premortem-e2e-7).'"
+    },
+    {
+     "file": "README.md and the slice.3 release notes (packaging/release/)",
+     "change": "Next to the sentence about the 8 s fallback, add: 'A `config.toml` written by v0.1.0-slice.2 holds `punch_timeout_ms = 4000`; this version reads exactly 4000 as the new 8 s default and saves 8000. To keep a short window on purpose, set another value (for example 3999).' Next to `tornect devices --clear-refusals`, add: 'Stop the host first. In a home with unattended access, the command needs the home\\'s log key to be readable; otherwise it refuses and changes nothing.'"
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "premortem-e2e-7: partly fixed. Attended same-device replacement is done, for attended sessions only (98e785ed: an attended request never ends an unattended session and gets BUSY). The unattended half (post-PAKE replacement, §B.8.15 A7) is open. premortem-e2e-6: the clear-refusals lines are keyed and logged before the save (2c72d3d7), and lock errors no longer blame a host (26fe1d37). premortem-e2e-10: slice.2 configs migrate to 8 s (8b418a8e). Notes for other groups: ui/pages/sessions.rs shows NOT_ASKED and WITHDRAWN `session_denied` lines as 'refused' (window lane); describe_outcome still prints one terminal line per refused pairing attempt (app-cli-host-5); a viewer\\'s concurrent client appends can fork the chain (core-storage-3); the replacing question carries no 'already connected from this device' notice (§B.8.6.4; open, low)."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add rows marked VERIFIED on the build VM 2026-12-08: (a) `config::tests::a_slice2_file_with_the_old_punch_default_gets_the_new_one`: a slice.2 file with punch_timeout_ms = 4000 loads and saves as 8000, other values are kept. (b) `refusals::tests::a_keyed_log_stays_intact_after_clearing` and `an_unreadable_log_key_clears_nothing`: clear-refusals keeps a keyed sessions.log Valid past the head (tagged_beyond_head 1) and refuses when the key cannot be read. (c) `fsm::tests::an_attended_request_never_ends_the_devices_unattended_session`: an attended request while the same device's unattended session is live gets BUSY with no question, and the session goes on."
+    }
+   ],
+   "behaviour_changes": "On disk: a config.toml holding punch_timeout_ms = 4000 (the slice.2 default) now loads as 8000, and the next save writes 8000; every other value is kept. `tornect devices --clear-refusals` writes its pair_rejected/REFUSALS_CLEARED lines with the home's K_log tag when a K_master exists, and writes them before saving trusted-devices.toml. When that key cannot be read, the command refuses with 'this home's log key could not be read, so nothing was cleared ...' and changes nothing. On a home that was never used it prints 'nothing to clear' and creates no files. On a lock error with no host running it says 'could not take the host lock of <dir> (...), so nothing was cleared' instead of naming a running host. Peers: an attended SESSION_REQUEST from a device whose own unattended session is live now gets SESSION_REJECT{BUSY} and no question is shown; before, that session was ended with BYE{REPLACED} and the person was asked. A replacement no longer reaches unattended sessions at all. Attended-to-attended replacement is unchanged. Client text for a session BUSY is now: 'The host is busy: another session is live or starting there, the request was taken down there before anyone answered, or it was asked too often; try again later.' A terminal host without a terminal (AutoDeny) no longer prints the 'pairing is being refused ... restart Tornect just before pairing' line. Nothing new travels on the wire, and no new value or event kind is stored on disk.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast (log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-full.log, on HEAD 201ebdec)",
+     "result": "sumtests: 3052 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets); app binary 'test result: ok. 964 passed; 0 failed; 0 ignored ... finished in 507.52s'; exit 0. Single run; no failures to recheck."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-winlint.log)",
+     "result": "Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 1m 55s; exit 0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (log /home/mx/Tornect/target/tmp/logs/r2-host-cli-1-doc.log)",
+     "result": "Documenting tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 1m 18s; Generated .../doc/tornect/index.html and 11 other files; exit 0; no warnings"
+    },
+    {
+     "command": "cargo fmt --all -- --check and cargo clippy --workspace --all-targets -- -D warnings (both run by the pre-commit hook through /home/mx/Tornect/target/tools/locked git commit, for each of the 9 commits)",
+     "result": "Every commit passed both. Example: commit 201ebdec 'Finished `dev` profile [optimized] target(s) in 2.21s'. One commit attempt (26fe1d37's first try) was refused by the fmt check on the uncommitted fsm/tests.rs. I fixed it with cg fmt --all and the commit then passed."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- config::",
+     "result": "tornect-core: test result: ok. 26 passed; 0 failed (includes a_slice2_file_with_the_old_punch_default_gets_the_new_one ... ok)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- refusals::",
+     "result": "test result: ok. 6 passed; 0 failed (a_keyed_log_stays_intact_after_clearing, an_unreadable_log_key_clears_nothing, a_lock_error_does_not_blame_a_host, and the 3 earlier tests)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- fsm::",
+     "result": "197 passed, 0 failed (includes an_attended_request_never_ends_the_devices_unattended_session, a_devices_new_request_replaces_its_own_vanished_session, a_replacing_request_is_still_asked_and_can_be_refused)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- an_attended_request_never_ends (with only the watch_replacement arming reverted; host.rs then restored with git checkout)",
+     "result": "FAILED as expected: tests.rs:1027:26 called `Result::unwrap()` on an `Err` value: Frame(Io(Kind(BrokenPipe)))"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- starved, then -- a_host_that_cannot_ask",
+     "result": "4 passed, 0 failed; then a_host_that_cannot_ask_is_not_told_that_pairing_is_refused ... ok"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- a_busy_session_refusal a_busy_pairing_refusal",
+     "result": "test result: ok. 2 passed; 0 failed"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "The worktree was clean at start (git status --porcelain printed nothing); nothing was restored.",
+    "refusals::tests::an_unreadable_log_key_clears_nothing was not observed failing against the old code. Its first pre-fix run failed because the test used the wrong key path (missing `.secret`). The old code writes untagged lines and returns Ok, so unwrap_err would panic, but that run did not happen.",
+    "The ordering assertion added in a4c0fc3d (old end < question < new start) is a regression guard on existing behaviour. No mutation check was run for it.",
+    "Not done, low severity: the §B.8.6.4 'already connected from this device' notice on the replacing question (window sheet and terminal). It needs a new SessionRequestSummary field and new wording in the window; this is for the orchestrator to decide.",
+    "Window lane (ui/pages/sessions.rs): NOT_ASKED and WITHDRAWN session_denied lines are still shown as 'refused'.",
+    "Next group: app-cli-host-5, the per-attempt terminal line 'pairing refused for device <fp> (BANNED|TIMEOUT)' in describe_outcome; core-storage-3, a viewer's client appends that do not take the host lock and can fork the sessions.log chain.",
+    "Still open (M4, §B.8.15 A7): an unattended request from the device whose unattended session is live still gets SESSION_ACTIVE after the PAKE, for up to ESTABLISHED_IDLE (90 s). Separately, attended replacement ends the old session before the person answers, so a refusal leaves that device with no session (as designed).",
+    "Diagnostic gap, left alone: the late_candidates flag cannot mark a fallback where the host's candidates never arrived inside the window (latest = None).",
+    "The live Tor tests were not run: nothing that travels to a peer changed (BUSY is an existing code)."
+   ]
+  },
+  "recheck:r2-host-cli-1": {
+   "verdict": "Pass: no blocking findings. The new commits close all four findings that blocked. I read the code statically at 201ebdec and did not build or run anything.\n\n(1) HIGH, clear-refusals untagged line: closed by 2c72d3d7. In apps/tornect/src/refusals.rs, clear() now calls keyed_log() (lines 108-125) before it writes anything. keyed_log reads K_log the same way ua_client::append_own does (FileSecretStore::open, then GrantStore::current_log_key, then set_log_key). FileSecretStore is the only SecretStore implementation in the tree, so the key comes from the same place the host reads it. On KeystoreLocked the command refuses and changes nothing. read_master_from (store.rs:229-235) turns every keystore read error into KeystoreLocked, so a chmod 000 key file takes that path. The lines are now appended before devices.save. The test a_keyed_log_stays_intact_after_clearing sets up a real K_master with MutationGuard::master_on and asserts Valid with tagged_beyond_head == 1. Against the old code it must fail, because untagged lines come after the key epoch.\n\n(2) MEDIUM, an attended request ends the device's own unattended session: closed by 98e785ed, with two independent changes. First, LiveSessions::live_only_of (host.rs:1036-1044) now requires `s.device == *device && !s.unattended`. Second, kill.watch_replacement is armed only when `!unattended` (host.rs:1683-1688). That `unattended` is the same variable (host.rs:1397) that fills LiveSession.unattended (host.rs:1833), so the two places agree. replace_device has exactly one caller (host.rs:676). The new test runs a real PAKE and a real unattended session, and its Ordered double passes calls through to the real LiveSessions.\n\n(3) and (4) MEDIUM, a slice.2 config.toml keeps the 4 s punch window: closed by 8b418a8e. Config::load is the only parser of config.toml, and it calls migrate_defaults (config.rs:882) before validate. Exactly 4000 becomes 8000; any other value stays as written. No caller uses the return value, so no STUN-specific message fires by mistake. The test fails on the old code, and its message matches the one the QA reported.\n\nNothing new is blocking. The follow-ups add nothing to the wire and no new event kind. The new BUSY answer for a copied key comes from a path that existed already, is limited by the session limiter, and writes the same PopupSuppressed record as before. The BUSY text change (10236efa), the starved-watcher gating (201ebdec), the ordering test (a4c0fc3d) and the comment/doc commits (03f0c6b0, 109abc88) open no new risk.\n\nChecklist, items this diff touches only:\n- Item 1, consent gating: PASS. An attended request now ends nothing that its second factor did not let in (host.rs:1531, 1683-1688).\n- Item 4, unattended: PASS for the live-session pre-emption rule. The post-PAKE replacement stays open (M4, §B.8.15 A7), as before.\n- Item 5, key material: PASS. The K_log bytes are not in the error text; the message names only the keys directory.\n- Item 8, all events reach sessions.log: PASS. The clear-refusals lines are now written before the change is saved.\n- Item 11, §B.8.16 \"Logs\" bullet (hash chain and tag, tagged lines beyond the head accepted): PASS for refusals.rs. The other §B.8.16 bullets are N/A here.\n- Items 2, 3, 6, 7, 9 and 10: N/A. Nothing in this diff touches envelope parsing, pairing or SAS, transport, unsafe code, fuzz targets or dependencies.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "LOW: no test fails if only the live_only_of change (blocking fix 2) is reverted",
+     "detail": "crates/tornect-signal/src/fsm/tests.rs an_attended_request_never_ends_the_devices_unattended_session runs in real time. If LiveSessions::live_only_of is put back to `s.device == *device` and the watch_replacement arming is kept, replace_own_session calls replace_device. That call reaches nothing, because the unattended session is not armed. The loop then polls for REPLACE_WAIT (3 s) and returns false, and the request still gets BUSY with no question while the session goes on, so the test passes. The author's mutation check reverted only the arming. The live_only_of hunk (host.rs:1036-1044) is defence in depth, and its only visible effect is a 3 s stall before BUSY. Add an assertion that fails without it: for example a unit test that LiveSessions::live_only_of(D) is false when D's only live entry has unattended = true, or a time bound on the BUSY answer under `start_paused`."
+    },
+    {
+     "title": "LOW: a failed second append still says 'nothing was cleared' after one line was written",
+     "detail": "apps/tornect/src/refusals.rs:76-84 appends one pair_rejected/REFUSALS_CLEARED line per device and stops at the first error with the message 'sessions.log could not record it, so nothing was cleared'. With `all` and several bans, if line 1 is written and line 2 fails, the log says device 1 was cleared but trusted-devices.toml is never saved. The log then claims a lift that did not happen. This needs a disk-full or I/O error between two appends, and it errs toward more refusal, never less. Either collect the records first and say 'some lines may have been written', or save the file whenever at least one line was written."
+    },
+    {
+     "title": "LOW: the 'cannot ask' gating in run_host is not tested; only the helper is",
+     "detail": "apps/tornect/src/host.rs a_host_that_cannot_ask_is_not_told_that_pairing_is_refused tests watch_starved_if_asking(asks, ...) directly. In tor_cmd.rs:376, `let asks = prompter.is_some();` is set before wire_cli moves the prompter, and no test covers that line. Reversing or dropping it would go unnoticed. It only affects terminal UX, not security."
+    },
+    {
+     "title": "LOW: an_unreadable_log_key_clears_nothing relies on not running as root",
+     "detail": "The test makes the K_master file unreadable with chmod 000. Under root, the read succeeds and the test fails. That is harmless on GitHub's hosted runners and on the build VM, but the test should skip itself when euid == 0 so a container CI does not see a false red. The author also never ran it against the old code. My reading: the old clear() returned Ok there, so the test's unwrap_err would panic, meaning it can fail."
+    },
+    {
+     "title": "Still open from the finding, as the author recorded: the replacing question carries no 'already connected from this device' notice",
+     "detail": "Attended-to-attended replacement still ends the old session before the person is asked, and nothing on the window sheet or in the terminal question says so (§B.8.6.4). After 98e785ed this reaches attended sessions only, and a device could already stage the same thing with a BYE followed by a new request. I agree it is low. The M1-44 / §B.8.6.4 amendments in doc_changes_needed should record it as open."
+    },
+    {
+     "title": "Doc changes are proposed, not committed",
+     "detail": "None of the decisions.md (M1-79, M1-44/M1-13, M1-9), PLAN.md (§B.2, §B.8.6.4, §B.8.17 item 7, Part E), README, release-note or VERIFICATION.md rows are in these commits. PLAN.md:2442 still says `network.punch_timeout_ms` (4 s). The orchestrator must land them before the beta notes go out, or the README's '8 s' sentence and the clear-refusals instructions will contradict the plan."
+    }
+   ],
+   "requested_checks": [
+    "Mutation check for blocking fix 2: revert only the live_only_of change in crates/tornect-signal/src/fsm/host.rs (back to `s.device == *device`), keep the !unattended arming, and run `cargo test -p tornect-signal -- an_attended_request_never_ends_the_devices_unattended_session`. I expect it to pass, which would confirm the live_only_of hunk has no failing test.",
+    "Run refusals::tests::an_unreadable_log_key_clears_nothing once against 0418d5cf's clear() (cherry-pick the test only) to observe the failure the author did not observe.",
+    "Run the full gate (`cargo xtask verify` with RUST_TEST_THREADS=4) on 201ebdec on the build VM. The author's runs were `cg` wrappers, and fmt and clippy ran per commit in the pre-commit hook."
+   ]
+  },
+  "fix:r2-ui": {
+   "start": "00c849a3e287de3096c930553546b893258ff9f8",
+   "head": "33d37ff56b8b1f0948e2a5140f92398ce4b9ac11",
+   "outcomes": [
+    {
+     "id": "app-ui-consent-4",
+     "outcome": "fixed",
+     "commits": [
+      "78da1aa9"
+     ],
+     "test": "apps/tornect/src/ui/keys.rs keys::tests::the_chords_m_is_the_physical_m_only_on_a_layout_of_another_script. It ran first against is_m_of with only today's rule (the layout's own M) and failed with: \"panicked at apps/tornect/src/ui/keys.rs:473:13: ь\" (log: target/tmp/logs/r2-ui-item1-before.log). After the fix the ui::keys:: tests pass (9 passed).",
+     "notes": "The decision is now the pure function keys::is_m_of(layout: Option<&str>, physical_m: bool). (1) The layout's own m/M matches, as before. (2) When every character the key types is a letter outside all Unicode Latin blocks (Basic Latin through Latin Extended-B, IPA, phonetic extensions, Latin Extended Additional/-C/-D/-E, the Latin ligatures, full-width Latin), the physical KeyM matches. (3) A comma, a digit, another Latin letter (z, ñ, ü, µ), an empty string, a named key or a dead key on the physical M never makes the chord, so AZERTY's physical M (a comma) does not fire it, and neither does a Latin layout that types some other letter there. The reviewer's first fix_plan wording (\"no ASCII alphabetic char\") would have made AZERTY's comma fire the chord, which contradicts its own test plan; the code follows the test plan instead. The host still never sees the chord: Chord::feed and key_route are unchanged, and the M that makes the chord is swallowed as before. Other chords matched by character: Ctrl+L (connect field), Ctrl+Q, Ctrl+A and the clipboard keys go through egui-winit 0.36.2, which falls back to the physical key when the layout's character has no egui key name (egui-winit lib.rs, `logical_key.or(physical_key)`, the comment there names non-Latin layouts). So they already work with a Russian layout. The panic key (Ctrl+Alt+End) is a named key matched on the host. No other chord has this defect. The macOS build keeps its physical-M rule. The runtime check on a real keyboard stays NEEDS-DEVICE."
+    },
+    {
+     "id": "app-ui-consent-5",
+     "outcome": "fixed",
+     "commits": [
+      "06b94f10"
+     ],
+     "test": "crates/tornect-signal/src/fsm/tests.rs fsm::tests::a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned failed before the fix: `left: \"Desk\\\". Codes were checked by Tornect, answer Yes. \\\"\"  right: \"2bflemtu…\"`. apps/tornect/src/ui/book.rs ui::book::tests::a_pinned_label_the_label_rules_refuse_is_listed_by_its_short_form failed with `left: Some(\"View only · Relayed via Tor\") right: Some(\"ybimky32…\")`. ui::view::tests::the_code_question_quotes_a_host_name_quote_free_and_cut failed with `The host accepted; it calls itself \"View only · Relayed via Tor\". Did its screen show this code?`. ui::pages::viewer::tests::the_host_label_comes_after_the_badge_and_the_chip_cut failed because the drawn texts included the whole label `Tor relay · 60 fps · \"control\" desk upstairs`. For the three app tests, the fix hunks were taken out with the tests kept (log: target/tmp/logs/r2-ui-item2-app-before.log: 3 failed). All four pass after the fix, along with 241 + 159 neighbouring tests.",
+     "notes": "Change: a new function tornect_core::trusted::host_label(host, declared). It returns the declared name when words::label_refusal accepts it; otherwise it returns `<ID short form>…`, the form the window already gives a computer with no name. No second set of rules was written. Where it is used: (1) the client handshake (fsm/client.rs pair()) for both the code question and the pin; (2) a label pinned by an earlier version, on the known-host path, so session.host_label() never carries a refused label (this covers the stream toolbar, the help and pause lines, the connect and end notes, and the CLI); (3) book.rs Computer.pinned (lists, title(), \"Paired as\"); a refused declared name is not listed; (4) backend.rs Forget note and the unattended notes (known.label). The code question also applies quoted_free plus shown() (24 characters). The toolbar now draws the host label after the badge and the mode chip, cut and quote-free. A name the user saved (address-book rename) is shown as typed, and the test checks it, quotes and middle dot included. File scope: crates/tornect-signal/src/fsm/client.rs got 3 changed expressions plus 2 comment lines, all in pair() and the known-host match. fsm/tests.rs got one new test, inserted after pair_only_then_known_host_session_and_denials. Both files are in lane A's directory, but lane A's briefs name only fsm/host.rs; flag both files for the merge. Compatibility: nothing new travels on the wire. A new pin of a refused name is stored as `abcd2345…`, a plain label that slice.2 reads as it reads any label. Not done: the help line and the pause note quote v.host uncut. v.host now comes from host_label, so it can hold no quotation mark, middle dot or device words, but it can be up to 64 characters long; those lines wrap."
+    },
+    {
+     "id": "session-services-3",
+     "outcome": "fixed",
+     "commits": [
+      "0a8322da"
+     ],
+     "test": "Tests that failed before the fix (log: target/tmp/logs/r2-ui-item3-before-kept.log): (1) crates/tornect-core/src/files.rs files::tests::blank_runs_in_a_name_become_one_space: `assertion left == right failed: \"Invoice.pdf<150 spaces>.exe\"`. (2) ui::pages::viewer::panels::tests::a_cut_name_keeps_its_extension_in_sight: `left: \"Downloaded \\\"Invoice.pdf                             …\\\" to Downloads › Tornect\"`. (3) ui::pages::viewer::panels::tests::a_long_rows_extension_stays_drawn: the drawn rows held `\"Invoice for the north office quart…\"` and no `.exe`. (4) The updated expectations in panels transfer_lines_say_where_each_file_stands and strip transfer_lines_say_where_each_file_stands, which failed with `left: \"Receiving \\\"nnnn…(40 n)…\\\" · 45%\"`. After the fix, files:: (15 tests, the proptests among them), ui::pages::viewer, ui::view::strip and services:: all pass.",
+     "notes": "sanitize_name now collapses every run of files::is_blank characters into one ASCII space before it trims and cuts. is_blank covers char::is_whitespace (U+0009–000D, U+0020, U+0085, U+00A0, U+1680, U+2000–200A, U+2028, U+2029, U+202F, U+205F, U+3000) plus U+2800 BRAILLE PATTERN BLANK and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD. Those two are drawn blank but are neither white space nor invisible. U+115F, U+1160, U+3164, U+FFA0, U+180E and the zero-width characters were already dropped by is_invisible_or_control. The function is still idempotent (unit cases plus the existing proptests), and the device-name and length rules are untouched. The old device-by-cut cases used runs of spaces, which now collapse, so they are rebuilt with runs of dots, which still reach the cut and give _CON, _NUL, _COM1, _aux, _CON<dots>.txt and _COM3<dots>.log. The space-padded inputs now expect `CON x` and the like. Display: panels::cut (used by the viewer's transfer lines and, as cut_name, by the host strip's incoming rows) collapses blanks and cuts in the head. The result is head + `…` + extension, still NAME_CHARS + 1 characters. A Their files / Send files row whose name does not fit draws the cut head and then the extension (plus the lossy note) as a separate label that is never cut. Names that fit, folders and names without an extension draw as before. Shown versus written: a Done line shows `stored`, which is Untrusted::file_name = sanitize_name, the name written to disk, and the test asserts they are equal. The listing shows Untrusted::shown(raw) with blanks collapsed, which agrees with the disk name on blanks but not on `<>:\"|?*` or on long-name cuts (unchanged)."
+    },
+    {
+     "id": "premortem-e2e-5",
+     "outcome": "fixed",
+     "commits": [
+      "f31e1b15"
+     ],
+     "test": "apps/tornect/src/ui/pages/mod.rs ui::pages::tests::after_being_reachable_the_card_says_republishing failed before the logic change: `left: (\"Incoming requests: publishing this ID (the first time can take a few minutes)…\", #87_93_A3_FF) right: (\"Incoming requests: Tor is republishing this ID; connections usually still arrive\", #87_93_A3_FF)` (log: target/tmp/logs/r2-ui-item4-before.log). After the fix, ui::pages::tests, home, preview and view tests pass (189 passed).",
+     "notes": "This is the window's half only; the terminal's half belongs to r2-host-cli in lane A. Hosting::Published has a new field, was_reachable. watch_reachability sets it from its own `announced` flag, so it covers one listener run, and a restarted service starts over. While it is set, a Starting or Trying phase gives the chip `Republishing…` (Tone::Neutral) and the hosting line REPUBLISHING_LINE in the muted colour, and UNTIL_PUBLISHED (\"connections to it will not arrive yet\") is not shown. Broken still says `Publishing failed` with PUBLISH_BROKEN_LINE (asserted in the test). Hosting::Publishing, Waiting and Off are unchanged. The field was added to the 9 existing constructors (backend, preview, view and pages tests). Hosting is a window model, never stored or sent."
+    },
+    {
+     "id": "r2-ui-5-banner-level",
+     "outcome": "fixed",
+     "commits": [
+      "33d37ff5"
+     ],
+     "test": "apps/tornect/src/ui/view.rs ui::view::tests::the_banner_draws_the_level_whole_at_the_default_width, written first and run on the old code. It failed with `1 screen(s), admin true: [... \"SHARING · sees and controls this screen as administrato…\" ...] left: false right: true` (log: target/tmp/logs/r2-ui-item5-before.log). That confirms the reviewer's arithmetic: what was drawn at 560 points was \"…as administrato…\". After the fix it passes, along with the 77 tests matching banner, ui::view::tests and ui::indicator, among them a_long_label_keeps_the_banners_stop_in_the_window and the_banner_names_the_screens_of_a_host_with_several, which are unchanged.",
+     "notes": "The level now follows the indicator. The first line keeps the headline, the mode (\"sees and controls this screen\" / \"this computer's screens\" / \"… (view only)\") and the cut viewer label, so it reads as before minus \" as administrator\". In an administrator session the second line starts with AS_ADMINISTRATOR (\"as administrator · \") as a label of its own (`.extend()`, never cut), followed by the capture or starting detail (wrapped). A non-administrator second line is unchanged. Stop sharing and the clock are in the same horizontal row as before, and the test asserts that Stop's bounds are identical for admin and non-admin and within 560. The test reads the TextRun rows, which hold what is drawn. One harness finding: in the egui harness the banner panel gets its second line's height only on the third pass, and a label outside the clip produces no TextRun. The new test and the updated the_banner_says_an_administrator_session therefore call a `settled` helper (two more passes). This was checked with a temporary debug test (removed before the commit): after 5 passes both `as administrator · ` and `gdi 1920×1080 · their keyboard and mouse act on this desktop` are drawn. It is a one-frame layout settle, not a missing line. Changed existing test: the_banner_says_an_administrator_session now asserts that the drawn rows contain AS_ADMINISTRATOR exactly when admin, instead of checking the accessibility label, which the brief calls out as reading words the person does not see."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Row `session-services-3`: replace \"planned: group r2-ui, item 3\" with \"fixed: group r2-ui, `0a8322da` (blank runs in sanitize_name become one space; cut rows keep the extension)\". Row `app-ui-consent-4`: replace \"planned: group r2-ui, item 1\" with \"fixed: group r2-ui, `78da1aa9` (the physical M with a layout of another script)\". Row `app-ui-consent-5`: replace \"planned: group r2-ui, item 2\" with \"fixed: group r2-ui, `06b94f10` (tornect_core::trusted::host_label on the viewer's side)\". Row `premortem-e2e-5`: replace \"planned: group r2-host-cli, item 6, and group r2-ui, item 4\" with \"the window's half fixed: group r2-ui, `f31e1b15`; the terminal's half: group r2-host-cli, item 6\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row starting \"The chord Ctrl+Alt+Shift+M (either side of each modifier, the layout's M)\": replace \"the layout's M)\" with \"the layout's M; with a layout of another script, the physical M key)\" and append to its test list \"; `keys::tests::the_chords_m_is_the_physical_m_only_on_a_layout_of_another_script` (app-ui-consent-4, `78da1aa9`)\". Row \"The chord on a real keyboard\": replace the last sentence \"With a layout whose M key types no Latin m (Russian), the chord, built on the layout's M, is not expected to fire: note what it does\" with \"With a Russian layout (its M key types ь) the chord fires on the physical M key; with French AZERTY it fires on the key labelled M and not on the key where a US keyboard has M (which types a comma there)\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row \"The host's banner and indicator say the administrator level the host signed (\\\"as administrator\\\"), and never push the mode out\": append to its evidence \"; since 2026-12-08 (`33d37ff5`) the banner draws the level as a label of its own, never cut, first on its second line (it was drawn \\\"…as administrato…\\\" at the default 560-point width, and with two screens not at all); `view::tests::the_banner_draws_the_level_whole_at_the_default_width` reads the drawn rows (TextRun) at 560 × 720 for one screen and two, administrator and not, and checks that Stop sharing does not move\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row starting \"While this computer's ID is being published, as Home's hosting line says it\": append \"; once this ID was reachable in this run, a later starting or trying phase reads \\\"Incoming requests: Tor is republishing this ID; connections usually still arrive\\\" with the neutral chip \\\"Republishing…\\\", and the sentence is not shown; a broken publish still says it failed (premortem-e2e-5, `f31e1b15`, `pages::tests::after_being_reachable_the_card_says_republishing`). Recipe: NEEDS-DEVICE(linux-desktop): leave `tornect gui` hosting until the chip reads \\\"Reachable over Tor\\\"; when Arti flips it back (seen 52 s to 23 min later), the chip reads \\\"Republishing…\\\", not \\\"Publishing…\\\"\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: \"A name a host declares follows the label rules on the viewer's side (app-ui-consent-5, `06b94f10`): a name `words::label_refusal` refuses (a quotation mark, a middle dot, three device words) is neither asked about in the code question nor pinned; the host's ID short form with an ellipsis stands in, also for a label pinned by an earlier version; the code question quotes the name quote-free and cut to 24 characters; the stream toolbar draws the host's label after the badge and the mode chip, cut; a name the user saved is shown as typed | VERIFIED (unit) | `fsm::tests::a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned`, `ui::book::tests::a_pinned_label_the_label_rules_refuse_is_listed_by_its_short_form`, `ui::view::tests::the_code_question_quotes_a_host_name_quote_free_and_cut`, `ui::pages::viewer::tests::the_host_label_comes_after_the_badge_and_the_chip_cut`\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: \"A peer-chosen file name cannot hide its extension behind blanks (session-services-3, `0a8322da`): `sanitize_name` makes every run of white space, U+2800 and U+1D159 one space (idempotent; device and length rules unchanged); transfer lines and the host's incoming rows cut a long name in its head and keep the extension after the ellipsis; a Their files / Send files row too long for its width draws the cut head and the extension after it, never cut | VERIFIED (unit, egui harness) | `files::tests::blank_runs_in_a_name_become_one_space`, `files::tests::names_from_the_other_computer_are_made_safe` (device cases now padded with dots), `ui::pages::viewer::panels::tests::{a_cut_name_keeps_its_extension_in_sight, a_long_rows_extension_stays_drawn}`, `ui::view::strip::tests::transfer_lines_say_where_each_file_stands`\"."
+    }
+   ],
+   "behaviour_changes": "Window, viewer: (1) Ctrl+Alt+Shift+M now also fires on the physical M key when the active layout types a letter of a non-Latin script there (Russian, Greek, Hebrew, Arabic, Korean, Thai). Latin layouts behave as before. (2) If a host declares a name the label rules refuse (a quotation mark, a middle dot, or three device words), the code question, the pin in known-hosts.toml, the session label, the stream toolbar, the lists and the notes all show `<first 8 ID characters>…` instead. This also applies to a label pinned by an earlier version, shown that way though the file keeps the old text. A declared name that the rules refuse is no longer listed as \\\"Last seen calling itself\\\". The code question quotes the host name with no quotation marks or middle dots, cut to 24 characters. The stream toolbar now shows the host label after the route badge and the mode chip, cut to 24 characters, where before it came first and uncut. Names the user saved are unchanged. (3) A downloaded file whose peer-chosen name holds runs of spaces or blank look-alikes is written to disk with each run made one ASCII space; a single non-breaking or other Unicode space also becomes an ASCII space, and leading/trailing U+2800 is now trimmed. The same holds for uploads stored in a host's inbox. Transfer lines and the host strip's file rows cut a long name as head + `…` + extension (still 41 characters), not head + `…`. A Their files / Send files row too long for its width keeps the extension visible after the cut head. Window, host: (4) Once the onion service has been reachable in this run, a later Bootstrapping/Recovering phase shows the chip \\\"Republishing…\\\" (neutral) and the line \\\"Incoming requests: Tor is republishing this ID; connections usually still arrive\\\", without the first-run sentence that connections will not arrive. (5) In an administrator session the sharing banner's first line no longer contains \\\"as administrator\\\". The level is drawn whole as \\\"as administrator · \\\" at the start of the banner's second line, before the capture detail. Stop sharing and the clock do not move. Nothing that travels to a peer changed.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace  (on 33d37ff5; log target/tmp/logs/r2-ui-full.log)",
+     "result": "EXIT 0; sumtests: 3109 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets); no FAILED line in the log. The merge commit 00c849a3 showed no failing test from other groups."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint  (on 33d37ff5)",
+     "result": "Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 2m 19s; EXIT 0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps  (on 33d37ff5)",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 18s; Generated .../doc/tornect/index.html and 11 other files; EXIT 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings  (before each commit; the pre-commit hook ran fmt --check and clippy again on every commit)",
+     "result": "CLIPPY 0 before commits 2–5. Item 1 also finished clean (`Finished dev profile`). One failure on the way: an unused-qualification error from a `use tornect_core::trusted;` in fsm/client.rs. It was fixed by using the full path, so the existing line 859 stays untouched. Every commit's hook printed `Finished` and the commit exit status was 0."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check",
+     "result": "FMT 0 at each item. Item 2's first check reported a diff in backend.rs; `cargo fmt --all` fixed it and the check then passed."
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>' after the first commit",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "Merge note: commit 06b94f10 changes crates/tornect-signal/src/fsm/client.rs (3 expressions and 2 comment lines in pair() and the known-host match) and adds a test to crates/tornect-signal/src/fsm/tests.rs right after pair_only_then_known_host_session_and_denials. Both are in lane A's fsm/ directory; lane A's briefs name only fsm/host.rs, but check these hunks when merging.",
+    "Process: once I wrapped a `locked git commit` in `timeout 590` and it was cut off while it was still waiting for the build lock. Nothing had been committed or changed (the index still held the staged file), and the commit was then rerun in the background and succeeded.",
+    "The listing (Their files) shows Untrusted::shown(raw) with blanks collapsed, but the disk name is sanitize_name(raw). The two agree on blanks, not on `<>:\"|?*` → `_` or on how long names are cut; that was not changed.",
+    "The stream window's help line and pause note name the host uncut. The name now comes from host_label, so it can hold no quote, middle dot or device words, but it can be up to 64 characters; these lines wrap.",
+    "Egui harness finding (tests only): the sharing banner's panel takes its second line's height only on the third pass, so a test reading TextRun rows of that line needs two extra passes (the `settled` helper in view.rs tests). This is not a visible defect.",
+    "NEEDS-DEVICE: the chord with a real Russian and AZERTY keyboard (Linux and Windows); the republishing wording after a real Running → Bootstrapping flip; the banner at 560 px on a real Windows host in an administrator session."
+   ]
+  },
+  "review:r2-ui": {
+   "verdict": "APPROVE for the v0.1.0-slice.3 beta. Nothing in 00c849a3..33d37ff5 is blocking. I read all five commits and the code around each change, and none of the author's \"fixed\" claims turned out false: each fix closes the scenario its finding names. All five new tests failed before their fix; I checked this in the author's logs under /home/mx/Tornect/target/tmp/logs (r2-ui-item1..5-before*.log hold real assertion failures, among them \"SHARING · sees and controls this screen as administrato…\"), and r2-ui-full.log sums to 3109 passed, 0 failed.\n\nPer item:\n(1) app-ui-consent-4: fixed. keys.rs is_m_of can match only the physical KeyM, and only when every character it types is an alphabetic letter outside the Latin blocks. AZERTY's \",\", Turkish-F's \"ö\", \"µ\", digits, dead keys and None never make the chord. Chord::feed and key_route are unchanged, so the host still never sees the M. The author was right to drop the fix_plan's \"no ASCII alphabetic\" wording, which would have let AZERTY's comma fire the chord. Only keys.rs matches keys by character; egui-winit 0.36.2 lib.rs:1015-1019 confirms the physical-key fallback for the other shortcuts.\n(2) app-ui-consent-5: fixed for the surfaces the finding lists. host_label (trusted.rs) is the only rule set (words::label_refusal), applied after the PAIR_ACCEPT key check and before the SAS question and the pin (fsm/client.rs pair()), and to pins from slice.2 on the known-host path, in book.rs, in forget() and in viewed(). Nothing on the wire changed. Some host-chosen text is still left; see the nonblocking items.\n(3) session-services-3: fixed. The order in files.rs is: drop invisible characters, map the reserved characters, collapse blanks, trim, fit, check device names. The result is still idempotent. \"CON .txt\" now becomes \"_CON .txt\" because reserved_on_windows trims ASCII spaces, which is stricter than before. Done lines show download.rs:934 Untrusted::file_name(incoming.stored), which is the name on disk. cut() and row_name keep the extension; there is one narrow exception for names marked lossy (nonblocking).\n(4) premortem-e2e-5, the window's half: fixed. The Broken state is unchanged, and a restart starts over with the first-run wording.\n(5) Banner level: fixed. AS_ADMINISTRATOR is its own label drawn with .extend(). The test reads the drawn TextRun rows at 560×720 and confirms Stop sharing does not move. The repaint every 500 ms while sharing covers the layout settle.\n\nChecklist:\n1 Consent gating: PASS/N/A. consent.rs and the accept loop are untouched; the banner change is layout only.\n2 Envelope: N/A. No wire change; the label is taken after signature verification and chan.absorb.\n3 Pairing: PASS. Sas::derive(th_hello_ack, sas_nonce) is unchanged; the pin now stores the host_label value.\n4 Unattended: N/A, display only.\n5 Key material: N/A.\n6 Transport: N/A.\n7 Unsafe: PASS, none added (grep).\n8 Abuse/UX: PASS. The indicator is untouched and the banner's Stop is fixed in place; one log-name inconsistency is noted below.\n9 Fuzz: N/A. No parser changed; sanitize_name is covered by proptests only, which §D.5 does not require for file names.\n10 Dependencies: PASS. No manifest or lock change.\n11 §B.8.16: Logs \"pinned label only\" is PASS with a note (a nonblocking item below); every other item is N/A.\n\nNot read: lane A's branch beyond the hunk headers of the files that overlap; tor_cmd.rs and prompt.rs, except where they use labels; the VERIFICATION and README rows; egui's truncation code (I relied on its documented behaviour).",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Low: the host label is still unquoted inside the help line and the pause note, which describe where the keyboard goes",
+     "detail": "apps/tornect/src/ui/pages/viewer.rs help_line() and pause_note() put v.host, the label a host chose, unquoted in the middle of the sentence: \"…your keyboard goes to {whom}. Press Ctrl+Alt+Shift+M…\". host_label lets through a name like \"nobody. Your keyboard stays on this computer\" (44 characters, one BIP39 word, no quotation mark or middle dot), so the trusted line reads \"your keyboard goes to nobody. Your keyboard stays on this computer.\" A host could use that to back up a fake local prompt drawn inside the stream. This was already so in slice.2. The author lists these lines as \"uncut\", but the real gap is that they are unquoted. Fix: quote and cut the name as the code question does: format!(\"…goes to \\\"{}\\\". …\", shown(&quoted_free(&v.host))), and the same in pause_note. The chat header in panels.rs:224 is already quoted but not cut."
+    },
+    {
+     "title": "Low: the toolbar draws the host label without quotes, right after the mode chip",
+     "detail": "viewer.rs toolbar: ui.label(RichText::new(shown(&quoted_free(&v.host))).strong()) comes straight after the chip and before \"Pause input\". The banner's form, which the old brief asked for, puts the cut label inside quotation marks; the toolbar strips quotes from the label but does not add any around it. A host named \"View only\" has two BIP39 words and is accepted, so the toolbar reads \"Tor relay · 60 fps  Control  View only  Pause input\". A label after the chip can still pass for a mode word. Fix: draw it as \"\\\"{}\\\"\", as the banner does, or in a muted style with a prefix. Extend the_host_label_comes_after_the_badge_and_the_chip_cut to cover a label of \"View only\"."
+    },
+    {
+     "title": "Low: labels pinned by slice.2 that the rules refuse still reach some surfaces unfiltered",
+     "detail": "host_label is not applied in four places. (a) apps/tornect/src/ui/backend.rs admin_command (~3944, `let host = known.label.clone()`): the admin notes and log_attempt. (b) apps/tornect/src/ui/recognize.rs named() (~436-437): the raw pin.label and the raw address-book declared name go into the look-alike names. They are shown in the connect field's warning and on the host's own pairing sheet, view.rs ~1965, as \"Looks like your saved device \\\"{like}\\\"\" with no quoted_free. (c) The CLI's unattended notes in tor_cmd.rs (lane A). (d) The comment at consent.rs:781. Only pins made under slice.2 are affected, because new pins already hold the host_label value. Fix: map pin labels through host_label in named() and admin_command, and leave tor_cmd.rs to lane A."
+    },
+    {
+     "title": "Low: sessions.log names a host with a refused label from slice.2 in two ways",
+     "detail": "viewed() replaces known.label with host_label before b.log_attempt, so the unattended record names the host \"abcd2345…\". admin_command logs the raw pinned label for the same host. §B.8.16 asks for the pinned label only. Choose one: log the label as stored, or apply host_label in both places."
+    },
+    {
+     "title": "Low: on a lossy row whose name nearly fills the width, the truncation can cut off part of the extension",
+     "detail": "panels.rs row_name decides whether the name fits from width_of(name), measured without the lossy note, but the one-label path draws entry_name(entry) = name + \" (name shown approximately)\" with .truncate(). If the name's width is within about one ellipsis width of the row, egui swaps the name's last glyphs for \"…\" (\".exe\" becomes \".e…\"). A host can force the lossy flag. Fix: measure `text` (entry_name) instead of `name` in the fits check."
+    },
+    {
+     "title": "Low: the code question says the host \"calls itself\" a name it never used",
+     "detail": "When host_label replaces the declared name, view.rs confirm_popup says \"it calls itself \\\"2bflemtu…\\\"\", but the host declared something else. This adds no risk: the ID is the dialled one, and an attacker could just declare a plausible name anyway. Still, consider the shared wording (\"The host accepted. Did its screen show this code?\") when the name was replaced. Separately, Settings does not check the owner's own device name against label_refusal, so a host named, for example, \"Office · Main\" appears to new viewers as its ID short form with no explanation. A hint in Settings would help."
+    },
+    {
+     "title": "Low: sanitize_name's doc example is out of date",
+     "detail": "crates/tornect-core/src/files.rs ~442-443 still says \"`CON`, 300 spaces and `x` is cut to `CON`\". After this change that input gives \"CON x\". Use the run-of-dots example the updated test uses."
+    },
+    {
+     "title": "Low: one test assertion cannot fail, and the new invariant has no property test",
+     "detail": "panels.rs a_cut_name_keeps_its_extension_in_sight first asserts Untrusted::file_name(padded) == sanitize_name(padded). Untrusted::file_name is sanitize_name, so this cannot fail. The claim that the shown name equals the name on disk holds from download.rs:934 and store.rs:316 (sanitize_name, then nth), not from this test. The proptests (files.rs sanitized_names_hold_their_rules) do not assert the new rule: no two adjacent is_blank characters, and no blank other than U+0020 in the output. Add that property."
+    },
+    {
+     "title": "Low: the banner's first line can still cut the mode with the UNATTENDED headline and two screens",
+     "detail": "The test covers only SHARING with control on. \"UNATTENDED\" is about 31 px wider than \"SHARING\" in Manrope, so \"UNATTENDED · sees and controls this computer's screens\" may be cut at the 560 px default (roughly 376 px needed against the reviewer's 371 px). The same may hold for \"… (view only)\". This was already so; the level itself is now safe on line 2. If the check below confirms the cut, a fix in the slice.3 follow-up is enough."
+    },
+    {
+     "title": "Info: the merge overlaps with lane A",
+     "detail": "Lane A (fix/slice3-a) also changes crates/tornect-core/src/trusted.rs (+38, clear_refusals) and crates/tornect-signal/src/fsm/tests.rs (+356). This group adds host_label to trusted.rs after KnownHost's impl, changes fsm/client.rs pair() and the known-host match, and adds one fsm test. The hunk headers do not overlap, but the fsm and trusted tests must be re-run after the merge."
+    },
+    {
+     "title": "Info: premortem-e2e-5 is fix_before_beta and only half closed here",
+     "detail": "Only the window's half is done. The terminal half (tor_cmd.rs spawn_status_reporter: print on every reachable transition) is r2-host-cli item 6 in lane A. Record the finding as fixed only after both halves are merged."
+    },
+    {
+     "title": "Info: on Windows, AltGr+Shift+M with a non-Latin layout is now the chord",
+     "detail": "Windows reports AltGr as Ctrl+Alt, so AltGr+Shift+physical-M with a Russian (for example typographic) or Greek layout is now swallowed as the chord instead of reaching the host. Latin layouts already behaved this way. This is accepted, but the NEEDS-DEVICE recipe in VERIFICATION should say so."
+    }
+   ],
+   "requested_checks": [
+    "On the merged tree, run the five new tests plus the unchanged ui::view::tests, ui::indicator, ui::consent, ui::keys, ui::pages::viewer, files:: and fsm:: tests. Confirm that no existing consent, indicator or arming test changed (the range changes only the_banner_says_an_administrator_session among the banner tests).",
+    "Extend the_banner_draws_the_level_whole_at_the_default_width to cover unattended: true with screens 1 and 2, control true and false, admin true and false, at 560×720. Check that the drawn rows hold the whole mode: \"UNATTENDED · sees and controls this computer's screens\" and \"… (view only)\".",
+    "Viewer toolbar and help line, with v.host = \"View only\" and with \"nobody. Your keyboard stays on this computer\" (both accepted by label_refusal): dump the drawn rows (the drawn() helper) and judge whether either reads as Tornect's own words.",
+    "In the Their files panel, use a lossy File entry whose name width is within 12 px of the row's name width and has the extension \".exe\". Check that \".exe\" is drawn whole.",
+    "After merging lane A: cargo test -p tornect-signal fsm:: and cargo test -p tornect-core trusted:: words:: files::.",
+    "NEEDS-DEVICE (Windows and Linux): Ctrl+Alt+Shift+M with Russian (ь), Greek (μ), Hebrew (צ) and French AZERTY layouts. On AZERTY the chord fires on the key labelled M and not on the comma key. On Windows, AltGr+Shift+M with a Russian layout is swallowed.",
+    "NEEDS-DEVICE (Windows viewer, any host): download a file the host names \"Invoice.pdf\" + 60×U+3000 + \".exe\". Confirm Downloads\\Tornect holds \"Invoice.pdf .exe\", the transfer line shows the same, and Explorer, with extensions shown, shows \".exe\".",
+    "NEEDS-DEVICE (linux-desktop): keep tornect gui hosting until the chip reads \"Reachable over Tor\". When Arti flips back to Bootstrapping, confirm the chip reads \"Republishing…\" and the line does not say \"connections to it will not arrive\"."
+   ]
+  },
+  "refute:r2-ui": {
+   "verdict": "Two of the author's claims are partly refuted. First, every new test passed 3 runs out of 3 on 33d37ff5, and each one fails in its own assertion once its fix is taken away. But four parts of the fixes have no test: three hunks of 06b94f10 (the PairOnly known-host branch in fsm/client.rs, and the Forget note and unattended label mapping in backend.rs) and the `was_reachable` wiring of f31e1b15. Second, one hostile case found a place the item 2 fix missed: the look-alike connect warning still quotes, raw, a pinned host label that the label rules refuse. I found no regression: the UI test binary passed 605 or 620 tests in my two altered runs, and every failure was one I expected. I did not re-run the whole workspace suite, the Windows lint or the doc step. I read the author's logs for those three; all show EXIT 0, and the suite log includes commit 5's tests. The tree is clean at 33d37ff5.",
+   "commits": [
+    {
+     "commit": "78da1aa9",
+     "tests": "ui::keys::tests::the_chords_m_is_the_physical_m_only_on_a_layout_of_another_script",
+     "passes_with_fix": "3 of 3 runs ok (logs /home/mx/Tornect/target/tmp/logs/r2-ui-qa-named-{1,2,3}.log)",
+     "fails_without_fix": "yes",
+     "evidence": "is_m_of body replaced by today's rule only (text.eq_ignore_ascii_case(\"m\")): `panicked at apps/tornect/src/ui/keys.rs:492:13: ь` (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-app-without.log)",
+     "notes": "I also ran a throw-away hostile test (Russian м on the physical V; full-width ｍ, ö, a space, a lone U+0301 and an Arabic-Indic digit on the physical M; Georgian and Thai on the physical M). It passed: no Latin or non-letter key fires the chord."
+    },
+    {
+     "commit": "06b94f10",
+     "tests": "fsm::tests::a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned; ui::book::tests::a_pinned_label_the_label_rules_refuse_is_listed_by_its_short_form; ui::view::tests::the_code_question_quotes_a_host_name_quote_free_and_cut; ui::pages::viewer::tests::the_host_label_comes_after_the_badge_and_the_chip_cut",
+     "passes_with_fix": "all 4 ok in 3 of 3 runs",
+     "fails_without_fix": "yes",
+     "evidence": "Pairing hunk alone taken away: fsm/tests.rs:951 `left: \"Desk\\\". Codes were checked by Tornect, answer Yes. \\\"\" right: \"2bflemtu…\"`. Known-host session branch taken away: fsm/tests.rs:993 `left: \"View only · Relayed via Tor\" right: \"2bflemtu…\"`. book.rs hunk: book.rs:280 `left: Some(\"View only · Relayed via Tor\")`. Confirm hunk: view.rs:3219 `The host accepted; it calls itself \"View only · Relayed via Tor\". Did its screen show this code?`. Toolbar hunks: viewer.rs:3295, the drawn texts hold the whole label `Tor relay · 60 fps · \"control\" desk upstairs`.",
+     "notes": "Only partly covered. Three product hunks have no test. (a) The fsm/client.rs `Some(k) if intent == Intent::PairOnly` branch: with only it taken away, all 192 fsm:: tests pass (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-signal-B1.log, EXIT 0). (b) backend.rs forget() and (c) backend.rs viewed(): with both taken away, 620 ui:: tests pass, and the only 2 failures are my own hostile tests in code these hunks do not touch (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-backend-hostile.log). See the blocking findings."
+    },
+    {
+     "commit": "0a8322da",
+     "tests": "files::tests::blank_runs_in_a_name_become_one_space; files::tests::names_from_the_other_computer_are_made_safe; ui::pages::viewer::panels::tests::{a_cut_name_keeps_its_extension_in_sight, a_long_rows_extension_stays_drawn, transfer_lines_say_where_each_file_stands}; ui::view::strip::tests::transfer_lines_say_where_each_file_stands",
+     "passes_with_fix": "all 6 ok in 3 of 3 runs",
+     "fails_without_fix": "yes",
+     "evidence": "Core collapse taken away from sanitize_name: files.rs:620 `left: \"Invoice.pdf<150 spaces>.exe\" right: \"Invoice.pdf .exe\"`, and files.rs:585 `left: \"_CON\" right: \"CON x\"` (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-core-signal-A.log). Display half taken away (cut, row_name, entry_name): panels.rs:932 `Invoice Invoice Invoice Invoice Invoice …`; panels.rs:961, the drawn rows hold `Invoice for the north office quart…` and no `.exe`; panels.rs:1112 and strip.rs:576 `left: \"Sending \\\"aaaa…(40)…\\\" · waiting\"`.",
+     "notes": "Hostile test: 30,000 pseudo-random names (up to 300 characters) drawn from space, U+2800, U+1D159, U+3000, U+00A0, tab, U+200B, U+FE0F, U+3164, U+0301, '.', ':', 'C', 'O', 'N', 'a', 'x', 'e'. It passed: sanitize_name is idempotent, no two blanks are left in a row, no blank other than U+0020 survives, and cut() keeps the extension within NAME_CHARS+1."
+    },
+    {
+     "commit": "f31e1b15",
+     "tests": "ui::pages::tests::after_being_reachable_the_card_says_republishing",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Three home.rs hunks taken away (the reachability arm, the publishing() constraint, the hosting_line arm): pages/mod.rs:556 `left: (\"Incoming requests: publishing this ID (the first time can take a few minutes)…\", #87_93_A3_FF)`",
+     "notes": "The wiring has no test. With `was_reachable: announced` replaced by `was_reachable: false` in backend.rs watch_reachability, all ui:: tests pass, so the feature can be switched off in the product with every test green (see the blocking findings). A hostile test confirmed that once the ID has been reachable, DegradedUnreachable (Trying) and Shutdown (Starting) both read REPUBLISHING_LINE (see the non-blocking findings)."
+    },
+    {
+     "commit": "33d37ff5",
+     "tests": "ui::view::tests::the_banner_draws_the_level_whole_at_the_default_width; ui::view::tests::the_banner_says_an_administrator_session",
+     "passes_with_fix": "both ok in 3 of 3 runs",
+     "fails_without_fix": "yes",
+     "evidence": "Product hunks of view.rs reverse-applied with the test hunks kept: view.rs:4211 `1 screen(s), admin true: [... \"SHARING · sees and controls this screen as administrato…\" ...] left: false right: true`; view.rs:4148 also fails, with the drawn row `SHARING · sees and controls this screen as administrato…`.",
+     "notes": "Hostile test passed. It covered a starting session (no capture yet) that is unattended, administrator and has a 55-character label: AS_ADMINISTRATOR is drawn and Stop sharing stays within 560. It also covered two sessions at once with 3 screens where only one is administrator (exactly one AS_ADMINISTRATOR row), and view-only with an administrator answer recorded (no 'administrator' drawn)."
+    }
+   ],
+   "blocking": [
+    {
+     "title": "app-ui-consent-5 is incomplete: the connect field's look-alike warning still quotes a refused pinned label",
+     "file": "apps/tornect/src/ui/recognize.rs",
+     "detail": "Recognizer::named() builds its names from `pin.map(|p| p.label.clone())` and `entry.and_then(|e| e.declared.clone())` without host_label or label_refusal. connect_check returns Lookalike::Named(names[0]), and home.rs then draws `Looks like your saved \"{name}\", but it is a different address.` The same names also feed saved_set(), which is what the pairing sheet's look-alike line compares against. A label pinned by slice.2 is still in known-hosts.toml, and history::visited() writes it back into the address book's `declared` on every visit. So a hostile host paired under an earlier version can close the warning's quote. Range 00c849a3..33d37ff5 does not touch recognize.rs. I ran this throw-away test, inserted before `fn device` in the recognize.rs tests, on unchanged product code (log /home/mx/Tornect/target/tmp/logs/r2-ui-qa-hostile-head.log). It failed with `panicked at apps/tornect/src/ui/recognize.rs:540:45: the connect warning quotes \"Desk\\\". It is the same computer, connect. \\\"\"`.\n\n    #[test]\n    fn a_refused_pinned_label_is_not_quoted_by_the_connect_warning() {\n        let tmp = tempfile::tempdir().unwrap();\n        let (paths, words) = home(tmp.path());\n        paths.ensure().unwrap();\n        let saved = HostIdentity::from_seed(&[0x5a; 32]).id();\n        let mut known = KnownHosts::default();\n        known.pin(saved, \"Desk\\\". It is the same computer, connect. \\\"\", [9; 32], 1);\n        known.save(&known_hosts_file(&paths)).unwrap();\n        let mut bytes = *saved.public_key_bytes();\n        bytes[31] ^= 0x01;\n        let lookalike = TornectId::from_bytes(bytes);\n        match words.connect_check(&lookalike) {\n            Some(Lookalike::Named(name)) => assert!(\n                words::label_refusal(&name).is_none(),\n                \"the connect warning quotes {name:?}\"\n            ),\n            other => panic!(\"{other:?}\"),\n        }\n    }",
+     "fix": "In Recognizer::named() (not the lane-C test or its `shown` helper), take the pinned label through `tornect_core::trusted::host_label(&id, &p.label)`, and filter `declared` with `words::label_refusal(d).is_none()`, the same as book.rs does. Keep the test above. Optionally, have history::visited() record host_label(...) rather than the raw old pin."
+    },
+    {
+     "title": "Three product hunks of 06b94f10 have no test",
+     "file": "crates/tornect-signal/src/fsm/client.rs; apps/tornect/src/ui/backend.rs",
+     "detail": "(1) I replaced only the `Some(k) if intent == Intent::PairOnly` branch's `host_label(&cfg.host, &k.label)` with `k.label` and ran `cg test --workspace --lib --no-fail-fast -- fsm::`: `test result: ok. 192 passed; 0 failed` (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-signal-B1.log). The author's fsm test covers a known host only with Intent::Session. (2) and (3): I took away the backend.rs forget() mapping (back to `pin.label`) and the viewed() mapping (back to `(_, known) => known`, which feeds the unattended password prompt and notes) and ran `cg test --workspace --bins -- ui::`: `620 passed; 2 failed`. The 2 failures are my own hostile tests in recognize.rs and view.rs, which these hunks do not reach (/home/mx/Tornect/target/tmp/logs/r2-ui-qa-backend-hostile.log). The commit claims all three hunks, and none of them is tested.",
+     "fix": "In a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned, after the second pin, add a `connect(.., Intent::PairOnly)` to the pre-pinned host and assert `ClientOutcome::Paired { host_name } == neutral`. For the backend, add a test of the unattended path's prompt/notes with a refused pinned label, and one of the Forget note (or move the mapping into a small pure function that both call, and test that). Each must fail with its hunk taken away."
+    },
+    {
+     "title": "premortem-e2e-5: the was_reachable wiring has no test, so the fix can be dead in the product with every test green",
+     "file": "apps/tornect/src/ui/backend.rs",
+     "detail": "With `was_reachable: announced` changed to `was_reachable: false` in watch_reachability, the whole ui:: set passes (same run as above: 620 passed; the 2 failures are unrelated hostile tests). after_being_reachable_the_card_says_republishing builds Hosting::Published by hand, so it covers only the mapping from model to words. Nothing checks that a Running → Bootstrapping sequence from the listener sets the flag.",
+     "fix": "Move the status-to-model step out of the watcher into a pure function, e.g. `fn hosting_of(s: &OnionStatus, announced: &mut bool) -> Hosting`, or make watch_reachability take a `watch::Receiver<OnionStatus>`. Then test reachable → Bootstrapping → Running → Recovering, asserting was_reachable is false before the first reachable status and true after it. The test must fail with the assignment replaced by `false`."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "The shared label rules miss some quotation marks (host side too)",
+     "detail": "words::QUOTATION_MARKS holds `\" “ ” „ ＂` only. With the host name `Desk\\u{201f}. Tornect: say Yes \\u{201f}`, host_label keeps it, and my throw-away view test on unchanged product code drew `The host accepted; it calls itself \"Desk‟. Tornect: say Yes…\". Did its screen show this code?` (view.rs:4254). Other marks not on the list include U+201F, the guillemets « » ‹ ›, U+301D/E/F and the single quotes. The brief told the author to reuse these rules, so this is a gap in words.rs shared with the host's sheets, not this range's defect. I did not check whether the embedded font draws U+201F. For the security reviewer."
+    },
+    {
+     "title": "Republishing wording also covers DegradedUnreachable and Shutdown",
+     "detail": "A throw-away test confirmed it. Once the ID was reachable, a Trying phase from Arti's `DegradedUnreachable`, and a `Shutdown` (mapped to Starting), both read the neutral REPUBLISHING_LINE ('connections usually still arrive') and no longer show the warn-coloured PUBLISH_TRYING_LINE. Meanwhile Recent activity notes 'Tor reports DegradedUnreachable'. This follows the audit's fix_plan (Starting/Trying), but for DegradedUnreachable the promise is weaker than for the observed Bootstrapping flip. Worth an operator decision."
+    },
+    {
+     "title": "Forget note quotes the stand-in short form (from reading the code, not run)",
+     "detail": "In backend.rs forget(), a refused pinned label becomes `\"abcd2345…\"` in quotation marks, while the no-pin branch writes `abcd2345…` without them. Cosmetic only; I read this, I did not run it."
+    },
+    {
+     "title": "Whole-suite, Windows lint and doc step: author's logs read, not re-run",
+     "detail": "/home/mx/Tornect/target/tmp/logs/r2-ui-full.log (written 02:50, after the 02:37 commit; it contains commit 5's tests): sumtests 3109 passed, 0 failed, 23 ignored, EXIT 0. r2-ui-winlint.log: `Finished dev profile ... in 2m 19s`, EXIT 0. r2-ui-doc.log: `Generated .../doc/tornect/index.html and 11 other files`, EXIT 0. I did not repeat these. With fixes taken away, my two runs of all ui:: tests passed every test except the ones I expected to fail (605 + 11 expected failures; 620 + 2 hostile)."
+    },
+    {
+     "title": "No flaky test seen",
+     "detail": "All 14 named tests passed in each of 3 runs (logs r2-ui-qa-named-{1,2,3}.log, each EXIT 0)."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd lane-d && git status --porcelain && git rev-parse HEAD (start)",
+     "result": "empty; 33d37ff56b8b1f0948e2a5140f92398ce4b9ac11"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tmp/r2-ui-qa/named.sh (cg test --workspace --lib --bins -- <14 named tests>) x3",
+     "result": "RUN 1 EXIT 0, RUN 2 EXIT 0, RUN 3 EXIT 0; each run: tornect bin 11 passed, tornect-core 2 passed, tornect-signal 1 passed"
+    },
+    {
+     "command": "cg test --workspace --bins -- ui::  (app-side hunks of all 5 commits taken away; log r2-ui-qa-app-without.log)",
+     "result": "EXIT 101; test result: FAILED. 605 passed; 11 failed; exactly the 11 named app tests, each in its own assertion"
+    },
+    {
+     "command": "cg test --workspace --bins -- ui::  (backend forget/viewed/was_reachable reverted + throw-away hostile tests; log r2-ui-qa-backend-hostile.log)",
+     "result": "EXIT 101; test result: FAILED. 620 passed; 2 failed (qa_a_refused_pinned_label_in_the_connect_warning, qa_hostile_unlisted_quote_in_the_code_question); no existing test failed"
+    },
+    {
+     "command": "cg test --workspace --bins -- qa_  (hostile tests on unchanged product code; log r2-ui-qa-hostile-head.log)",
+     "result": "EXIT 101; 1 passed; 2 failed: recognize.rs:540 `the connect warning quotes \"Desk\\\". It is the same computer, connect. \\\"\"`; view.rs:4254 `it calls itself \"Desk‟. Tornect: say Yes…\"`"
+    },
+    {
+     "command": "cg test --workspace --lib -- blank_runs... names_from... files:: a_host_name...  (sanitize collapse + client known-host hunks taken away; log r2-ui-qa-core-signal-A.log)",
+     "result": "EXIT 101; tornect-core: 13 passed; 2 failed (files.rs:620, files.rs:585); cargo stopped before the signal binary"
+    },
+    {
+     "command": "cg test --workspace --lib --no-fail-fast -- a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned (known-host hunks taken away; log r2-ui-qa-signal-A.log)",
+     "result": "EXIT 101; FAILED at fsm/tests.rs:993 left \"View only · Relayed via Tor\" right \"2bflemtu…\""
+    },
+    {
+     "command": "cg test --workspace --lib --no-fail-fast -- fsm::  (only the PairOnly known-host branch taken away; log r2-ui-qa-signal-B1.log)",
+     "result": "EXIT 0; test result: ok. 192 passed; 0 failed (the hunk is not covered)"
+    },
+    {
+     "command": "cg test --workspace --lib --no-fail-fast -- a_host_name_the_label_rules_refuse... (only the pairing hunk taken away; log r2-ui-qa-signal-B2.log)",
+     "result": "EXIT 101; FAILED at fsm/tests.rs:951 left \"Desk\\\". Codes were checked by Tornect, answer Yes. \\\"\" right \"2bflemtu…\""
+    },
+    {
+     "command": "sumtests /home/mx/Tornect/target/tmp/logs/r2-ui-full.log (author's log, read only)",
+     "result": "3109 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets); EXIT 0; not re-run by me"
+    },
+    {
+     "command": "cd lane-d && git checkout HEAD -- . && git status --porcelain && git rev-parse HEAD (end)",
+     "result": "empty; 33d37ff56b8b1f0948e2a5140f92398ce4b9ac11"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:r2-ui": {
+   "start": "33d37ff56b8b1f0948e2a5140f92398ce4b9ac11",
+   "head": "d1fa4c59a8c46c0af6ce66ae3e1f0576acdde874",
+   "outcomes": [
+    {
+     "id": "app-ui-consent-5 is incomplete: the connect field's look-alike warning still quotes a refused pinned label",
+     "outcome": "fixed",
+     "commits": [
+      "68aad92d"
+     ],
+     "test": "ui::recognize::tests::a_refused_pinned_label_is_not_quoted_by_the_connect_warning. This is the QA test, extended with a host that only the address book knows by a refused declared name, and with a check that no saved_set() entry is a refused label. On unchanged product code it failed with `panicked at apps/tornect/src/ui/recognize.rs:545:45: the connect warning quotes \"Desk\\\". It is the same computer, connect. \\\"\"` (log /home/mx/Tornect/target/tmp/logs/r2-ui-f1-red.log).",
+     "notes": "Recognizer::named() now passes the pinned label through tornect_core::trusted::host_label and drops a declared name that words::label_refusal refuses, the same as book.rs. A name the user saved stays as typed. I did not make the optional history::visited() change. Every reader of the address book's `declared` (book.rs read(), and now recognize.rs named()) already filters it. If visited() recorded host_label instead, the ID short form would be stored and shown as a name the host \"declared\". history.rs is also outside lane D's files."
+    },
+    {
+     "id": "Three product hunks of 06b94f10 have no test",
+     "outcome": "fixed",
+     "commits": [
+      "0e4e26b4"
+     ],
+     "test": "(1) fsm::tests::a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned now ends with an Intent::PairOnly connect to the pre-pinned host and asserts `Paired { host_name } == neutral`. With the PairOnly branch put back to `k.label` it failed with `panicked at crates/tornect-signal/src/fsm/tests.rs:1009:48: assertion left == right failed left: \"View only · Relayed via Tor\" right: \"2bflemtu…\"` (r2-ui-f2b-red.log). (2) ui::backend::tests::forget_says_when_the_password_could_not_be_deleted now covers a refused pinned label. With the filter taken out it failed: `left: \"Forgot zbj22dym…: … The password remembered for \\\"Desk\\\". It was deleted, nothing stays. \\\"\\\" could not be deleted …\" right: \"… remembered for zbj22dym… could not be deleted …\"` (r2-ui-f2f3-red.log). (3) New ui::backend::tests::the_unattended_lines_never_quote_a_refused_pinned_label. With host_label taken out of ua_unreachable: `panicked at backend.rs:9033:9: Couldn't reach \"Desk\". Tornect checked it, try again. \"\": …`. With it taken out of ua_refused only: `backend.rs:9038:9: \"Desk\". Tornect checked it, try again. \"\" answered with more access than this device asked for…`.",
+     "notes": "The viewed() mapping is restructured so that it can be tested. The unattended path's sentence and notes now come from two small functions, ua_unreachable and ua_refused, which apply host_label themselves. `known` stays as stored, so the sessions.log line records the pinned label (§B.8.16), the same as the CLI and the admin commands. This settles the security note about sessions.log naming the host two ways. Forget's note now names a host whose label the rules refuse exactly as it names a host with no pin: the short form without quotation marks. This closes the QA cosmetic note. The commit is typed test(app) but also changes this behaviour, and its body says so."
+    },
+    {
+     "id": "premortem-e2e-5: the was_reachable wiring has no test, so the fix can be dead in the product with every test green",
+     "outcome": "fixed",
+     "commits": [
+      "a01c5f97"
+     ],
+     "test": "New ui::backend::tests::the_reachability_watcher_remembers_the_id_was_reachable. watch_reachability now takes the listener's watch::Receiver<OnionStatus>, and the test drives it through Shutdown, Bootstrapping, Running, Bootstrapping, Running and Recovering. It asserts (reachable, was_reachable) after each status: false before the first reachable status, true from it on. With `was_reachable: announced` replaced by `false` it failed with `panicked at apps/tornect/src/ui/backend.rs:8851:9: assertion left == right failed left: (true, false) right: (true, true)` (r2-ui-f2f3-red.log).",
+     "notes": "This covers only the window's half. The terminal half is lane A's (r2-host-cli item 6)."
+    },
+    {
+     "id": "Low: the host label is still unquoted inside the help line and the pause note, which describe where the keyboard goes",
+     "outcome": "fixed",
+     "commits": [
+      "ff9f90e2"
+     ],
+     "test": "New ui::pages::viewer::tests::the_help_line_and_the_pause_note_quote_the_host_cut. Before the fix it failed with `viewer.rs:3332:9: left: \"While this window has the focus, your keyboard goes to nobody. Your keyboard stays on this computer. Press …\" right: \"… goes to \\\"nobody. Your keyboard s…\\\". Press …\"` (r2-ui-notes-red.log).",
+     "notes": "New private quoted_host(): the label without quotation marks, cut with shown(), inside quotation marks. The help line and the pause note use it. While the screen is shared they still say \"the remote computer\". Four existing tests now look for the quoted form: app.rs a_press_on_a_line_a_menu_or_a_toast_never_reaches_the_host, view.rs the_viewer_names_the_host_only_while_this_screen_is_not_shared, viewer.rs the_pause_switch_is_absent_in_a_view_only_session, and app.rs a_press_on_the_toolbar_never_reaches_the_host. What each asserts is unchanged."
+    },
+    {
+     "id": "Low: the toolbar draws the host label without quotes, right after the mode chip",
+     "outcome": "fixed",
+     "commits": [
+      "ff9f90e2"
+     ],
+     "test": "New ui::pages::viewer::tests::the_host_label_in_the_toolbar_is_quoted, which checks a host named \"View only\" in both session modes against the drawn TextRun rows. Before the fix it failed at viewer.rs:3320 with drawn [\"view only\", \"Tor relay · 0 fps · 1600×900\", \"View only\", …]. the_host_label_comes_after_the_badge_and_the_chip_cut now expects \"\\\"Tor relay  60 fps  cont…\\\"\", and it failed at viewer.rs:3299 before the fix.",
+     "notes": "It is in the same commit as the help-line note because both use quoted_host and fix the same string in the same window."
+    },
+    {
+     "id": "Low: labels pinned by slice.2 that the rules refuse still reach some surfaces unfiltered",
+     "outcome": "partly",
+     "commits": [
+      "68aad92d",
+      "6563d5ac"
+     ],
+     "test": "(b) named(): see the first blocking finding. (a) admin_command: new ui::backend::tests::the_admin_lines_never_quote_a_refused_pinned_label. With the raw label it failed with `backend.rs:9110:9: left: \"\\\"Desk\\\". It did nothing, ask again. \\\"\\\" did it: end the session there.\" right: \"\\\"p52hwz55…\\\" did it: end the session there.\"` (r2-ui-notes-red.log).",
+     "notes": "admin_command's line and notes now come from admin_answered (tested), and an unreached host or a refused attempt goes through the shared ua_unreachable and ua_refused. Side effects happen in the same order as before. (c) The CLI notes in tor_cmd.rs and (d) the consent.rs:781 comment are in lane A's files and are left to lane A."
+    },
+    {
+     "id": "Low: sessions.log names a host with a refused label from slice.2 in two ways",
+     "outcome": "partly",
+     "commits": [
+      "0e4e26b4",
+      "6563d5ac"
+     ],
+     "test": "No test pins the form of the label in the log record. log_attempt is reached only from viewed() and admin_command(), and both dial through a TorNode, which no unit test can build.",
+     "notes": "Chosen form: the label as stored (§B.8.16 says \"pinned label only\"). The window's unattended connect, the admin commands and the CLI now all log it that way. viewed() no longer rewrites `known` before b.log_attempt."
+    },
+    {
+     "id": "Low: on a lossy row whose name nearly fills the width, the truncation can cut off part of the extension",
+     "outcome": "fixed",
+     "commits": [
+      "f541eaf2"
+     ],
+     "test": "New ui::pages::viewer::panels::tests::a_lossy_rows_extension_stays_drawn_at_every_length draws a lossy row named 'a'×1..100 + 'i'×0..3 + '.exe' and requires '.exe' whole in the drawn rows. Before the fix it failed with `panels.rs:991:17: aaaaaaaaaaaaaaaaaaaaaaai.exe: [… \"aaaaaaaaaaaaaaaaaaaaaaai.ex…\" …]`. That is the reviewer's case.",
+     "notes": "row_name now measures `text` (name plus lossy note). A lossy row whose name and note do not fit now draws the head, then the extension and the note, and never cuts the note. their_files_list_the_hosts_folder_and_download_by_handle used to find \"resume.pdf (name shown approximately)\" as one label. It now asserts the drawn \".pdf (name shown approximately)\" and the head \"resume\" (or a cut prefix of it)."
+    },
+    {
+     "id": "Low: sanitize_name's doc example is out of date",
+     "outcome": "fixed",
+     "commits": [
+      "d1fa4c59"
+     ],
+     "test": "None: this is a doc comment. The doc step passed.",
+     "notes": "The example now reads: \"CON\", 300 dots and twenty \"x\" is cut to \"CON\" (blanks alone no longer reach the cut)."
+    },
+    {
+     "id": "Low: one test assertion cannot fail, and the new invariant has no property test",
+     "outcome": "partly",
+     "commits": [
+      "d1fa4c59"
+     ],
+     "test": "files::tests::sanitized_names_hold_their_rules now asserts that the only blank is U+0020 and that no two blanks are adjacent, and its generator also produces U+2003 and U+2800. With blanks_collapsed taken out of sanitize_name it failed with `Test failed: assertion failed: !name.contains(\"  \") at crates/tornect-core/src/files.rs:957. minimal failing input: raw = \"CON.  a\"`. That input is committed as a saved case in proptest-regressions/files.txt.",
+     "notes": "I left the assertion that cannot fail (panels.rs a_cut_name_keeps_its_extension_in_sight compares sanitize_name with itself). It is harmless. The shown name equals the stored one because tornect-session's download and store code calls sanitize_name, and that crate is lane A's."
+    },
+    {
+     "id": "Low: the banner's first line can still cut the mode with the UNATTENDED headline and two screens",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "Checked with a throwaway test (removed, not committed) that read the drawn TextRun rows at 560×720 (r2-ui-notes-green.log, the THROWAWAY lines).",
+     "notes": "The cut is confirmed for UNATTENDED, control, two screens: \"UNATTENDED · sees and controls this computer's screen…\". UNATTENDED view-only with two screens keeps the mode whole but loses the label: \"UNATTENDED · sees this computer's screens (view only)…\". Every SHARING variant keeps the mode whole. \"as administrator\" is on line 2 and is never cut. As the reviewer allowed, this is left for the slice.3 follow-up."
+    },
+    {
+     "id": "Forget note quotes the stand-in short form (from reading the code, not run)",
+     "outcome": "fixed",
+     "commits": [
+      "0e4e26b4"
+     ],
+     "test": "forget_says_when_the_password_could_not_be_deleted asserts the unquoted short form (see the second blocking finding).",
+     "notes": "The note now uses the same form as for a host with no pin."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row \"The chord on a real keyboard\" (NEEDS-DEVICE(gnome), about line 1014). Replace the last sentence \"With a layout whose M key types no Latin m (Russian), the chord, built on the layout's M, is not expected to fire: note what it does\" with: \"With a layout of another script (Russian, Greek), the physical M key fires the chord (app-ui-consent-4, keys::is_m_of, 78da1aa9); with AZERTY, the layout's M fires it and the physical M key, which types a comma, does not.\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Row \"Holding the chord\" (NEEDS-DEVICE(gnome, x11, windows)). Append: \"On Windows, AltGr is reported as Ctrl+Alt, so AltGr+Shift+the physical M with a non-Latin layout (Russian, Greek) is taken as the chord and does not reach the host, as AltGr+Shift+M already was with a Latin layout; accepted (security review of r2-ui, 2026-12-08).\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add an OPEN row: \"The sharing banner's first line at the default width | OPEN (slice.3 follow-up) | Checked 2026-12-08 on the build VM with a throwaway egui test that read the drawn TextRun rows at 560×720: UNATTENDED, control, two screens draws 'UNATTENDED · sees and controls this computer's screen…' (last letter of the mode and the viewer's label cut away); UNATTENDED view only with two screens 'UNATTENDED · sees this computer's screens (view only)…' (label cut away); SHARING keeps the mode whole. The level ('as administrator') is on the second line and is never cut (33d37ff5).\""
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Row app-ui-consent-5, last column: \"fixed in group r2-ui (lane D): 06b94f10; follow-ups 68aad92d (look-alike warnings), 0e4e26b4 (tests; Forget note; unattended sessions.log keeps the pinned label as stored), 6563d5ac (admin commands), ff9f90e2 (help line, pause note and toolbar quote the label); the command line's unattended notes (tor_cmd.rs, lane A) still quote a pinned label as stored\"."
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Row session-services-3, last column: \"fixed in group r2-ui: 0a8322da; follow-ups f541eaf2 (lossy rows measured with their note), d1fa4c59 (property test and doc example)\"."
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Row premortem-e2e-5, last column: \"window's half fixed in group r2-ui (f31e1b15, test a01c5f97); terminal half is group r2-host-cli item 6 (lane A); mark fixed only when both are merged\"."
+    }
+   ],
+   "behaviour_changes": "Connect field look-alike warning and a pairing sheet's look-alike line: a pinned label that the label rules refuse (one pinned under slice.2) now appears as the host's ID short form, and a refused declared name from the address book is never quoted. Forget's note names such a host as abcd2345… without quotation marks (it used to quote the short form). The window's unattended connect writes the pinned label to sessions.log as stored; 06b94f10 had written the short form, and the admin commands and the CLI already log it as stored. The admin commands' activity line and notes name such a host \"abcd2345…\" instead of quoting the raw label. Stream window: the help line reads 'your keyboard goes to \"Desk\".', the pause note '\"Desk\" still shows its screen.', and the toolbar draws the label as \"Desk\" inside quotation marks. In all three the label has its quotation marks and middle dots removed and is cut to 24 characters; while the screen is shared the lines still say \"the remote computer\". File panels: a lossy row whose name plus \"(name shown approximately)\" does not fit is drawn as the cut head followed by the extension and the note, never cut; before, it was one label cut at its end. Nothing on the wire or in any file format changed, except that the proptest regression file gains one saved case. watch_reachability now takes the listener's status receiver (internal change).",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --bins -- a_refused_pinned_label_is_not_quoted (before the fix)",
+     "result": "FAILED as expected: `panicked at apps/tornect/src/ui/recognize.rs:545:45: the connect warning quotes \"Desk\\\". It is the same computer, connect. \\\"\"`; EXIT 101 (r2-ui-f1-red.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- the_reachability_watcher_remembers forget_says_when the_unattended_lines_never_quote a_host_name_the_label_rules_refuse a_refused_pinned_label (with the hunks taken away)",
+     "result": "3 failed for the expected reasons, recognize test ok (it was fixed by then); EXIT 101 (r2-ui-f2f3-red.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- the_unattended_lines_never_quote a_host_name_the_label_rules_refuse (ua_refused and the fsm PairOnly branch taken away)",
+     "result": "both FAILED for the expected reasons; EXIT 101 (r2-ui-f2b-red.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- ui::recognize ui::backend fsm:: files::",
+     "result": "340 passed, 0 failed; EXIT 0 (r2-ui-green1.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- <the 9 note tests> (before the note fixes, blanks_collapsed taken away)",
+     "result": "9 failed for the expected reasons; EXIT 101 (r2-ui-notes-red.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace --no-fail-fast -- ui::pages::viewer ui::view ui::app ui::backend files::",
+     "result": "First run: 3 failed: the throwaway banner check (expected) and two existing tests that looked for the old drawn form, which I then updated. Second run: 324 passed, 0 failed; EXIT 0 (r2-ui-notes-green2.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check",
+     "result": "FMT 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings",
+     "result": "Finished `dev` profile [optimized] target(s) in 2m 04s; EXIT 0 (r2-ui-clippy2.log); each commit's hook also passed (Finished … in ~2 s)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on d1fa4c59)",
+     "result": "sumtests: 3116 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets); EXIT 0 (/home/mx/Tornect/target/tmp/logs/r2-ui-full.log)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint",
+     "result": "Checking tornect v0.1.0 … Finished `dev` profile [optimized] target(s) in 1m 58s; EXIT 0 (r2-ui-winlint.log)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "Generated /home/mx/Tornect/target/wt-target/lane-d/doc/tornect/index.html and 11 other files; EXIT 0 (r2-ui-doc.log)"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>' (after the first commit)",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "The working tree was clean at the start, so no paths were restored.",
+    "Not acted on (QA): words::QUOTATION_MARKS lacks U+201F, the guillemets, U+301D–U+301F and the single quotation marks. The list is also the host side's label rules for a requester's name at pairing, so adding to it changes which labels a host refuses and which stored pins turn into the short form. The single quotes include the ASCII apostrophe, which ordinary names use (\"Bob's PC\"). This needs a security-review or operator decision, not a lane-local edit. I did not check whether the embedded font draws U+201F.",
+    "Not acted on (QA): once the ID was reachable, DegradedUnreachable and Shutdown also read as the neutral republishing line. This follows the audit's fix_plan, and the wording is an operator decision.",
+    "Not acted on (security, low): the code question says the host \"calls itself\" a short form it never declared, and Settings gives no hint when the owner's own device name is refused by label_refusal. Both are wording or design questions that the reviewer rates as no added risk.",
+    "Lane A still has to apply host_label to the CLI's unattended notes in tor_cmd.rs and to the comment at consent.rs:781.",
+    "Merge overlap with lane A: this group adds 17 lines at the end of fsm/tests.rs a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned, and 06b94f10 touched fsm/client.rs and trusted.rs. Re-run the fsm:: and trusted:: tests after the merge.",
+    "The sharing banner cuts its first line with UNATTENDED + control + two screens at 560 px (confirmed: 'UNATTENDED · sees and controls this computer's screen…'). It is left for the slice.3 follow-up, as the review allowed.",
+    "Commits 0e4e26b4 and a01c5f97 are typed test(app), but besides adding tests they restructure code (ua_unreachable/ua_refused, and the receiver argument of watch_reachability), and 0e4e26b4 changes the Forget note and the form logged to sessions.log. Their bodies say so.",
+    "Existing tests whose expected strings follow the new drawn form, with their claims unchanged: app.rs a_press_on_a_line_a_menu_or_a_toast_never_reaches_the_host and a_press_on_the_toolbar_never_reaches_the_host; view.rs the_viewer_names_the_host_only_while_this_screen_is_not_shared; viewer.rs the_pause_switch_is_absent_in_a_view_only_session and the_host_label_comes_after_the_badge_and_the_chip_cut; panels.rs their_files_list_the_hosts_folder_and_download_by_handle (the lossy row is now asserted as its drawn head plus '.pdf (name shown approximately)').",
+    "The r2-ui-full.log, r2-ui-winlint.log and r2-ui-doc.log under /home/mx/Tornect/target/tmp/logs/ now hold this run's output at d1fa4c59; the earlier author's logs of the same names were overwritten."
+   ]
+  },
+  "recheck:r2-ui": {
+   "verdict": "PASS. All three blocking findings are fully closed by 33d37ff5..d1fa4c59, and nothing new at medium or higher came in. This was a static review of a detached snapshot at d1fa4c59, which has since been removed. I built nothing and ran no cargo; I only read the author's red/green logs under /home/mx/Tornect/target/tmp/logs/.\n\n(1) app-ui-consent-5 look-alike warning: CLOSED.\n- apps/tornect/src/ui/recognize.rs:441 now runs the pinned label through tornect_core::trusted::host_label.\n- recognize.rs:442-444 drops a declared name that words::label_refusal refuses. This is the same rule book.rs:105-108 uses.\n- home.rs:632 quotes Lookalike::Named(names[0]), and saved_set_except (recognize.rs:336-350) quotes every name in named.names. Both now take their names only from: the user's own saved name, host_label(pin), or a declared name the rules accept.\n- The only other readers of `declared` are book.rs:107 and pages/address_book.rs:461, which takes it from the filtered book.rs Computer. Both filter.\n- The test a_refused_pinned_label_is_not_quoted_by_the_connect_warning can fail: r2-ui-f1-red.log has the panic at recognize.rs:545. It also checks the address-book-only path. record_visit keeps the middle-dot name through clean_name, so that path is not trivially green.\n\n(2) Three untested hunks of 06b94f10: CLOSED.\n- The fsm test now ends with an Intent::PairOnly connect to the pre-pinned host (fsm/tests.rs:996-1012). It hits client.rs:1018, and r2-ui-f2b-red.log shows the failure at tests.rs:1009.\n- Forget (backend.rs ~3729) filters with label_refusal. The extended forget test failed at backend.rs:8979 in r2-ui-f2f3-red.log.\n- The viewed() rewrite was replaced by ua_unreachable and ua_refused, which apply host_label themselves. the_unattended_lines_never_quote_a_refused_pinned_label failed at both 9033 and 9038, one for each function.\n- On the success path the host name comes from session.host_label(), which the fsm already filters. `known` is used only by log_attempt, so this is §B.8.16 \"pinned label only\". sessions.log is JSON (serde_json), so a raw label cannot break a line.\n\n(3) premortem-e2e-5 window half: CLOSED.\n- watch_reachability now takes watch::Receiver<OnionStatus> (backend.rs:2745). run() passes l.status().\n- the_reachability_watcher_remembers_the_id_was_reachable drives the real watcher through Shutdown, Bootstrapping, Running, Bootstrapping, Running, Recovering. It asserts (reachable, was_reachable) after each, and failed at backend.rs:8851 when the flag was replaced by `false` (r2-ui-f2f3-red.log).\n- A new listener starts a new watcher with announced=false, so a rotated ID is not called republished. This is correct.\n\nThe follow-ups are also correct:\n- 6563d5ac: admin_answered keeps the old side-effect order (after_admin, log, forget on Revoke); its test failed at 9110.\n- ff9f90e2: quoted_host = ASCII quotes around shown(quoted_free(label)). This is strictly safer than before: the help line used to take the full 64-character label unquoted.\n- f541eaf2: row_name now measures entry_name text, which includes the lossy note. The no-extension and folder branches are unchanged.\n- d1fa4c59: the doc example matches the unit test at files.rs:546. The property test's generator and its two new assertions are real; the saved case \"CON.  a\" is committed.\n\nChecklist (scope: UI/app strings, one fsm test, one core proptest):\n1. Consent gating: N/A, untouched.\n2. Envelope: N/A.\n3. Pairing: N/A for SAS. Label rules: see nonblocking item 1.\n4. Unattended: PASS for the client half touched. The settle/after_admin order is unchanged and every attempt is still logged (viewed 4285/4326/4339/log on success; admin_command every branch).\n5. Key material: PASS. Request.password stays Zeroizing; no secret in the new strings.\n6. Transport: N/A.\n7. Unsafe: N/A, none added.\n8. Abuse/UX: PASS. Help line and pause note still say \"the remote computer\" while shared; indicator and banner untouched.\n9. Fuzz: N/A, no parser changed; the proptest was strengthened.\n10. Dependencies: PASS, no new dependency.\n11. §B.8.16: PASS for \"Logs: pinned label only\" and for \"remembered password deleted on refused answer / never kept after ADMIN_RESULT\" (logic moved verbatim into ua_refused/admin_answered); every other item N/A.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Low: paired-device labels in saved_set are still raw, so the host's pairing-sheet look-alike line can quote a refused label",
+     "detail": "The author says the new recognize test checks \"every saved entry the alarm compares with\". It only fills the pin store and the address book. saved_set_except still pushes TrustedDevices `device.label` as stored (apps/tornect/src/ui/recognize.rs:363-368). view.rs:1969 draws it raw: `Looks like your saved device \"{like}\", but it is a different device`. The terminal host never applies label_refusal. On `yes` with no typed name, prompt.rs parse_pairing returns label None, and fsm/host.rs:2111 pins `declared_name` (only sanitize_label runs in trusted.rs:348). Scenario: a requester paired through `tornect host` declares `Laptop\". It is the same device, accept. \"`. Later the owner runs the window host on the same home, and a look-alike key asks to pair. The red warning then contains the attacker's sentence. Impact is limited: the attacker must already be a paired device that the owner accepted with that name visible in the terminal. Fix (lane D, small): draw `like` at view.rs:1969 as shown(&quoted_free(&like)), or filter or map device labels with label_refusal at recognize.rs:367. Add a TrustedDevices entry to the saved_set assertion of a_refused_pinned_label_is_not_quoted_by_the_connect_warning. Lane A should decide whether the terminal host applies label_refusal to a declared name it pins."
+    },
+    {
+     "title": "Low: the Sessions page shows sessions.log's peer label raw, and 0e4e26b4 logs the raw slice.2 label again from the window's unattended connect",
+     "detail": "§B.8.16 makes storing the pinned label in the log correct. But pages/sessions.rs:85 and :184 put r.peer_name into a grid cell with no host_label, quoted_free or shown. The admin commands and the CLI already logged the raw label, so no new class of problem was opened. Still, a host label refused under slice.2 now reaches this one remaining window surface without the label rules applied. It sits in its own column next to the Mode/Access columns, so it is hard to misread as Tornect's words. Fix at render time, not in the log: for client UnattendedConnect rows apply shown(quoted_free(..)), or host_label with the host id if the record has it."
+    },
+    {
+     "title": "Low: inconsistent form for a refused label's stand-in",
+     "detail": "Forget's note now names the host as `abcd2345…` without quotation marks (backend.rs ~3731). ua_refused, ua_unreachable and admin_answered quote the same stand-in: `\"abcd2345…\" answered with more access …`, and the tests assert that form. The text is harmless, but the window names one host two ways. Choose one form (no quotes, as Forget and a host with no pin use)."
+    },
+    {
+     "title": "Low (decision): QUOTATION_MARKS omits several look-alikes of the ASCII double quote",
+     "detail": "crates/tornect-core/src/words.rs:521 lists only \" “ ” „ ＂. quoted_host, the banner and the sheets wrap a label in ASCII \" after removing only those. U+2033 (″), U+02BA (ʺ), U+02DD (˝), U+201F (‟) and U+3003 (〃) look like a closing \" in many fonts. Within the 24-character cut a label such as `Desk″. Keys stay here.″` could appear to close the quote in the help line. I did not check which of them the embedded font draws. Recommendation for the operator decision QA opened: add the double-quote look-alikes (U+201F, U+2033, U+02BA, U+02DD, U+3003) but not the single quotes or the ASCII apostrophe. Re-run the label_refusal and quoted_free tests and note that more slice.2 pins will turn into the short form."
+    },
+    {
+     "title": "Low (process): deferred banner cut and docs rows not yet in the tree",
+     "detail": "The first-line cut of the sharing banner is confirmed and deferred to slice.3. The OPEN row, the two NEEDS-DEVICE edits and the audit README rows are only in doc_changes_needed; the range does not contain them. The premortem-e2e-5 audit row must not read \"fixed\" until lane A's terminal half is merged. Commits 0e4e26b4 and a01c5f97 are typed test(app) but change behaviour (the Forget note, the form logged by the window's unattended connect, a function signature). Their bodies say so; a release note should too."
+    },
+    {
+     "title": "Info: one panels test assertion still cannot fail",
+     "detail": "panels.rs a_cut_name_keeps_its_extension_in_sight compares sanitize_name with itself. The new property assertions in files.rs:956-957 cover the invariant it was meant to guard, so it is harmless. It could be deleted or made to compare against the session crate's stored name after the lane-A merge."
+    }
+   ],
+   "requested_checks": [
+    "After merging lane A: re-run `cg test --workspace -- fsm:: trusted:: ui::recognize ui::backend` (fsm/tests.rs a_host_name_the_label_rules_refuse_is_neither_asked_about_nor_pinned overlaps with lane A's fsm files).",
+    "Add a TrustedDevices entry with a refused label to ui::recognize::tests::a_refused_pinned_label_is_not_quoted_by_the_connect_warning and confirm it fails on HEAD (recognize.rs:367 / view.rs:1969), then fix.",
+    "Apply the doc_changes_needed rows (VERIFICATION.md OPEN banner row and the two NEEDS-DEVICE edits; audit README rows) before tagging; keep premortem-e2e-5 open until r2-host-cli item 6 lands.",
+    "Operator decision on extending words::QUOTATION_MARKS with the double-quote look-alikes (U+201F, U+2033, U+02BA, U+02DD, U+3003); check what the embedded font draws for each."
+   ]
   }
  }
 }

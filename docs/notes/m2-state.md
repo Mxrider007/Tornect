@@ -118,7 +118,7 @@ checked against the resolver first; it is no reason by itself to replace a serve
   tickets, no 0-RTT, no migration); the controlling side is the lower device key.
 - The media binds on the direct stream with `BindProof` (an exporter-bound MAC the viewer checks in
   constant time) and runs on it to the end; Tor carries the media when the punch fails within
-  `network.punch_timeout_ms` (4 s by default, 1 to 10 s allowed), when either side's policy is
+  `network.punch_timeout_ms` (8 s by default since v0.1.0-slice.3, 4 s before; decision M1-129; 1 to 10 s allowed), when either side's policy is
   Tor-only (`network.paranoid`, Tor through a bridge unless `network.direct_with_bridges`,
   `connect --tor-only`), or when the peer is an old version. `network.lan_only` refuses the Tor
   fallback and ends the session `NO_LAN_PATH`. Once the viewer commits to the direct path it never

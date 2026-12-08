@@ -730,8 +730,11 @@ only while `main` is quiet; the published tag's lock is not checked once `main` 
 review of supply-chain-release-7's fix, 2026-12-06; `docs/RELEASING.md` step 8 gives the check by
 hand). Checked on the build VM: the YAML parses, and actionlint 1.7.12 with `.github/actionlint.yaml`
 reports nothing on `advisories.yml`, `ci.yml` and `release-smoke.yml` (shellcheck is not installed, so
-the shell bodies were not linted). Not verified: it has not run on GitHub. On 2026-12-08 three
-advisories against serde_json 1.0.154 (RUSTSEC-2026-0659, -0649, -0650) were first seen by the gate
-of `ci.yml` in run 48030430038 of a trial branch, not by this workflow; neither workflow runs
+the shell bodies were not linted). It has run once on GitHub, dispatched by hand on 2026-12-08: run
+48057427608 on `main` at `560f4666` succeeded, its check printing "advisories ok"; no scheduled run
+has happened yet, and the red half of the review's test plan (one `deny.toml` ignore removed on a
+throw-away branch) has not run. Earlier on 2026-12-08 three advisories against serde_json 1.0.154
+(RUSTSEC-2026-0659, -0649, -0650) were first seen by the gate of `ci.yml` in run 48030430038 of a
+trial branch, not by this workflow, which had not run then; neither workflow runs
 `cargo-deny` on `fuzz/Cargo.lock`, the fuzz crate's own lock outside the workspace (the second
 reader of the serde_json update, 2026-12-08).

@@ -97,7 +97,10 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `grep -rn '@@' packaging/release/README-release.md` and
    `grep -rn '<!-- @@TODO-GROUPS@@' packaging/release/` must print nothing: dist zips
    `README-release.md` exactly as committed and refuses no marker in it, and a `TODO-GROUPS`
-   comment left in the notes template marks a sentence that step 4a would publish unchecked. dist
+   comment left in the notes template marks a sentence that step 4a would publish unchecked. The
+   xtask test `the_release_documents_hold_no_marker_a_release_would_ship` (in `xtask/src/dist.rs`, run by the gate) fails on an `@@` in
+   `README-release.md` and on a `@@TODO-GROUPS@@` in `NOTES-v0.1.0-slice.3.md`; the grep stays the
+   check of the release commit, since dist itself refuses neither. dist
    needs llvm-mingw 20260908 (`$LLVM_MINGW`, else
    `~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64`; its clang must be the pinned one),
    nasm, `zip`/`unzip`, binutils (`strip`, `readelf`, `objdump`), `gpg` + `gpgv`, cargo-deny with
@@ -234,9 +237,11 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    verdict), `@@NOT_REVIEWED_LATER@@` (the code commits after the notes' list that no review
    read) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
    published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
-   `gh release edit --notes-file`). Its `<!-- @@TODO-GROUPS@@ … -->` comments, and those of the
-   zipped `README-release.md`, mark sentences a fix group still in work would change; the
-   documentation pass after those groups removes them, and step 2's grep finds any left. Bring the
+   `gh release edit --notes-file`). The template of `v0.1.0-slice.3` and the zipped
+   `README-release.md` hold no `<!-- @@TODO-GROUPS@@ … -->` comment any more (the documentation pass
+   of 2026-12-08 removed the last; the groups still in work then are not in the beta); a comment of
+   that kind put back, or one in a later template, is found by step 2's grep, and for these two
+   files by the xtask test `the_release_documents_hold_no_marker_a_release_would_ship`. Bring the
    body up to this commit (what works, the evidence and the known limitations) from the zipped
    `README-release.md`, `docs/PLAN.md` Part C and `docs/VERIFICATION.md`, upgrading nothing (items
    3 and 4), and keep the download-location sentence (item 8). `grep '@@' <notes.md>` must print
@@ -272,9 +277,11 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    sends a scheduled run's failure to the user who last changed the workflow's `cron` line, and disables the scheduled workflows of a public repository after 60 days
    without activity in it; re-enable it from the Actions tab
    (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
-   `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`): the
-   three advisories of 2026-12-08 against serde_json 1.0.154 (RUSTSEC-2026-0659, -0649 and -0650) were
-   first seen in a CI run of a trial branch (48030430038), whose gate stopped at the advisory check;
+   `schedule`, read 2026-12-07). The workflow has run once on GitHub, dispatched by hand on
+   2026-12-08 (run 48057427608 on `main` at `560f4666`; its check printed "advisories ok"), and no
+   scheduled run has happened yet (`docs/VERIFICATION.md`). Before that run, the three advisories of
+   2026-12-08 against serde_json 1.0.154 (RUSTSEC-2026-0659, -0649 and -0650) were first seen in a CI
+   run of a trial branch (48030430038), whose gate stopped at the advisory check;
    serde_json 1.0.157 fixes all three, and `main` takes it since `5f39ce7b` (RUSTSEC-2026-0649 and
    -0650 need serde_json's `raw_value` feature, which cargo's feature resolution shows enabled
    nowhere in Tornect's build).
