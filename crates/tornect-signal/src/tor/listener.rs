@@ -137,8 +137,9 @@
 //! so the listener cannot tell a stale request from a live one before
 //! `accept`; Arti's 300 s expiry bounds its age and [`RENDEZVOUS_TIMEOUT`]
 //! what it costs. While the budget is saturated the accept loop logs
-//! `rendezvous budget full` once per admitted request — the host's only view
-//! of the overflow.
+//! `rendezvous budget full` — the host's only view of the overflow — at most
+//! once per [`WARN_EVERY`] with the count of the ones it left out, as it does
+//! every per-request warning (the security review of 2026-12-06, finding C).
 //!
 //! Deviations from a stock Arti reverse-proxy service, accepted (decision M1-2):
 //! a rendezvous circuit with no stream is torn down after [`CIRCUIT_IDLE_TIMEOUT`]
@@ -571,6 +572,77 @@ where
     }
 }
 
+/// How often at most each kind of the listener's per-request lines is
+/// written (the security review of 2026-12-06, finding C): a peer causes one
+/// per rendezvous request or stream, and the log file keeps every warning.
+pub const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// One kind of the listener's per-request lines, written at most once per
+/// [`WARN_EVERY`], as Arti's own rate-limited logging does: the first at once,
+/// the others counted, and the count written with the next line of the kind
+/// after the minute (`left_out`). The lines name no peer (the listener knows
+/// none), so a count is all a line left out would have said, and each kind
+/// keeps its own minute, so a flood of one kind hides no line of another.
+struct Throttle(std::sync::Mutex<Option<(tokio::time::Instant, u64)>>);
+
+impl Throttle {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// `Some(left_out)` when a line of this kind is written now: how many
+    /// were left out since the last one. `None`: this one is counted.
+    fn admit(&self, now: tokio::time::Instant) -> Option<u64> {
+        let mut last = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, left_out)) = last.as_mut()
+            && now.saturating_duration_since(*at) < WARN_EVERY
+        {
+            *left_out = left_out.saturating_add(1);
+            return None;
+        }
+        let left_out = last.map_or(0, |(_, left_out)| left_out);
+        *last = Some((now, 0));
+        Some(left_out)
+    }
+
+    /// [`Self::admit`] at the current time.
+    fn now(&self) -> Option<u64> {
+        self.admit(tokio::time::Instant::now())
+    }
+
+    /// How many lines were left out since the last one written.
+    #[cfg(test)]
+    fn left_out(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_or(0, |(_, left_out)| left_out)
+    }
+}
+
+/// `rendezvous budget full` (backpressure: once per admitted request while
+/// saturated).
+static BUDGET_FULL: Throttle = Throttle::new();
+/// `rendezvous request dropped` (no proof-of-work: one per request).
+static REQUEST_DROPPED: Throttle = Throttle::new();
+/// `rendezvous failed`.
+static RENDEZVOUS_FAILED: Throttle = Throttle::new();
+/// `rendezvous handshake timed out`.
+static RENDEZVOUS_TIMED_OUT: Throttle = Throttle::new();
+/// `refusing stream with END(DONE)`.
+static STREAM_REFUSED: Throttle = Throttle::new();
+/// `refusing stream timed out`.
+static REFUSING_TIMED_OUT: Throttle = Throttle::new();
+/// `accept queue filled up meanwhile`.
+static QUEUE_FILLED: Throttle = Throttle::new();
+/// `accepting stream failed`.
+static ACCEPT_FAILED: Throttle = Throttle::new();
+/// `accepting stream timed out`.
+static ACCEPT_TIMED_OUT: Throttle = Throttle::new();
+
 /// Accept rendezvous requests under the budgets and serve each circuit in its
 /// own task. Equivalent to `tor_hsservice::handle_rend_requests` plus the
 /// bounds, and with every circuit task owned by this future. `open` counts
@@ -615,14 +687,18 @@ where
             Admission::Backpressure => match slots.try_reserve() {
                 Ok(slot) => Some(slot),
                 Err(budget) => {
-                    // Once per admitted request while saturated (≈ 1/s at most,
-                    // the rate the handshake budget cycles): the host's only
-                    // load signal, since the overflow is invisible from here.
-                    tracing::info!(
-                        budget,
-                        "rendezvous budget full; further requests wait in Tor's \
-                         proof-of-work queue until a slot frees"
-                    );
+                    // Up to once per admitted request while saturated (≈ 1/s,
+                    // the rate the handshake budget cycles), written once a
+                    // minute: the host's only load signal, since the overflow
+                    // is invisible from here.
+                    if let Some(left_out) = BUDGET_FULL.now() {
+                        tracing::info!(
+                            budget,
+                            left_out,
+                            "rendezvous budget full; further requests wait in Tor's \
+                             proof-of-work queue until a slot frees"
+                        );
+                    }
                     loop {
                         tokio::select! {
                             slot = slots.reserve() => match slot {
@@ -649,7 +725,13 @@ where
                 Ok(slot) => slot,
                 Err(budget) => {
                     // `request` is dropped here: rejecting costs nothing.
-                    tracing::warn!(budget, "rendezvous request dropped: budget exhausted");
+                    if let Some(left_out) = REQUEST_DROPPED.now() {
+                        tracing::warn!(
+                            budget,
+                            left_out,
+                            "rendezvous request dropped: budget exhausted"
+                        );
+                    }
                     continue;
                 }
             },
@@ -674,14 +756,19 @@ async fn serve_rendezvous(
     let stream_requests = match accepted {
         Ok(Ok(stream_requests)) => stream_requests,
         Ok(Err(e)) => {
-            tracing::warn!(error = %e, "rendezvous failed");
+            if let Some(left_out) = RENDEZVOUS_FAILED.now() {
+                tracing::warn!(error = %e, left_out, "rendezvous failed");
+            }
             return;
         }
         Err(_) => {
-            tracing::warn!(
-                timeout_s = RENDEZVOUS_TIMEOUT.as_secs(),
-                "rendezvous handshake timed out"
-            );
+            if let Some(left_out) = RENDEZVOUS_TIMED_OUT.now() {
+                tracing::warn!(
+                    timeout_s = RENDEZVOUS_TIMEOUT.as_secs(),
+                    left_out,
+                    "rendezvous handshake timed out"
+                );
+            }
             return;
         }
     };
@@ -842,10 +929,13 @@ async fn handle_stream_request(
     // rather than CONNECTED followed by END(MISC). `try_send` below still
     // covers the race with other circuits filling the queue meanwhile.
     if incoming.is_closed() || incoming.capacity() == 0 {
-        tracing::warn!(
-            limit = ACCEPT_QUEUE_LEN,
-            "accept queue full or listener gone; refusing stream with END(DONE)"
-        );
+        if let Some(left_out) = STREAM_REFUSED.now() {
+            tracing::warn!(
+                limit = ACCEPT_QUEUE_LEN,
+                left_out,
+                "accept queue full or listener gone; refusing stream with END(DONE)"
+            );
+        }
         let rejected = tokio::time::timeout(
             ACCEPT_TIMEOUT,
             request.reject(End::new_with_reason(EndReason::DONE)),
@@ -853,10 +943,15 @@ async fn handle_stream_request(
         match rejected.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::debug!(error = %e, "refusing stream failed"),
-            Err(_) => tracing::warn!(
-                timeout_s = ACCEPT_TIMEOUT.as_secs(),
-                "refusing stream timed out; dropping the request"
-            ),
+            Err(_) => {
+                if let Some(left_out) = REFUSING_TIMED_OUT.now() {
+                    tracing::warn!(
+                        timeout_s = ACCEPT_TIMEOUT.as_secs(),
+                        left_out,
+                        "refusing stream timed out; dropping the request"
+                    );
+                }
+            }
         }
         return StreamOutcome::Failed;
     }
@@ -867,20 +962,30 @@ async fn handle_stream_request(
             match incoming.try_send(stream) {
                 Ok(()) => StreamOutcome::Accepted,
                 Err(_) => {
-                    tracing::warn!("accept queue filled up meanwhile; dropping stream");
+                    if let Some(left_out) = QUEUE_FILLED.now() {
+                        tracing::warn!(
+                            left_out,
+                            "accept queue filled up meanwhile; dropping stream"
+                        );
+                    }
                     StreamOutcome::Failed
                 }
             }
         }
         Ok(Err(e)) => {
-            tracing::warn!(error = %e, "accepting stream failed");
+            if let Some(left_out) = ACCEPT_FAILED.now() {
+                tracing::warn!(error = %e, left_out, "accepting stream failed");
+            }
             StreamOutcome::Failed
         }
         Err(_) => {
-            tracing::warn!(
-                timeout_s = ACCEPT_TIMEOUT.as_secs(),
-                "accepting stream timed out; dropping the request"
-            );
+            if let Some(left_out) = ACCEPT_TIMED_OUT.now() {
+                tracing::warn!(
+                    timeout_s = ACCEPT_TIMEOUT.as_secs(),
+                    left_out,
+                    "accepting stream timed out; dropping the request"
+                );
+            }
             StreamOutcome::Failed
         }
     }
@@ -1631,6 +1736,50 @@ mod tests {
         // ...but a request arriving with the slot free is served.
         h.request();
         wait_until(&h.started, 2).await;
+        h.release.notify_one();
+        h.finish().await;
+    }
+
+    /// The security review of 2026-12-06, finding C: a kind of per-request
+    /// line is written once a minute at most, and the next one written says
+    /// how many were left out since.
+    #[test]
+    fn a_throttle_writes_once_a_minute_with_the_count_left_out() {
+        let throttle = Throttle::new();
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(throttle.admit(t0), Some(0));
+        for s in 1..60 {
+            assert_eq!(throttle.admit(t0 + Duration::from_secs(s)), None, "{s}");
+        }
+        assert_eq!(throttle.left_out(), 59);
+        assert_eq!(throttle.admit(t0 + WARN_EVERY), Some(59));
+        assert_eq!(throttle.admit(t0 + WARN_EVERY), None);
+        assert_eq!(throttle.admit(t0 + WARN_EVERY * 3), Some(1));
+        // Another kind keeps its own minute.
+        let other = Throttle::new();
+        assert_eq!(other.admit(t0 + WARN_EVERY * 3), Some(0));
+    }
+
+    /// Finding C: without proof-of-work every request that finds no slot is
+    /// dropped, one warning each before; a flood of them is now counted by
+    /// its kind's throttle, at most one line a minute reaching the log.
+    #[tokio::test]
+    async fn a_flood_of_dropped_requests_is_counted_not_written_each() {
+        let h = Harness::start(Admission::Drop);
+        h.request();
+        wait_until(&h.started, 1).await;
+        for _ in 0..20 {
+            h.request();
+        }
+        wait_until(&h.dropped, 20).await;
+        // The first of the flood may be written (when the last line of the
+        // kind is a minute old); every one after it within the minute is
+        // counted, whatever other tests drop meanwhile.
+        assert!(
+            REQUEST_DROPPED.left_out() >= 19,
+            "{} left out",
+            REQUEST_DROPPED.left_out()
+        );
         h.release.notify_one();
         h.finish().await;
     }

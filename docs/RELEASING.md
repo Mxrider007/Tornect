@@ -24,7 +24,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
 4. The notes name the latest security review and the commits after it that no review has read.
 5. `cargo xtask dist` ran on that commit with a clean tree: each zip's `BUILD-INFO.txt` names the
    commit without "WITH UNCOMMITTED CHANGES", its `advisories` line names the database the gate
-   used, and its lyrebird `signature` line says "good" (not "NOT CHECKED").
+   used, and its lyrebird `signature` line says "good" (not "NOT CHECKED"). `--allow-dirty` makes
+   a trial build and waives two things: uncommitted changes (`BUILD-INFO.txt`: "WITH UNCOMMITTED
+   CHANGES") and a lyrebird whose signature was not checked because `gpg` or `gpgv` was missing
+   (`BUILD-INFO.txt`: signature "NOT CHECKED"; without the switch dist stops right after fetching
+   lyrebird). Neither zip is a release, so a release run does not use that switch. A bad signature
+   stops dist either way (audit finding supply-chain-release-5).
 6. The smoke tests below passed on the unpacked zips.
 7. The zips carry the licence texts and notices that the bundled dependencies require of a binary
    distribution: `LICENSE`, `THIRD_PARTY_NOTICES.md`, lyrebird's notice (`pt/lyrebird.txt`;
@@ -76,12 +81,35 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    must then say so); it prints the database's age. It refuses to run with a
    `CARGO_PROFILE_RELEASE_*` variable set: `BUILD-INFO.txt`'s profile line is read from
    `Cargo.toml`'s `[profile.release]`, and such a variable would change the build behind it (audit
-   finding B30). It refuses a release graph that enables `tornect-net`'s `test-support` feature
+   finding B30). That refusal and the following ones run first, before the advisory check and
+   before anything is fetched or built, and again right before each platform's build (decision
+   M1-115): `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` when set, even empty (cargo would then drop
+   every configured rustflags: `.cargo/config.toml`'s Windows flags and dist's own); a non-empty
+   `CARGO_BUILD_RUSTFLAGS` or `CARGO_TARGET_<triple>_RUSTFLAGS`; a non-empty `RUSTC` or
+   `RUSTC_WRAPPER`; a missing `.cargo/config.toml`; an extensionless `.cargo/config`; and any cargo
+   configuration file cargo merges that sets a profile (any `[profile…]` table, even
+   `[profile.dev]`), an `include` table, or `rustflags` outside the repository's own
+   `.cargo/config.toml`. The files read are the repository's, every parent directory's (along the
+   real path too) and `$CARGO_HOME`'s (by default `~/.cargo/`) `config.toml` and `config`, with a
+   leading byte-order mark skipped as cargo skips it; a file that exists but cannot be read stops
+   the run too. Each refusal names the file and the line (audit finding supply-chain-release-2).
+   So run dist from a clone that is not inside another clone, such as the main checkout: under the
+   main checkout's `target/wt/<lane>`, the main checkout's `.cargo/config.toml` is a parent's file
+   whose rustflags cargo would merge a second time, and dist refuses. The build VM's
+   `CARGO_BUILD_JOBS`, `CARGO_INCREMENTAL=0`, `TMPDIR` and `RUST_TEST_THREADS` are not refused;
+   `CARGO_INCREMENTAL=0` leaves a release build as it is (`[profile.release]` sets no
+   `incremental`, and cargo's release default is off). Still neither refused nor recorded: a
+   configuration file's `[env]`, `[target.<triple>]` `linker`/`ar` and build-script overrides and
+   `[source]` replacement, and the variables `CC`, `CFLAGS`, `CXXFLAGS` and
+   `CARGO_TARGET_<triple>_LINKER` (E3-2, decision M1-52 (9)). It refuses a release graph that enables `tornect-net`'s `test-support` feature
    (the in-memory and loopback test environments, which admit loopback addresses; decision M1-82):
    for each platform, `cargo tree -p tornect --target <triple> -e normal,build,features -i
    tornect-net` must not list it.
    Per platform it:
-   - fetches or re-checks lyrebird (`cargo xtask pt-fetch`, `packaging/pt/SOURCES.md`);
+   - fetches or re-checks lyrebird (`cargo xtask pt-fetch`, `packaging/pt/SOURCES.md`), and stops
+     when its signature could not be checked (no `gpg` or `gpgv` on `PATH`) unless `--allow-dirty`
+     makes the run a trial build, whose `BUILD-INFO.txt` then says "NOT CHECKED" (audit finding
+     supply-chain-release-5); a bad signature stops it either way;
    - runs `cargo build --locked --release --target <triple> -p tornect` into `target/dist/cargo/`
      with `LZMA_API_STATIC=1` and its own rustflags added to `.cargo/config.toml`'s:
      `--remap-path-prefix` for the workspace and `CARGO_HOME`, and on Windows
@@ -166,6 +194,21 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    notes stay in the tree as that slice's record only.
 7. Download the three assets from the release page into an empty directory and run
    `sha256sum -c SHA256SUMS` there.
+8. Watch `.github/workflows/advisories.yml` (Advisories). Every day at 06:17 UTC, and when
+   dispatched by hand, it runs `cargo-deny --offline check advisories` against that day's RustSec
+   database (audit finding supply-chain-release-7). It checks `main`'s `Cargo.lock`, which is the
+   published one only while `main` is quiet: once `main` has moved on from the published tag, an
+   advisory against a crate that only the published zips contain is not reported by it. Until the
+   workflow also checks the latest `v*` tag, check that tag's lock by hand: in a worktree of the
+   tag, `cargo-deny --locked fetch` then `cargo-deny --offline check advisories`. A red run in the
+   check step (`cargo-deny check advisories`) means a new advisory against the lock it checked: read
+   it, and say in a release-page note whether the release is affected. A red run in an earlier step
+   (the checkout, the toolchain, `cargo fetch --locked`, the download of cargo-deny and its hash
+   check, the database fetch) is the workflow's own failure, not an advisory: read its log. GitHub
+   sends a scheduled run's failure to the user who last changed the workflow's `cron` line, and disables the scheduled workflows of a public repository after 60 days
+   without activity in it; re-enable it from the Actions tab
+   (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
+   `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`).
 
 ## Tag form
 

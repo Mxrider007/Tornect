@@ -147,9 +147,10 @@ pub enum HandshakeError {
         reject: Box<messages::SessionReject>,
     },
     /// Client side: the host answered `E_BAD_STATE` to the `SESSION_REQUEST`
-    /// of a host this device believes it is paired with — the host no longer
-    /// trusts this device (unpaired there, or its state was lost). Forget the
-    /// host and pair again.
+    /// of a host this device believes it is paired with, or `PAIR_REJECT` to
+    /// its `HELLO` (only a key the host does not pin gets one there) — the
+    /// host no longer trusts this device (unpaired there, or its state was
+    /// lost). Forget the host and pair again.
     #[error("the host no longer trusts this device: forget it and pair again")]
     PairingLost,
     /// A §B.8.4.5 timer elapsed; the payload says which wait.
@@ -298,6 +299,26 @@ pub enum AuditEvent {
         /// [`PairRefusal::HostRateLimited`]: crate::pairing::PairRefusal::HostRateLimited
         host_wide: bool,
     },
+    /// The pairing admission a key this host does not pin took at its `HELLO`
+    /// (signal-protocol-1) ended before its `PAIR_REQUEST` opened the `HELLO`'s
+    /// commitment: the stream closed or broke, the wait for the request ran
+    /// out, or a rule was broken. Nobody was asked, and the host-wide pairing
+    /// budget paid for it (finding A of the review of the first fix round).
+    /// Logged on the host-wide line of [`PAIR_ABANDONED`], one per window, the
+    /// key counted only among its `distinct` keys.
+    PairAbandoned {
+        /// The key.
+        device: DeviceId,
+    },
+    /// A device that was pinned at its `HELLO` and removed since asked for
+    /// a session (signal-protocol-4): answered `ERROR{E_BAD_STATE}`. Logged
+    /// as a `session_denied` line with the detail [`UNPAIRED`], aggregated
+    /// per device per window like the refusals a key can repeat: a removed
+    /// device still holds its key (review note 8 of the first fix round).
+    UnpairedSessionRequest {
+        /// The key.
+        device: DeviceId,
+    },
     /// A paired device asked for a session.
     SessionRequested {
         /// The peer.
@@ -408,6 +429,18 @@ pub const REQUESTER_LEFT: &str = "REQUESTER_LEFT";
 /// code, the requester was answered `PAIR_ACCEPT`.
 pub const PAIR_NOT_SAVED: &str = "PAIR_NOT_SAVED";
 
+/// The `detail` of the host-wide `pair_rejected` line that counts
+/// [`AuditEvent::PairAbandoned`]: not a wire code, nothing was answered. A
+/// `pair_rejected` line with a `detail` it does not know, a `count` and no
+/// device is one the v0.1.0-slice.2 reader already reads.
+pub const PAIR_ABANDONED: &str = "NO_PAIR_REQUEST";
+
+/// The `detail` of the `session_denied` line of
+/// [`AuditEvent::UnpairedSessionRequest`]: not a wire code, the answer was
+/// `ERROR{E_BAD_STATE}`. A `session_denied` line with a `detail` it does not
+/// know and a `count` is one the v0.1.0-slice.2 reader already reads.
+pub const UNPAIRED: &str = "UNPAIRED";
+
 /// Which consent popup [`AuditEvent::PopupSuppressed`] or
 /// [`AuditEvent::RequesterLeft`] refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,16 +490,27 @@ impl HandshakeAudit for NoAudit {
 /// in one host-wide line per reason and window instead, without a device and
 /// with the number of `distinct` keys, so fresh keys cannot either; and at
 /// most [`RejectAggregator::MAX_DEVICE_BUCKETS`] devices have a line of their
-/// own per window (core-storage-1). A bucket is written once its window
-/// closed, at the next recorded event, at [`HostAudit::flush`], or when the
-/// last handle is dropped — the CLI keeps one `Arc<HostAudit>` for the host's
-/// lifetime.
+/// own per window (core-storage-1). The pairing admissions that ended without
+/// a `PAIR_REQUEST` ([`AuditEvent::PairAbandoned`]) are counted the same
+/// host-wide way, on a line of their own ([`PAIR_ABANDONED`]). A bucket is
+/// written once its window closed, at the next recorded event, at
+/// [`HostAudit::flush`], or when the last handle is dropped — the CLI keeps
+/// one `Arc<HostAudit>` for the host's lifetime.
 pub struct HostAudit {
     log: Arc<SessionLog>,
     epoch: std::time::Instant,
     pair_rejects: Mutex<RejectAggregator>,
     session_denials: Mutex<RejectAggregator>,
+    /// [`AuditEvent::PairAbandoned`], host-wide only, under one pseudo-reason.
+    abandoned: Mutex<RejectAggregator>,
+    /// [`AuditEvent::UnpairedSessionRequest`], per device, under one
+    /// pseudo-reason.
+    unpaired: Mutex<RejectAggregator>,
 }
+
+/// The reason under which [`HostAudit`] aggregates the lines that carry no
+/// wire code (their `detail` is a fixed word of their own).
+const NO_CODE: u16 = 0;
 
 impl HostAudit {
     /// Write to `log`.
@@ -477,6 +521,8 @@ impl HostAudit {
             epoch: std::time::Instant::now(),
             pair_rejects: Mutex::new(RejectAggregator::default()),
             session_denials: Mutex::new(RejectAggregator::default()),
+            abandoned: Mutex::new(RejectAggregator::default()),
+            unpaired: Mutex::new(RejectAggregator::default()),
         }
     }
 
@@ -490,6 +536,8 @@ impl HostAudit {
     pub fn flush(&self) {
         let pairs = lock(&self.pair_rejects).flush_all();
         let sessions = lock(&self.session_denials).flush_all();
+        let abandoned = lock(&self.abandoned).flush_all();
+        let unpaired = lock(&self.unpaired).flush_all();
         self.emit(
             SessionEvent::PairRejected,
             pairs,
@@ -500,6 +548,8 @@ impl HostAudit {
             sessions,
             messages::reject::name,
         );
+        self.emit(SessionEvent::PairRejected, abandoned, |_| PAIR_ABANDONED);
+        self.emit(SessionEvent::SessionDenied, unpaired, |_| UNPAIRED);
     }
 
     /// Whether a pairing reject with `reason` is aggregated rather than
@@ -572,6 +622,8 @@ impl HostAudit {
         let mono = self.mono();
         let pairs = lock(&self.pair_rejects).drain(mono);
         let sessions = lock(&self.session_denials).drain(mono);
+        let abandoned = lock(&self.abandoned).drain(mono);
+        let unpaired = lock(&self.unpaired).drain(mono);
         self.emit(
             SessionEvent::PairRejected,
             pairs,
@@ -582,6 +634,8 @@ impl HostAudit {
             sessions,
             messages::reject::name,
         );
+        self.emit(SessionEvent::PairRejected, abandoned, |_| PAIR_ABANDONED);
+        self.emit(SessionEvent::SessionDenied, unpaired, |_| UNPAIRED);
     }
 }
 
@@ -627,6 +681,22 @@ impl HandshakeAudit for HostAudit {
                 SessionRecord::now(SessionEvent::PairRejected)
                     .device(device)
                     .detail(messages::pair_reject::name(reason))
+            }
+            AuditEvent::PairAbandoned { device } => {
+                let closed = lock(&self.abandoned).note_host_wide(
+                    device,
+                    NO_CODE,
+                    self.mono(),
+                    trusted::unix_now(),
+                );
+                self.emit(SessionEvent::PairRejected, closed, |_| PAIR_ABANDONED);
+                return;
+            }
+            AuditEvent::UnpairedSessionRequest { device } => {
+                let closed =
+                    lock(&self.unpaired).note(device, NO_CODE, self.mono(), trusted::unix_now());
+                self.emit(SessionEvent::SessionDenied, closed, |_| UNPAIRED);
+                return;
             }
             AuditEvent::SessionRequested {
                 device,

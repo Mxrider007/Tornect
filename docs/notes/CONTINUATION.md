@@ -4,6 +4,39 @@ Paste the block under **HAND-OFF** into a new session, in a fresh clone on the n
 
 ---
 
+## Interim state, 2026-12-07 08:00 UTC (the session on the second build VM is still running)
+
+This section is replaced by a new hand-off when that session ends. Until then, the block below
+describes the state of 2026-12-06 and is out of date in these points:
+
+- **NEXT 1 and NEXT 2 are done and on `main`.** The security review's follow-ups and the release
+  tooling fixes were merged on 2026-12-07 (`4a244bc7`, `98868900`, `20630ae9`; decisions M1-111
+  to M1-117; the ledger's section "The second build VM's fix groups"). The gate on the merge
+  failed at its documentation step and was corrected in `cbfa5118` (the ledger's row says exactly
+  what ran on which commit).
+- **The dependency work that no reviewer had read was reviewed** on 2026-12-07
+  (`docs/audit/2026-12-05/results/dependency-review.json`): no blocking finding in the portal
+  update, the refresh's code or the lock file; the compiler pin is not enforced by dist and the
+  gate, and that fix is in work.
+- **The remaining groups of NEXT 3 are in work in parallel lanes** on the second build VM, one
+  branch per lane: `fix/slice3-a` (r2-host-cli, in two halves), `-b` (tor), `-c` (portal-token,
+  then the Linux host's items 1 to 4), `-d` (r2-windows, then r2-ui), `-e` (the compiler pin
+  enforced, then the tests that fail under load), `-f` (the notes of the follow-ups' reviews).
+  What the agents are given is in `docs/audit/2026-12-05/next/second-machine/` (the briefs, and
+  `fix-group.workflow.js`, which runs one group: an author, then a security reviewer and a second
+  check at once, then follow-up fixes and a second reading).
+- **A lane's branch is pushed to GitHub only when a group on it is finished and reviewed**, as a
+  backup: what is on `fix/slice3-*` there is reviewed and not yet gated on `main`; a lane's
+  unfinished group exists only on the build VM. If that machine is lost: take `main`, look at
+  which `fix/slice3-*` branches GitHub has and which groups
+  `docs/audit/2026-12-05/results/second-round.json` records (a branch whose group has no recorded
+  result is to be treated as unreviewed), merge what is reviewed, gate it, and run the missing
+  groups from their briefs.
+- **Not done:** the release documents (NEXT 4), the release (NEXT 5) and the two-machine test
+  (NEXT 6).
+
+---
+
 ## HAND-OFF
 
 Continue building Tornect from this repository (https://github.com/Mxrider007/Tornect, public; branch

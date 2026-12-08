@@ -180,8 +180,9 @@ impl InFlight {
 
     /// Settle this handshake's charge, then let a pre-empting stream charge.
     /// A settle that could not be written still settled the charge in memory
-    /// (its write is owed, unattended-auth-1), so `settled` is set either way;
-    /// the error is said here, the callers go on.
+    /// (its write is owed, unattended-auth-1, and its line too when that could
+    /// not be appended, finding B), so `settled` is set either way; the error is
+    /// said here, the callers go on.
     fn settle(
         &self,
         outcome: Settle,
@@ -247,6 +248,11 @@ fn settle_failed(device: &DeviceId, e: &LimiterError) {
             peer = ?device,
             error = %e,
             "the charge was settled but its store write failed; the write is owed"
+        ),
+        LimiterError::LineOwed(_) => tracing::warn!(
+            peer = ?device,
+            error = %e,
+            "the charge was settled but its line could not be appended; the line is owed"
         ),
         _ => tracing::debug!(error = %e, "the charge was not settled"),
     }
@@ -1078,7 +1084,34 @@ impl UnattendedAuth {
         };
 
         // ---- F2 reached: settle, then the post-PAKE policy checks ----
-        let fail_summary = slot.settle(Settle::Ok).unwrap_or(None);
+        let fail_summary = match slot.settle(Settle::Ok) {
+            Ok(summary) => summary,
+            // The success line is in `sessions.log`; only the store write is owed.
+            Err(LimiterError::Store(_)) => None,
+            // No session starts that the log does not show (§B.8.13): the
+            // retryable `UA_BUSY`, the answer a charge whose own line cannot be
+            // appended gets, when the success has no `unattended_auth_succeeded`
+            // line. Finding B: the line could not be appended and is owed, ahead
+            // of the next line and store write. The review of its fix, note 6:
+            // an unlock of the grant during `AwaitKe3` (the owner's, or an admin
+            // grantee's) settled the charge without an outcome line, and this
+            // settle found nothing pending.
+            Err(LimiterError::LineOwed(_) | LimiterError::NotPending)
+                if req.intent != intent::ADMIN =>
+            {
+                return Ok(UnattendedVerdict::Reject(SessionReject::new(
+                    reject::UA_BUSY,
+                )));
+            }
+            // An admin command goes on, all of them deny-direction or no-ops.
+            // Revoke, RevokeAll, MasterOff, Suspend and Unlock write their own
+            // line and store write after an owed line, or fail; EndSession and
+            // the out-of-scope and rollback refusals write their lines
+            // best-effort, so they can run, and answer, while a line is owed
+            // (the review of finding B's fix, note 7). A grant or store gone
+            // meanwhile: `post_f2` below refuses a session `NOT_GRANTED`.
+            Err(_) => None,
+        };
         // §B.8.5.2 counts charged `AwaitKe3` streams only: release the host-wide
         // slot now, so the popup and block window below do not occupy one of the
         // four for up to another 90 s.
@@ -1357,6 +1390,20 @@ pub struct OpaqueServerSetupSource;
 impl tornect_core::unattended::guard::ServerSetupSource for OpaqueServerSetupSource {
     fn generate(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
         Ok(new_server_setup())
+    }
+}
+
+/// The OPAQUE check of a registration upload the guard makes on every path that
+/// registers (review note 7 of the first fix round): the upload deserializes as a
+/// `RegistrationUpload` and becomes the stored record (`auth::record_from_upload`).
+/// An upload that is no record would make a grant every login is refused at.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpaqueUploadCheck;
+
+impl tornect_core::unattended::guard::UploadCheck for OpaqueUploadCheck {
+    fn accepts(&self, upload: &[u8]) -> bool {
+        <&[u8; auth::sizes::RECORD]>::try_from(upload)
+            .is_ok_and(|upload| auth::record_from_upload(upload).is_ok())
     }
 }
 
@@ -2765,6 +2812,204 @@ mod tests {
         assert_eq!(failed, vec![Some("disconnected".to_owned())]);
         let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
         assert_accepted(verdict, "the next request");
+    }
+
+    /// Review note 7: the check the host installs in its guard takes a real
+    /// registration upload and nothing else of its length or another.
+    #[test]
+    fn the_opaque_upload_check_takes_a_registration_upload_only() {
+        use tornect_core::unattended::guard::UploadCheck as _;
+        let setup = auth::parse_server_setup(&new_server_setup()).unwrap();
+        let device = DeviceId::from_bytes([0x11; 32]);
+        let (client, request) = auth::PasswordRegistration::start(PW).unwrap();
+        let response =
+            auth::registration_response(&setup, &request, device.public_key_bytes()).unwrap();
+        let ids = auth::identifiers(device.public_key_bytes(), &HOST_PK);
+        let upload = client.finish(PW, &response, ids).unwrap();
+        let check = OpaqueUploadCheck;
+        assert!(check.accepts(&upload));
+        assert!(!check.accepts(&[0xFF; 192]));
+        assert!(!check.accepts(&[0u8; 192]));
+        assert!(!check.accepts(&upload[..191]));
+    }
+
+    /// Finding B of the review of the first fix round: a PAKE that succeeded
+    /// while `sessions.log` could not be appended to went on to a session, and
+    /// its `unattended_auth_succeeded` line was dropped. The line is owed now,
+    /// and no session starts without it: the retryable `UA_BUSY`, as a charge
+    /// whose own line cannot be appended gets. The next store write appends the
+    /// line, once.
+    #[tokio::test]
+    async fn a_success_whose_line_cannot_be_appended_starts_no_session() {
+        use tornect_core::session_log::SessionEvent;
+        let env = env(PW);
+        let log = env.guard.store().log().path().to_owned();
+        let held = log.with_file_name("sessions.log.held-by-test");
+
+        /// Makes every append fail from the challenge on (the charge is on
+        /// disk by then): a directory stands where the log was.
+        struct BreaksTheLog {
+            inner: RealClient,
+            log: std::path::PathBuf,
+            held: std::path::PathBuf,
+        }
+        impl crate::fsm::AuthExchange for BreaksTheLog {
+            fn challenge<'a>(
+                &'a mut self,
+                challenge: AuthChallenge,
+            ) -> BoxFuture<'a, Result<(AuthResponse, [u8; 32]), HandshakeError>> {
+                std::fs::rename(&self.log, &self.held).unwrap();
+                std::fs::create_dir(&self.log).unwrap();
+                self.inner.challenge(challenge)
+            }
+        }
+
+        let ctx_bytes = auth::context(&TH_REQ, auth::SUITE_OPAQUE, intent::SESSION);
+        let (state, ke1) = auth::ClientLogin::start(PW).unwrap();
+        let mut exchange = BreaksTheLog {
+            inner: RealClient {
+                password: PW.to_owned(),
+                th_after_response: [0x44; 32],
+                client_key: Arc::new(Mutex::new(None)),
+                state: Some(state),
+                ctx: ctx_bytes,
+                device_pk: *env.device.public_key_bytes(),
+            },
+            log: log.clone(),
+            held: held.clone(),
+        };
+        let req = request(auth::SUITE_OPAQUE, Some(ke1));
+        let caps = Caps::default();
+        let verdict = env
+            .auth
+            .handle(UnattendedContext {
+                device: env.device,
+                label: "Laptop",
+                request: &req,
+                th_after_request: TH_REQ,
+                host_pk: HOST_PK,
+                host_caps: &caps,
+                exchange: &mut exchange,
+                block_window: &TimerOnlyWindow,
+                local_allow: &DenyAll,
+                activity: &crate::fsm::host::NoSession,
+                audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
+            })
+            .await;
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&held, &log).unwrap();
+        match verdict {
+            Ok(UnattendedVerdict::Reject(r)) => assert_eq!(r.reason, reject::UA_BUSY),
+            Ok(UnattendedVerdict::Accept { .. }) => {
+                panic!("a session was accepted whose success line is not in the log")
+            }
+            Ok(_) => panic!("not the session's answer"),
+            Err(e) => panic!("the handshake failed: {e}"),
+        }
+        let succeeded = |env: &Env| {
+            env.guard
+                .store()
+                .log()
+                .read_all()
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.event == SessionEvent::UnattendedAuthSucceeded)
+                .count()
+        };
+        assert_eq!(succeeded(&env), 0, "the line could not be appended");
+        let grant = env.guard.store().grant(&env.device).unwrap();
+        assert!(!grant.fail.pending, "the success is settled in memory");
+        env.guard.store().housekeeping().unwrap();
+        assert_eq!(succeeded(&env), 1, "the next store write appends it, once");
+        let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+        assert_accepted(verdict, "the next request");
+    }
+
+    /// The review of finding B's fix, note 6: an unlock of the grant during
+    /// the device's `AwaitKe3` (the owner's Unlock, or an admin grantee's)
+    /// settles the charge without an outcome line, and the PAKE's own settle
+    /// then finds nothing pending and writes no success line either. That
+    /// session used to start all the same; it is answered the retryable
+    /// `UA_BUSY` now, as one whose success line is owed, and the next request
+    /// is accepted with its line.
+    #[tokio::test]
+    async fn a_success_an_unlock_settled_meanwhile_starts_no_session() {
+        use tornect_core::session_log::SessionEvent;
+        let env = env(PW);
+
+        /// Unlocks the grant from the challenge on (the charge is on disk by
+        /// then), as the owner's Unlock button would.
+        struct UnlocksDuringTheHandshake {
+            inner: RealClient,
+            guard: Arc<MutationGuard>,
+            device: DeviceId,
+        }
+        impl crate::fsm::AuthExchange for UnlocksDuringTheHandshake {
+            fn challenge<'a>(
+                &'a mut self,
+                challenge: AuthChallenge,
+            ) -> BoxFuture<'a, Result<(AuthResponse, [u8; 32]), HandshakeError>> {
+                self.guard.unlock(Actor::Ui, &self.device).unwrap();
+                self.inner.challenge(challenge)
+            }
+        }
+
+        let ctx_bytes = auth::context(&TH_REQ, auth::SUITE_OPAQUE, intent::SESSION);
+        let (state, ke1) = auth::ClientLogin::start(PW).unwrap();
+        let mut exchange = UnlocksDuringTheHandshake {
+            inner: RealClient {
+                password: PW.to_owned(),
+                th_after_response: [0x44; 32],
+                client_key: Arc::new(Mutex::new(None)),
+                state: Some(state),
+                ctx: ctx_bytes,
+                device_pk: *env.device.public_key_bytes(),
+            },
+            guard: Arc::clone(&env.guard),
+            device: env.device,
+        };
+        let req = request(auth::SUITE_OPAQUE, Some(ke1));
+        let caps = Caps::default();
+        let verdict = env
+            .auth
+            .handle(UnattendedContext {
+                device: env.device,
+                label: "Laptop",
+                request: &req,
+                th_after_request: TH_REQ,
+                host_pk: HOST_PK,
+                host_caps: &caps,
+                exchange: &mut exchange,
+                block_window: &TimerOnlyWindow,
+                local_allow: &DenyAll,
+                activity: &crate::fsm::host::NoSession,
+                audit: &crate::fsm::NoAudit,
+                seen: &UNSEEN,
+            })
+            .await;
+        match verdict {
+            Ok(UnattendedVerdict::Reject(r)) => assert_eq!(r.reason, reject::UA_BUSY),
+            Ok(UnattendedVerdict::Accept { .. }) => {
+                panic!("a session was accepted whose success line is not in the log")
+            }
+            Ok(_) => panic!("not the session's answer"),
+            Err(e) => panic!("the handshake failed: {e}"),
+        }
+        let succeeded = |env: &Env| {
+            env.guard
+                .store()
+                .log()
+                .read_all()
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.event == SessionEvent::UnattendedAuthSucceeded)
+                .count()
+        };
+        assert_eq!(succeeded(&env), 0);
+        let (verdict, _) = run(&env, PW, &TimerOnlyWindow, &DenyAll).await;
+        assert_accepted(verdict, "the next request");
+        assert_eq!(succeeded(&env), 1, "the next request's line");
     }
 
     /// §B.8.5.2 counts "charged `AwaitKe3` streams only". If the slot were held

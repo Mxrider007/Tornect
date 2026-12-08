@@ -110,12 +110,24 @@ PipeWire, ALSA, libei, GTK, X11, xkbcommon, Wayland. Consequences:
   computes), and `zlib1.dll` from `usr/x86_64-w64-mingw32/lib` copied into the prefix's
   `windows/system32`. The prefix is `~/.local/share/wine-tornect`; it is created without a display
   (`env -u DISPLAY -u WAYLAND_DISPLAY wine cmd /c ver`).
+- Outbound Tor works from this VM (checked 2026-12-07 with `live_tor_roundtrip`: client
+  bootstrapped after 8 s, connected to the test's own onion service after 16 s, ping RTT ≈ 0.5 s).
 - `/tmp` is a tmpfs with a user quota (7.6 GiB): build with `TMPDIR=$PWD/target/tmp` and keep Tor
   state under `target/tornect-test/<name>`, never `/tmp`. systemd-oomd is active and kills a whole
-  scope under memory pressure, so every heavy cargo command runs in its own scope, one at a time:
-  `flock target/.build.lock systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=8 CARGO_INCREMENTAL=0 TMPDIR=$PWD/target/tmp cargo …`
-  (with 8 jobs, a cold `cargo clippy --workspace --all-targets` takes 16 minutes and stays under
-  5 GiB of memory).
+  scope under memory pressure, so every heavy cargo command runs in its own scope:
+  `flock target/.build.lock systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=8 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=4 TMPDIR=$PWD/target/tmp cargo …`
+  (a cold `cargo clippy --workspace --all-targets` takes 16 minutes with 8 jobs; the gate on a
+  built tree takes 13 minutes, 10 of them the tests, and stays under 6 GiB).
+- **`RUST_TEST_THREADS=4` is part of the gate here.** libtest runs one test thread per core, and
+  with 16 of them the timing tests of the app's test binary starve one another: of three runs of
+  `cargo xtask verify` on 2026-12-06, the two with 16 threads each failed one test, a different
+  one each time (`ui::recognize::tests::the_default_log_names_nobody_over_a_first_connection`,
+  `demo_cmd::tests::a_short_run_prints_its_lines_and_loses_nothing`), and the one with 4 threads,
+  which is what the CI runners and the first build VM have, was green (3007 passed, 23 ignored).
+- The VM can stop without warning (it did on 2026-12-06, in the middle of a test run, with
+  nothing in the journal, and stayed down for five hours): commit each finished piece at once,
+  keep notes and logs on disk under `target/tmp/`, and after a stop run `git fsck` and look at
+  `git status` in every worktree before going on.
 - Disk is the tight resource: every extra worktree needs its own target directory
   (`CARGO_TARGET_DIR`), and `CARGO_INCREMENTAL=0` keeps a target directory from growing without
   bound (the first build VM's reached 34 GB in five hours).

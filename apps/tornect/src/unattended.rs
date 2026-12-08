@@ -526,18 +526,10 @@ pub fn dispatch(ctx: &HostContext, req: IpcRequest) -> IpcResponse {
             let Some(preset) = Preset::from_wire(preset) else {
                 return IpcResponse::fail(id, codes::E_BAD_LEN, "unknown preset");
             };
-            // unattended-auth-3: the guard stores the upload as the grant's
-            // record as it is (`auth::record_from_upload`); one that is no
-            // OPAQUE registration record would make a grant every login is
-            // refused at, `NOT_GRANTED`. Refused here, before the guard takes
-            // the transaction, so that one can still carry a good upload.
-            if tornect_signal::auth::record_from_upload(&upload).is_err() {
-                return IpcResponse::fail(
-                    id,
-                    codes::G_PRECONDITION,
-                    "the registration upload is not a valid OPAQUE record; nothing was changed",
-                );
-            }
+            // unattended-auth-3: an upload that is no OPAQUE registration record
+            // is refused `G_PRECONDITION` by the guard (`OpaqueUploadCheck`,
+            // logged), before it takes the transaction, so that one can still
+            // carry a good upload.
             unit!(guard.reg_finish(by, &device, &reg_txn, &upload, preset, &options, generated))
         }
 
@@ -1090,7 +1082,8 @@ fn context(
         .with_attended_history(Arc::new(SessionLogHistory::new(log.clone())))
         .with_server_setup_source(Arc::new(
             tornect_signal::unattended::OpaqueServerSetupSource,
-        ));
+        ))
+        .with_upload_check(Arc::new(tornect_signal::unattended::OpaqueUploadCheck));
     // A revoke, disable, suspend or lowering here ends that device's sessions within a
     // second (decision M1-67, D6); the offline route has no sessions to end.
     let guard = match &kill {
@@ -2729,7 +2722,8 @@ mod tests {
         .with_paired_devices(Arc::new(AllowAllPaired))
         .with_server_setup_source(Arc::new(
             tornect_signal::unattended::OpaqueServerSetupSource,
-        ));
+        ))
+        .with_upload_check(Arc::new(tornect_signal::unattended::OpaqueUploadCheck));
         Env {
             _tmp: tmp,
             ctx: HostContext {
@@ -3469,12 +3463,149 @@ mod tests {
         assert!(!resp.ok, "a grant was made of a broken upload");
         assert_eq!(resp.code, codes::G_PRECONDITION, "{:?}", resp.detail);
         assert!(env.ctx.guard.store().grant(&device).is_none());
+        // Review note 7: the refusal is the guard's, logged as its others are,
+        // and the upload's bytes are nowhere in the log.
+        assert_eq!(
+            refused_ops(&env),
+            ["reg_finish"],
+            "the refusal left no GrantMutationRefused line"
+        );
+        assert_upload_not_logged(&env);
 
         let ids = tornect_signal::auth::identifiers(device.public_key_bytes(), &HOST_PK);
         let upload = client.finish(password, &started.reg_response, ids).unwrap();
         let resp = go(&env.ctx, finish(upload));
         assert!(resp.ok, "{:?}", resp.detail);
         assert!(env.ctx.guard.store().grant(&device).is_some());
+    }
+
+    /// The operations of the `G_PRECONDITION` refusals in `sessions.log`, oldest first.
+    fn refused_ops(env: &Env) -> Vec<String> {
+        env.ctx
+            .log
+            .read_all()
+            .unwrap()
+            .into_iter()
+            .filter(|r| {
+                r.event == tornect_core::session_log::SessionEvent::GrantMutationRefused
+                    && r.code == Some(codes::G_PRECONDITION)
+            })
+            .filter_map(|r| r.op)
+            .collect()
+    }
+
+    /// No refused upload of these tests (all `0xFF`) reached `sessions.log`.
+    fn assert_upload_not_logged(env: &Env) {
+        let text = std::fs::read_to_string(env.ctx.log.path()).unwrap();
+        assert!(
+            !text.to_ascii_lowercase().contains("ffffffff"),
+            "the upload's bytes reached the log"
+        );
+    }
+
+    /// Review note 7 of the first fix round: the window registers in-process,
+    /// through the guard's own creation and password change, and those stored
+    /// any 192 bytes: the check sat in the IPC dispatch only. A grant made of
+    /// an upload that is no record is one no login can open. The guard checks
+    /// now, before its dialog, and logs the refusal.
+    #[test]
+    fn the_windows_registration_paths_check_the_upload() {
+        let env = env(true);
+        assert!(go(&env.ctx, IpcOp::On).ok);
+        let guard = &env.ctx.guard;
+        let device = DeviceId::from_bytes(
+            *ed25519_dalek::SigningKey::from_bytes(&[9u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let err = guard
+            .create_grant(
+                Actor::Ui,
+                &device,
+                Preset::HeadlessBox,
+                &GrantOptions::default(),
+                &[0xFF; 192],
+                false,
+            )
+            .expect_err("a grant was made of an upload that is no record");
+        assert_eq!(err.code(), codes::G_PRECONDITION);
+        assert!(guard.store().grant(&device).is_none());
+
+        let password = "quiet verdant otter lantern zephyr";
+        let setup =
+            tornect_signal::auth::parse_server_setup(&guard.store().server_setup().unwrap())
+                .unwrap();
+        let record = tornect_signal::auth::register_locally(
+            &setup,
+            password,
+            device.public_key_bytes(),
+            tornect_signal::auth::identifiers(device.public_key_bytes(), &HOST_PK),
+        )
+        .unwrap();
+        guard
+            .create_grant(
+                Actor::Ui,
+                &device,
+                Preset::HeadlessBox,
+                &GrantOptions::default(),
+                &record,
+                false,
+            )
+            .unwrap();
+        let err = guard
+            .set_password(
+                Actor::Ui,
+                &device,
+                &[0xFF; 192],
+                &GrantOptions::default(),
+                false,
+            )
+            .expect_err("a password was replaced by an upload that is no record");
+        assert_eq!(err.code(), codes::G_PRECONDITION);
+        let kept = guard.store().grant(&device).unwrap();
+        assert!(
+            matches!(&kept.auth, tornect_core::unattended::grant::AuthRecord::Opaque { record: r } if r[..] == record[..]),
+            "the record was replaced"
+        );
+        assert_eq!(refused_ops(&env), ["create_grant", "set_password"]);
+        assert_upload_not_logged(&env);
+    }
+
+    /// Review note 7: the guard every route builds (the host's and the offline
+    /// CLI's, the window's included) checks the upload itself, so a
+    /// `RegFinish` is refused on its upload before its transaction is looked
+    /// at, through the dispatch and through the guard alike.
+    #[test]
+    fn the_guard_every_route_builds_checks_the_registration_upload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let ctx = offline_context(&paths).unwrap();
+        let device = DeviceId::from_bytes([7u8; 32]);
+        let err = ctx
+            .guard
+            .reg_finish(
+                Actor::Ui,
+                &device,
+                &[0u8; 16],
+                &[0xFF; 192],
+                Preset::HeadlessBox,
+                &GrantOptions::default(),
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), codes::G_PRECONDITION, "{err}");
+        let resp = go(
+            &ctx,
+            IpcOp::RegFinish {
+                device,
+                reg_txn: [0u8; 16],
+                upload: [0xFF; 192],
+                preset: Preset::HeadlessBox.wire(),
+                options: GrantOptions::default(),
+                generated: false,
+            },
+        );
+        assert_eq!(resp.code, codes::G_PRECONDITION, "{:?}", resp.detail);
     }
 
     /// The whole §B.8.7.4 registration exchange, end to end through `dispatch`:

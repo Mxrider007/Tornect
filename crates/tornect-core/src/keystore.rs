@@ -77,6 +77,14 @@ pub trait SecretStore: Send + Sync {
     fn kind(&self) -> KeystoreKind {
         KeystoreKind::File
     }
+    /// Remove what interrupted writes left behind, each holding a secret, and
+    /// say how many: the file store's temporary files
+    /// ([`FileSecretStore::sweep_temporaries`]). Rotate ID calls it, so that
+    /// no copy of the old host seed outlives the rotation in one. A store
+    /// that leaves nothing behind has nothing to do.
+    fn sweep_temporaries(&self) -> usize {
+        0
+    }
 }
 
 /// File-based secret store: one private file per entry.
@@ -86,11 +94,21 @@ pub struct FileSecretStore {
 }
 
 impl FileSecretStore {
-    /// Open (creating if needed, with private permissions) the store directory.
+    /// Open (creating if needed, with private permissions) the store
+    /// directory, and remove the temporary files interrupted writes left in it
+    /// ([`Self::sweep_temporaries`]).
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         create_private_dir(&dir)?;
-        Ok(Self { dir })
+        let store = Self { dir };
+        let removed = store.sweep_temporaries();
+        if removed > 0 {
+            tracing::info!(
+                removed,
+                "removed temporary secret files that an interrupted write left behind"
+            );
+        }
+        Ok(store)
     }
 
     /// The directory backing this store.
@@ -100,13 +118,7 @@ impl FileSecretStore {
     }
 
     fn path_for(&self, name: &str) -> Result<PathBuf> {
-        let ok = !name.is_empty()
-            && name.len() <= 128
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-            && !name.starts_with('.');
-        if !ok {
+        if !valid_name(name) {
             return Err(CoreError::InvalidKeyName(name.to_owned()));
         }
         Ok(self.dir.join(format!("{name}.secret")))
@@ -122,6 +134,89 @@ impl FileSecretStore {
         name.push(format!(".{}-{n}.tmp", std::process::id()));
         path.with_file_name(name)
     }
+
+    /// Remove the temporary files that interrupted writes left in this
+    /// store's folder (a crash between a write and its rename or link, or a
+    /// removal that failed, as when an antivirus holds the file on Windows):
+    /// each holds a secret, a seed among them, and nothing else removes them.
+    /// How many were removed.
+    ///
+    /// Only regular files directly in the folder whose names are exactly a
+    /// temporary's (`is_temporary_name`) are touched; a link is neither
+    /// followed nor removed. A writer in another process (two first starts at
+    /// once, audit core-storage-4) holds an exclusive lock on its temporary
+    /// file from just after creating it until after its rename or link, so a
+    /// file is removed only when its lock can be taken, and only when it was
+    /// last written more than [`TEMPORARY_AGE`] ago, which covers the instant
+    /// between a writer's create and its lock. The lock is `flock` on Linux
+    /// and `LockFileEx` on Windows, both released by the system when their
+    /// process ends, so a crashed writer's file is free; a file whose time
+    /// lies in the future is kept.
+    pub fn sweep_temporaries(&self) -> usize {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let now = std::time::SystemTime::now();
+        let mut removed = 0;
+        for entry in entries.filter_map(std::result::Result::ok) {
+            let is_temporary = entry.file_name().to_str().is_some_and(is_temporary_name);
+            let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+            if !(is_temporary && is_file) {
+                continue;
+            }
+            let path = entry.path();
+            let old = std::fs::symlink_metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|at| now.duration_since(at).ok())
+                .is_some_and(|age| age > TEMPORARY_AGE);
+            if !old {
+                continue;
+            }
+            let Ok(file) = std::fs::File::options().read(true).open(&path) else {
+                continue;
+            };
+            if file.try_lock().is_ok() && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+}
+
+/// How long ago a temporary file must have been last written before
+/// [`FileSecretStore::sweep_temporaries`] removes it (when no writer holds
+/// its lock): far longer than the instant between a writer's create and its
+/// lock.
+pub const TEMPORARY_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether `name` is a valid secret name: what [`FileSecretStore`] accepts.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !name.starts_with('.')
+}
+
+/// Whether `name` is a secret's temporary file: `<name>.secret.<pid>-<n>.tmp`,
+/// what this build's `put` and `put_new` write, or `<name>.secret.tmp`, what
+/// `v0.1.0-slice.2`'s `put` wrote; `<name>` a valid secret name.
+fn is_temporary_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let Some((secret, tail)) = name
+        .strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once(".secret"))
+    else {
+        return false;
+    };
+    valid_name(secret)
+        && (tail.is_empty()
+            || tail
+                .strip_prefix('.')
+                .and_then(|t| t.split_once('-'))
+                .is_some_and(|(pid, n)| digits(pid) && digits(n)))
 }
 
 impl SecretStore for FileSecretStore {
@@ -137,7 +232,15 @@ impl SecretStore for FileSecretStore {
     fn put(&self, name: &str, secret: &[u8]) -> Result<()> {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
-        replace_via(&path, &Self::temporary_for(&path), secret)
+        let tmp = Self::temporary_for(&path);
+        let held = write_temporary(&tmp, secret)?;
+        if let Err(e) = fs_err::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(held);
+        sync_parent(&path);
+        Ok(())
     }
 
     /// The secret is written whole to a temporary file first, then linked
@@ -149,9 +252,10 @@ impl SecretStore for FileSecretStore {
         let path = self.path_for(name)?;
         create_private_dir(&self.dir)?;
         let tmp = Self::temporary_for(&path);
-        write_private_file(&tmp, secret)?;
+        let held = write_temporary(&tmp, secret)?;
         let linked = std::fs::hard_link(&tmp, &path);
         let _ = std::fs::remove_file(&tmp);
+        drop(held);
         match linked {
             Ok(()) => {
                 sync_parent(&path);
@@ -173,6 +277,10 @@ impl SecretStore for FileSecretStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+
+    fn sweep_temporaries(&self) -> usize {
+        Self::sweep_temporaries(self)
     }
 }
 
@@ -207,6 +315,32 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(())
+}
+
+/// Write `bytes` to the temporary file `tmp` as [`write_private_file`] does,
+/// holding an exclusive lock on it from just after it is created; the lock
+/// lasts as long as the returned file, which the caller keeps until its
+/// rename or link is done, so that [`FileSecretStore::sweep_temporaries`] in
+/// another process leaves the file alone.
+fn write_temporary(tmp: &Path, bytes: &[u8]) -> Result<fs_err::File> {
+    use std::io::Write as _;
+    let mut opts = fs_err::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use fs_err::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(tmp)?;
+    f.file().lock()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(f)
 }
 
 /// Replace `path` with `bytes` so that a crash or a kill leaves either the old file
@@ -314,6 +448,9 @@ fn lost(name: &str) -> CoreError {
 pub fn rotate_host_identity(store: &dyn SecretStore) -> Result<HostIdentity> {
     let host = HostIdentity::generate()?;
     store.put(HOST_IDENTITY_SEED, host.seed().as_slice())?;
+    // A temporary file an interrupted write left behind may hold the old seed
+    // (the security review of 2026-12-06, note 5).
+    store.sweep_temporaries();
     Ok(host)
 }
 
@@ -462,6 +599,122 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    /// An `age`-old file `name` in `dir` holding a stand-in seed.
+    fn aged(dir: &Path, name: &str, age: std::time::Duration) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, [7u8; 32]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        path
+    }
+
+    /// The security review of 2026-12-06, note 5: the temporary files an
+    /// interrupted write left behind (each holds a seed) are removed when the
+    /// store opens, this build's and `v0.1.0-slice.2`'s. A file a writer still
+    /// holds (another process's first start, inside `put`), one written less
+    /// than a minute ago, a link of a temporary's name (not followed), a
+    /// folder, the secrets themselves and every other name stay.
+    #[test]
+    fn leftover_temporary_files_are_swept_and_a_live_writers_file_stays() {
+        const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let crashed = aged(&keys, "host-identity.ed25519-seed.secret.4242-0.tmp", HOUR);
+        let legacy = aged(&keys, "device-identity.ed25519-seed.secret.tmp", HOUR);
+        let held = aged(
+            &keys,
+            "device-identity.ed25519-seed.secret.4243-1.tmp",
+            HOUR,
+        );
+        let writer = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&held)
+            .unwrap();
+        writer.lock().unwrap();
+        let fresh = aged(
+            &keys,
+            "host-identity.ed25519-seed.secret.4244-2.tmp",
+            std::time::Duration::from_secs(5),
+        );
+        let mut stays = vec![fresh.clone()];
+        for name in [
+            "host-identity.ed25519-seed.secret",
+            "notes.tmp",
+            "x.secret.12-a.tmp",
+            "x.secret.-1.tmp",
+            "x.secret.1-.tmp",
+            ".hidden.secret.1-1.tmp",
+            "x.secret.1-1.tmp.bak",
+            "a b.secret.1-1.tmp",
+        ] {
+            stays.push(aged(&keys, name, HOUR));
+        }
+        std::fs::create_dir(keys.join("y.secret.1-1.tmp")).unwrap();
+        stays.push(keys.join("y.secret.1-1.tmp"));
+        #[cfg(unix)]
+        let outside = {
+            let outside = aged(dir.path(), "outside.secret.9-9.tmp", HOUR);
+            std::os::unix::fs::symlink(&outside, keys.join("z.secret.9-9.tmp")).unwrap();
+            outside
+        };
+
+        let store = FileSecretStore::open(&keys).unwrap();
+        assert!(!crashed.exists(), "a crashed write's file stayed");
+        assert!(!legacy.exists(), "slice.2's temporary file stayed");
+        assert!(held.exists(), "a live writer's file was removed");
+        for path in &stays {
+            assert!(path.exists(), "{} was removed", path.display());
+        }
+        #[cfg(unix)]
+        {
+            assert!(
+                keys.join("z.secret.9-9.tmp").is_symlink(),
+                "the link was removed"
+            );
+            assert_eq!(std::fs::read(&outside).unwrap(), [7u8; 32]);
+        }
+
+        // The writer is gone (its lock with it): the next sweep takes the file.
+        drop(writer);
+        assert_eq!(store.sweep_temporaries(), 1);
+        assert!(!held.exists());
+        assert!(fresh.exists());
+    }
+
+    /// The security review of 2026-12-06, note 5: Rotate ID leaves no
+    /// temporary file of an earlier interrupted write behind, which may hold
+    /// the old host seed.
+    #[test]
+    fn rotate_id_sweeps_a_leftover_copy_of_the_old_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let (old, _) = load_or_create_host_identity(&store).unwrap();
+        let leftover = aged(
+            dir.path(),
+            "host-identity.ed25519-seed.secret.4242-0.tmp",
+            std::time::Duration::from_secs(120),
+        );
+        std::fs::write(&leftover, old.seed().as_slice()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&leftover)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+            .unwrap();
+        let new = rotate_host_identity(&store).unwrap();
+        assert_ne!(new.id(), old.id());
+        assert!(
+            !leftover.exists(),
+            "a copy of the old seed outlived Rotate ID"
+        );
     }
 
     #[test]
