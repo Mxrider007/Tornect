@@ -681,9 +681,10 @@ pub const WARN_EVERY: Duration = Duration::from_secs(600);
 /// One kind of the listener's per-request lines, written at most once per
 /// [`WARN_EVERY`], as Arti's own rate-limited logging does: the first at once,
 /// the others counted, and the count written with the next line of the kind
-/// after the minute (`left_out`). The lines name no peer (the listener knows
-/// none), so a count is all a line left out would have said, and each kind
-/// keeps its own minute, so a flood of one kind hides no line of another.
+/// once the interval has passed (`left_out`). The lines name no peer (the
+/// listener knows none), so a count is all a line left out would have said,
+/// and each kind keeps its own interval, so a flood of one kind hides no line
+/// of another.
 struct Throttle(std::sync::Mutex<Option<(tokio::time::Instant, u64)>>);
 
 impl Throttle {
@@ -789,9 +790,9 @@ where
                 Ok(slot) => Some(slot),
                 Err(budget) => {
                     // Up to once per admitted request while saturated (≈ 1/s,
-                    // the rate the handshake budget cycles), written once a
-                    // minute: the host's only load signal, since the overflow
-                    // is invisible from here.
+                    // the rate the handshake budget cycles), written once per
+                    // `WARN_EVERY`: the host's only load signal, since the
+                    // overflow is invisible from here.
                     if let Some(left_out) = BUDGET_FULL.now() {
                         tracing::info!(
                             budget,
@@ -1072,7 +1073,7 @@ where
 }
 
 /// Resolves once `live` has been zero for `idle` in a row (the clock restarts
-/// whenever the last open stream closes).
+/// whenever the last open signaling stream closes).
 async fn idle_expired(mut live: watch::Receiver<usize>, idle: Duration) {
     loop {
         if live.wait_for(|open| *open == 0).await.is_err() {
@@ -2336,7 +2337,7 @@ mod tests {
         assert_eq!(throttle.admit(t0 + WARN_EVERY), Some(59));
         assert_eq!(throttle.admit(t0 + WARN_EVERY), None);
         assert_eq!(throttle.admit(t0 + WARN_EVERY * 3), Some(1));
-        // Another kind keeps its own minute.
+        // Another kind keeps its own interval.
         let other = Throttle::new();
         assert_eq!(other.admit(t0 + WARN_EVERY * 3), Some(0));
     }
@@ -2355,8 +2356,8 @@ mod tests {
         }
         wait_until(&h.dropped, 20).await;
         // The first of the flood may be written (when the last line of the
-        // kind is a minute old); every one after it within the minute is
-        // counted, whatever other tests drop meanwhile.
+        // kind is older than `WARN_EVERY`); every one after it within that
+        // interval is counted, whatever other tests drop meanwhile.
         assert!(
             REQUEST_DROPPED.left_out() >= 19,
             "{} left out",
