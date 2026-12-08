@@ -744,6 +744,7 @@ fn fill(m: &mut Model) {
         phase: tornect_signal::OnionPhase::Reachable,
         state: "Running".to_owned(),
         problem: None,
+        was_reachable: false,
     };
     m.setup = Some(Setup {
         token_file: PathBuf::from(TOKEN_FILE),
@@ -834,6 +835,7 @@ fn rest(m: &mut Model) {
         phase: tornect_signal::OnionPhase::Reachable,
         state: "Running".to_owned(),
         problem: None,
+        was_reachable: false,
     };
     m.setup = Some(Setup {
         token_file: PathBuf::from(TOKEN_FILE),

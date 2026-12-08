@@ -2768,6 +2768,7 @@ fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHand
                     phase: s.phase,
                     state: s.state,
                     problem: s.problem,
+                    was_reachable: announced,
                 };
             });
             if rx.changed().await.is_err() {

@@ -3104,6 +3104,7 @@ mod tests {
                 phase: tornect_signal::OnionPhase::Reachable,
                 state: "running".to_owned(),
                 problem: None,
+                was_reachable: false,
             },
             ..with_popups(Vec::new())
         };

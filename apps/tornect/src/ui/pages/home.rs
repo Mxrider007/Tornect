@@ -512,6 +512,13 @@ pub(super) fn reachability(hosting: &Hosting) -> (Tone, &'static str) {
         Hosting::Published {
             reachable: true, ..
         } => (Tone::Ok, "Reachable over Tor"),
+        // Reachable before in this run: Tor publishes it again, and
+        // connections usually still arrive (premortem-e2e-5).
+        Hosting::Published {
+            phase: OnionPhase::Starting | OnionPhase::Trying,
+            was_reachable: true,
+            ..
+        } => (Tone::Neutral, "Republishing…"),
         Hosting::Published {
             phase: OnionPhase::Starting,
             ..
@@ -847,6 +854,13 @@ pub(super) const PUBLISHING_LINE: &str =
 pub(super) const PUBLISH_TRYING_LINE: &str =
     "Incoming requests: not reachable yet; Tor keeps trying to publish this ID";
 
+/// The hosting line while Tor publishes this ID again after it was
+/// reachable in this run: connections to it usually still arrive meanwhile
+/// (premortem-e2e-5; a host served pings while Arti still said
+/// `Bootstrapping`).
+pub(super) const REPUBLISHING_LINE: &str =
+    "Incoming requests: Tor is republishing this ID; connections usually still arrive";
+
 /// The hosting line once Tor gave up publishing this ID.
 pub(super) const PUBLISH_BROKEN_LINE: &str = "Incoming requests: publishing this ID failed";
 
@@ -857,7 +871,7 @@ pub(super) const UNTIL_PUBLISHED: &str = "Others can reach this ID once it is pu
 
 /// Whether this ID is being published, as the hosting line says it
 /// ([`PUBLISHING_LINE`]): launching, or launched with its descriptor not out
-/// yet.
+/// yet and not reachable before in this run.
 fn publishing(hosting: &Hosting) -> bool {
     matches!(
         hosting,
@@ -865,6 +879,7 @@ fn publishing(hosting: &Hosting) -> bool {
             | Hosting::Published {
                 reachable: false,
                 phase: OnionPhase::Starting,
+                was_reachable: false,
                 ..
             }
     )
@@ -883,6 +898,12 @@ pub(super) fn hosting_line(
             "Incoming requests: waiting for Tor".to_owned(),
             t.text_muted,
         ),
+        Hosting::Published {
+            reachable: false,
+            phase: OnionPhase::Starting | OnionPhase::Trying,
+            was_reachable: true,
+            ..
+        } => (REPUBLISHING_LINE.to_owned(), t.text_muted),
         Hosting::Publishing
         | Hosting::Published {
             reachable: false,

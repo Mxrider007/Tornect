@@ -353,6 +353,7 @@ mod tests {
                 phase: tornect_signal::OnionPhase::Reachable,
                 state: "Running".to_owned(),
                 problem: None,
+                was_reachable: false,
             },
             ..Model::default()
         };
@@ -468,6 +469,7 @@ mod tests {
             phase,
             state: state.to_owned(),
             problem: Some("descriptor upload failed (3 attempt(s))".to_owned()),
+            was_reachable: false,
         };
         for (hosting, line, colour, chip) in [
             (
@@ -528,6 +530,55 @@ mod tests {
         let window = Window::new(model, Page::Home, egui::Theme::Dark, WIDE);
         assert!(has_text(&window, home::PUBLISHING_LINE));
         assert!(!has_text(&window, "Bootstrapping"));
+    }
+
+    /// premortem-e2e-5: once this ID was reachable in this run, a phase that
+    /// is not reachable is Tor republishing it, and connections usually
+    /// still arrive: the chip and the hosting line say so, neutrally, and the
+    /// first run's sentence that connections will not arrive stays away. A
+    /// publish that broke still says it failed.
+    #[test]
+    fn after_being_reachable_the_card_says_republishing() {
+        use tornect_signal::OnionPhase;
+        let t = &theme::DARK;
+        let again = |phase, state: &str| Hosting::Published {
+            reachable: false,
+            phase,
+            state: state.to_owned(),
+            problem: None,
+            was_reachable: true,
+        };
+        for hosting in [
+            again(OnionPhase::Starting, "Bootstrapping"),
+            again(OnionPhase::Trying, "Recovering"),
+        ] {
+            let (said, colour) = home::hosting_line(t, &hosting, None);
+            assert_eq!(
+                (said.as_str(), colour),
+                (home::REPUBLISHING_LINE, t.text_muted),
+                "{hosting:?}"
+            );
+            assert_eq!(
+                home::reachability(&hosting),
+                (super::super::widgets::Tone::Neutral, "Republishing…"),
+                "{hosting:?}"
+            );
+            let mut model = at_rest();
+            model.hosting = hosting.clone();
+            let window = Window::new(model, Page::Home, egui::Theme::Dark, WIDE);
+            assert!(has_text(&window, home::REPUBLISHING_LINE), "{hosting:?}");
+            assert!(!has_text(&window, home::UNTIL_PUBLISHED), "{hosting:?}");
+            assert!(!has_text(&window, "will not arrive"), "{hosting:?}");
+        }
+        let broken = again(OnionPhase::Broken, "Broken");
+        assert_eq!(
+            home::hosting_line(t, &broken, None).0,
+            home::PUBLISH_BROKEN_LINE
+        );
+        assert_eq!(
+            home::reachability(&broken),
+            (super::super::widgets::Tone::Danger, "Publishing failed")
+        );
     }
 
     /// Home's ID and connect cards share the taller one's height, and shrink
@@ -7608,6 +7659,7 @@ mod tests {
             phase,
             state: "Bootstrapping".to_owned(),
             problem: None,
+            was_reachable: false,
         };
         for (hosting, said) in [
             (Hosting::Publishing, true),
@@ -7811,6 +7863,7 @@ mod tests {
             phase: tornect_signal::OnionPhase::Trying,
             state: "Recovering".to_owned(),
             problem: Some("no circuit yet".to_owned()),
+            was_reachable: false,
         };
         states.push((
             "not reachable yet",
@@ -8360,6 +8413,7 @@ mod tests {
             phase: tornect_signal::OnionPhase::Broken,
             state: "Broken".to_owned(),
             problem: Some("no circuit yet".to_owned()),
+            was_reachable: false,
         };
         states.push((
             "publishing failed",
