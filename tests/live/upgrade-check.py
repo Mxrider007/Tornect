@@ -45,6 +45,9 @@ REACH_TIMEOUT = 300.0  # REACHABLE within 5 minutes
 VIEWER_TIMEOUT = 480.0  # one connect attempt, bootstrap to the end of the session
 RETRY_PAUSE = 60.0
 ANSWER_DELAY = 1.6  # Tornect ignores an answer typed less than 1 s after its question
+# `tornect doctor` explains its log file in two sentences that name warnings and errors (since
+# v0.1.0-slice.3): explanation, not the report of a problem, so step 3's search passes them over.
+DOCTOR_EXPLAINS = ("  it holds Tornect's own lines", "  the fields of Tornect's lines")
 TEST_PASSWORD = "upg3 quiet lantern river 4719 bramble"  # a test-only grant password
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[=>]")
@@ -811,7 +814,8 @@ def main():
         bad = [x for x in (out + err).splitlines()
                if re.search(r"(?i)error|corrupt|invalid|could not|unreadable|mismatch|"
                             r"\[missing\]|\[absent\]|failed", x)
-               and "portal-restore-token [absent]" not in x]
+               and "portal-restore-token [absent]" not in x
+               and not x.startswith(DOCTOR_EXPLAINS)]
         notes = [x.strip() for x in (out + err).splitlines() if "UNAVAILABLE" in x]
         result("PASS" if c == 0 and not bad else "FAIL", f"3-doctor-{hn}",
                f"exit {c}; problem lines {bad}; notes {notes}; "
@@ -961,6 +965,13 @@ def main():
     # Written in turn by OLD, NEW, OLD again: the chain must not break at a version change.
     for hn, home in (("H", H), ("V", V)):
         n, good, bad = log_chain(home)
+        if hn == "V" and n == 0:
+            # A viewer's sessions.log holds only its router-port lines: where no router
+            # mapped a port there is no line, and no chain to check. The host's is never empty.
+            result("SKIPPED", "log-chain-V",
+                   "V sessions.log: no records (a viewer writes only its router-port lines, "
+                   "and no router mapped a port here)")
+            continue
         result("PASS" if n and not bad else "FAIL", f"log-chain-{hn}",
                f"{hn} sessions.log: {n} records, {good} links match the previous line's "
                f"sha256, broken at lines {bad or 'none'}")
