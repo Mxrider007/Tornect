@@ -85,6 +85,11 @@ impl Limits {
 /// Where [`DailyFile`] reads the time: the system clock, or a test's.
 pub(super) type Clock = Box<dyn Fn() -> SystemTime + Send>;
 
+/// How long a day's file that could not be opened (a full disk, no file
+/// handle left, an antivirus holding it) stays closed before the next line
+/// tries it again.
+pub(super) const REOPEN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The writer behind the file layer's background thread: each `write` is one
 /// line, behind its class byte.
 pub(super) struct DailyFile {
@@ -95,8 +100,10 @@ pub(super) struct DailyFile {
     /// The day `file` belongs to.
     day: Date,
     /// `None` when the day's file could not be opened: its lines are dropped
-    /// until the next day.
+    /// until it opens, tried again at most once each [`REOPEN_AFTER`].
     file: Option<File>,
+    /// When `file` was last tried and could not be opened.
+    tried: Option<SystemTime>,
 }
 
 impl DailyFile {
@@ -112,16 +119,28 @@ impl DailyFile {
             clock,
             day,
             file: Some(file),
+            tried: None,
         })
     }
 
     /// Append `line` of `class` to the day's file, if its bounds let it.
     fn write_line(&mut self, class: u8, line: &[u8]) -> io::Result<()> {
-        let now = OffsetDateTime::from((self.clock)());
+        let read = (self.clock)();
+        let now = OffsetDateTime::from(read);
         if now.date() != self.day {
             self.day = now.date();
             self.file = None;
+            self.tried = None;
+        }
+        // A clock set back counts as time gone by.
+        let due = self.tried.is_none_or(|at| {
+            !read
+                .duration_since(at)
+                .is_ok_and(|gone| gone < REOPEN_AFTER)
+        });
+        if self.file.is_none() && due {
             self.file = open_day(&self.dir, self.kept, self.day).ok();
+            self.tried = self.file.is_none().then_some(read);
         }
         let Some(file) = self.file.as_mut() else {
             return Ok(());
@@ -605,6 +624,32 @@ mod tests {
             assert!(text.len() as u64 >= SMALL.cap, "{left}: {}", text.len());
             assert!(text.len() as u64 <= SMALL.ceiling(OUR_WARN), "{left}");
         }
+    }
+
+    /// The security review of followups-b2, note 5: a day's file that cannot
+    /// be opened at the change of day (here a folder takes its name, as a
+    /// full disk or an antivirus would refuse it) is tried again, at most
+    /// once each [`REOPEN_AFTER`], rather than left closed until the next day.
+    #[test]
+    fn a_days_file_that_could_not_be_opened_is_tried_again_each_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let (now, clock) = clock();
+        let mut file = DailyFile::open(dir.path(), 7, SMALL, clock).unwrap();
+        let next = day_file(dir.path(), NOON + 86_400);
+        std::fs::create_dir(&next).unwrap();
+        let at = |secs: u64| UNIX_EPOCH + Duration::from_secs(NOON + 86_400 + secs);
+        *now.lock().unwrap() = at(0);
+        file.write_all(&line(OTHER, "a line nowhere")).unwrap();
+        std::fs::remove_dir(&next).unwrap();
+        *now.lock().unwrap() = at(30);
+        file.write_all(&line(OTHER, "a line within the minute"))
+            .unwrap();
+        assert!(!next.exists(), "tried again within the minute");
+        *now.lock().unwrap() = at(61);
+        file.write_all(&line(OTHER, "a line a minute later"))
+            .unwrap();
+        let text = std::fs::read_to_string(&next).unwrap_or_default();
+        assert_eq!(text, "a line a minute later\n");
     }
 
     /// Old files beyond the last seven are deleted at the open and at each
