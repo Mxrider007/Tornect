@@ -402,7 +402,7 @@ pub(crate) mod win {
     };
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey,
         UnregisterHotKey, VK_CONTROL, VK_DELETE, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL,
         VK_LMENU, VK_LSHIFT, VK_MENU, VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
     };
@@ -422,7 +422,6 @@ pub(crate) mod win {
             && hot_key_mods::CONTROL == MOD_CONTROL
             && hot_key_mods::SHIFT == MOD_SHIFT
             && hot_key_mods::WIN == MOD_WIN
-            && hot_key_mods::NOREPEAT == MOD_NOREPEAT
             && super::HOT_KEY_TAKEN == ERROR_HOTKEY_ALREADY_REGISTERED
     );
 
@@ -918,9 +917,6 @@ pub(crate) mod hot_key_mods {
         (SHIFT, "Shift"),
         (WIN, "Win"),
     ];
-    /// Auto-repeat yields no further `WM_HOTKEY`.
-    #[cfg(any(windows, test))]
-    pub(crate) const NOREPEAT: u32 = 0x4000;
 }
 
 /// The system hot keys that stand for `chord`, as `(id, fsModifiers)`: the
@@ -942,9 +938,21 @@ pub(crate) mod hot_key_mods {
 /// of two modifiers (Ctrl+Alt+End and its kind), eight for one of one, two
 /// for one of three. Ids count from 1, inside the documented
 /// 0x0000..=0xBFFF.
+///
+/// None has `MOD_NOREPEAT` (part (b) of the same finding; this amends
+/// decision M1-119 (1)): while a viewer holds an injected End down, the
+/// owner's End is a repeat to Windows (NEEDS-DEVICE(windows)), which
+/// `MOD_NOREPEAT` drops, so the hot key never fired either. Without it, a
+/// chord held down posts a `WM_HOTKEY` at each auto-repeat (some 30 a
+/// second, after a delay), each one more end-only report: [`Pairing`] drops
+/// those within [`PAIR_WITHIN`] of a hook's report and makes at most one
+/// end of every [`PAIR_WITHIN`] of the rest, and ending sessions already
+/// ended ends nothing (the kill switch ends only armed sessions). A viewer
+/// gains nothing by it: injected keys do not auto-repeat, and a viewer
+/// could always send the chord again.
 #[cfg(any(windows, test))]
 pub(crate) fn hot_key_registrations(chord: Chord) -> Vec<(i32, u32)> {
-    use hot_key_mods::{ALT, CONTROL, NOREPEAT, SHIFT, WIN};
+    use hot_key_mods::{ALT, CONTROL, SHIFT, WIN};
     let own = (if chord.ctrl { CONTROL } else { 0 })
         | (if chord.alt { ALT } else { 0 })
         | (if chord.shift { SHIFT } else { 0 });
@@ -952,7 +960,7 @@ pub(crate) fn hot_key_registrations(chord: Chord) -> Vec<(i32, u32)> {
     std::iter::once(0)
         .chain((1..=lacking).filter(|extra| extra & !lacking == 0))
         .zip(1..)
-        .map(|(extra, id)| (id, NOREPEAT | own | extra))
+        .map(|(extra, id)| (id, own | extra))
         .collect()
 }
 
@@ -1216,6 +1224,10 @@ mod hot_key_tests {
         }
     }
 
+    /// `MOD_NOREPEAT` (windows-sys 0.61.2): auto-repeat yields no further
+    /// `WM_HOTKEY`.
+    const NOREPEAT: u32 = 0x4000;
+
     /// What Windows does at a key-down of the chord's key, as these tests
     /// model it (NEEDS-DEVICE(windows)): it posts `WM_HOTKEY` for the
     /// registration whose modifiers are exactly those the system's key
@@ -1224,7 +1236,6 @@ mod hot_key_tests {
     /// (`repeat`: auto-repeat, or the owner's key-down over the same key a
     /// viewer injected and still holds). The id it posts.
     fn windows_posts(registrations: &[(i32, u32)], down: u32, repeat: bool) -> Option<i32> {
-        use super::hot_key_mods::NOREPEAT;
         registrations
             .iter()
             .find(|(_, mods)| mods & !NOREPEAT == down && !(repeat && mods & NOREPEAT != 0))
@@ -1285,13 +1296,96 @@ mod hot_key_tests {
         }
     }
 
+    /// hot-key-jammed-by-held-injected-key (b): the viewer holds an
+    /// injected End down (alone or with modifiers) and never lets go; to
+    /// Windows the owner's End is then a repeat (NEEDS-DEVICE(windows)).
+    /// The owner's chord must still reach a registration: none drops a
+    /// repeat.
+    #[test]
+    fn a_held_injected_end_cannot_swallow_the_owners_end() {
+        use super::hot_key_mods::{ALT, CONTROL, SHIFT, WIN};
+        for text in CHORDS {
+            let chord = Chord::parse(text).unwrap();
+            let registrations = hot_key_registrations(chord);
+            let ids: Vec<i32> = registrations.iter().map(|(id, _)| *id).collect();
+            let own = own_mods(&chord);
+            for held in 0..=(CONTROL | ALT | SHIFT | WIN) {
+                let posted = windows_posts(&registrations, own | held, true);
+                assert!(
+                    posted.is_some_and(|id| is_ours(usize::try_from(id).unwrap(), &ids)),
+                    "{text}, its key held down, {held:#x} held as well: no WM_HOTKEY \
+                     ({registrations:?})"
+                );
+            }
+            assert!(
+                registrations.iter().all(|(_, mods)| mods & NOREPEAT == 0),
+                "{text}: {registrations:?}"
+            );
+        }
+    }
+
+    /// Without `MOD_NOREPEAT` a chord held down reports at each
+    /// auto-repeat (after some 500 ms, then every 33 ms). Where the hook
+    /// sees it too, in either order, only the hook's reports count and the
+    /// hot key's add no end; where the hook is blind (a window that runs as
+    /// administrator in front), the reports never press and end sessions
+    /// at most once every [`PAIR_WITHIN`].
+    #[test]
+    fn a_held_chords_repeats_stay_end_only_and_paired() {
+        use Source::{Hook, HotKey};
+        let repeats: Vec<u64> = std::iter::once(0).chain((500..=2000).step_by(33)).collect();
+        let mut both = Vec::new();
+        for (i, &ms) in repeats.iter().enumerate() {
+            if i % 2 == 0 {
+                both.extend([(Hook, ms), (HotKey, ms + 1)]);
+            } else {
+                both.extend([(HotKey, ms), (Hook, ms + 1)]);
+            }
+        }
+        assert_eq!(run(&both), (repeats.len(), 0), "hook and hot key");
+
+        let blind: Vec<(Source, u64)> = repeats.iter().map(|&ms| (HotKey, ms)).collect();
+        let (presses, ends) = run(&blind);
+        assert_eq!(presses, 0, "the hot key pressed");
+        let most = usize::try_from(2000 / PAIR_WITHIN.as_millis() + 1).unwrap();
+        assert!((1..=most).contains(&ends), "{ends} ends");
+    }
+
+    /// A flood of the hot key's reports through the acting thread (a chord
+    /// held for seconds, or a viewer's chords): the hook's press among them
+    /// still acts, once; the ends stay at most one every [`PAIR_WITHIN`] of
+    /// the reports' stamps; the thread ends with its senders.
+    #[test]
+    fn a_flood_of_hot_key_reports_neither_starves_the_hook_nor_multiplies_ends() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (pressed, presses) = counter();
+        let (end, ends) = counter();
+        let start = Instant::now();
+        for ms in 0..2000 {
+            tx.send((Source::HotKey, start + Duration::from_millis(ms)))
+                .unwrap();
+            if ms == 1000 {
+                tx.send((Source::Hook, start + Duration::from_millis(ms)))
+                    .unwrap();
+            }
+        }
+        drop(tx);
+        let acting =
+            std::thread::spawn(move || deliver(&rx, &pressed, move || Some(Arc::clone(&end))));
+        acting.join().unwrap();
+        assert_eq!(presses.load(Ordering::SeqCst), 1, "the hook's press");
+        let ends = ends.load(Ordering::SeqCst);
+        let most = usize::try_from(2000 / PAIR_WITHIN.as_millis() + 1).unwrap();
+        assert!((1..=most).contains(&ends), "{ends} ends");
+    }
+
     /// The registrations: the chord first, under id 1, then each superset
     /// of it by the modifiers it lacks, once, with distinct ids in
     /// Windows' range: four for Ctrl+Alt+End, eight for a chord of one
     /// modifier, two for one of three.
     #[test]
     fn the_chord_is_registered_with_each_set_of_the_modifiers_it_lacks() {
-        use super::hot_key_mods::{ALT, CONTROL, NOREPEAT, SHIFT, WIN};
+        use super::hot_key_mods::{ALT, CONTROL, SHIFT, WIN};
         let default = hot_key_registrations(Chord::parse("Ctrl+Alt+End").unwrap());
         let mods: Vec<u32> = default.iter().map(|(_, m)| m & !NOREPEAT).collect();
         assert_eq!(
