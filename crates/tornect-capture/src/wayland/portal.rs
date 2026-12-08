@@ -1331,6 +1331,24 @@ pub(crate) fn forget_token(file: &Path) {
     delete_token(file);
 }
 
+/// The owner's Revoke: delete the token and the spare file a killed write
+/// can leave beside it, under [`TOKEN_FILES`], so a restored start settling
+/// the same file at that moment cannot write it back after the delete. The
+/// first error other than a file already gone.
+pub(crate) fn revoke_token(file: &Path) -> std::io::Result<()> {
+    let _held = token_files();
+    let mut first = Ok(());
+    for file in std::iter::once(file.to_owned()).chain(spare_of(file)) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if first.is_ok() => first = Err(e),
+            Err(_) => {}
+        }
+    }
+    first
+}
+
 /// [`forget_token`], with [`TOKEN_FILES`] held.
 fn delete_token(file: &Path) {
     for file in std::iter::once(file.to_owned()).chain(spare_of(file)) {
@@ -1735,6 +1753,34 @@ mod tests {
         for line in lines.iter() {
             assert!(!line.contains(&root), "{line}");
         }
+    }
+
+    /// The owner's Revoke never loses to a restored start that settles its
+    /// token at the same moment: it waits for the token lock that start
+    /// holds from its read to its rename, so the grant it deletes does not
+    /// come back. It also removes the spare file a killed write can leave,
+    /// a bearer grant too (note of the portal-token re-check).
+    #[test]
+    fn a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        remember_token(&file, Some("old-token"));
+        // A restored start, between its read and its rename.
+        let settling = token_files();
+        assert_eq!(read_token(&file).as_deref(), Some("old-token"));
+        let revoke = {
+            let file = file.clone();
+            std::thread::spawn(move || revoke_token(&file))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        replace_token(&file, Some("restored-token"));
+        drop(settling);
+        revoke.join().unwrap().unwrap();
+        assert!(!file.exists(), "a revoked grant came back");
+        let spare = spare_of(&file).unwrap();
+        std::fs::write(&spare, "restored-token").unwrap();
+        revoke_token(&file).unwrap();
+        assert!(!spare.exists(), "a spare grant was left after Revoke");
     }
 
     fn bus_setup(bus: &FakeBus, token: Option<&Path>, clipboard: bool) -> Setup {

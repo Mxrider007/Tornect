@@ -436,14 +436,20 @@ pub fn portal_token(paths: &Paths, cfg: &Config) -> std::path::PathBuf {
 pub fn revoke_portal_grants(paths: &Paths) -> std::io::Result<()> {
     let mut first = Ok(());
     for token in paths.portal_restore_tokens() {
-        match std::fs::remove_file(&token) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                if first.is_ok() {
-                    first = Err(e);
-                }
-            }
+        // Under the capture crate's token lock, with the spare file a killed
+        // write can leave: a restored start settling the file at this moment
+        // cannot write the grant back.
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let removed = tornect_capture::wayland::revoke_grant(&token);
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let removed = match std::fs::remove_file(&token) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+        if let Err(e) = removed
+            && first.is_ok()
+        {
+            first = Err(e);
         }
     }
     first
