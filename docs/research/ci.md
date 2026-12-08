@@ -265,10 +265,11 @@ https://docs.github.com/en/actions/reference/limits , https://docs.github.com/en
   `throw` on Windows; the gate relies on xtask's own check (`xtask/src/toolchain.rs`), which
   `cargo xtask verify` runs first. The gate installs `dbus-daemon` with nasm (the Ubuntu 26.04
   package that owns `/usr/bin/dbus-daemon`; it depends on dbus-session-bus-common, which supplies
-  `session.conf`) and runs `cargo xtask verify` with `TORNECT_FAKE_BUS=1`, so the five fake-bus
-  tests (wayland::portal's `fake_bus_*` and `wayland::clip::tests::fake_bus_the_clipboard_end_to_end`)
-  fail instead of skipping when no daemon is found; they use a private bus by address and a
-  `/dev/null` PipeWire fd, so they need no session bus or display. The xtask test
+  `session.conf`) and runs `cargo xtask verify` with `TORNECT_FAKE_BUS=1`, so the fake-bus
+  tests of tornect-capture (on `main` since `f695fc93` fourteen: thirteen `fake_bus_*` in
+  wayland::portal and `wayland::clip::tests::fake_bus_the_clipboard_end_to_end`; five when group
+  release-tooling-2 wrote this) fail instead of skipping when no daemon is found; they use a
+  private bus by address and a `/dev/null` PipeWire fd, so they need no session bus or display. The xtask test
   `every_ci_job_prints_and_checks_its_toolchain` holds `ci.yml` to all of that, ignoring comment
   lines; it does not catch `continue-on-error` or a shell without `-e`. Checked on the build VM with
   PyYAML and actionlint 1.7.12, and the bash comparison run there (exit 0 on 1.96.1, exit 1 under
