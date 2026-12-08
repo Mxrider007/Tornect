@@ -168,7 +168,12 @@ say in your report which program you used.
    `MEDIA BOUND … (view-only) …`; the Windows console prints
    `SESSION ROUTE <session> lan`, `direct` or `tor`. After a minute, press
    Ctrl-C on the Linux side: it prints `MEDIA OK pictures=… errors=0 …` and
-   `SESSION ENDED (by you)`. Then the other way round: Ctrl-C the Windows
+   `SESSION ENDED (by you)`. If the session ends at once instead, with
+   `MEDIA FAILED: binding the media stream over Tor: the host closed the media
+   stream without answering` and `SESSION ENDED (no picture)` (the host's
+   console: `media stream closed: it did not prove a live session`), the Tor
+   connection of that moment was very slow: the pairing is fine, connect
+   again, and report it (*Known limitations of this build*). Then the other way round: Ctrl-C the Windows
    host, run `./tornect host --capture test-card` on Linux and
    `start /wait tornect.exe connect <ID>` on Windows. That is a second
    pairing, in this direction; it must not say "LOOKS LIKE YOUR SAVED
@@ -224,7 +229,11 @@ say in your report which program you used.
     unavailable (*Using the window*). Then answer a session with View only:
     the viewer's pointer and keys must move nothing.
 12. **Unattended access, last,** with Windows sharing (a Linux host needs
-    polkit's policy file, which only an administrator can install). On
+    polkit's policy file, which only an administrator can install: without
+    it, the Linux window answers **Turn on for a device…** and "Start Tornect
+    when I sign in" with "Not done: this computer's password was not
+    confirmed." although it asked for no password, and
+    `./tornect unattended on` prints what to install). On
     Windows: Settings › Security › Unattended access, **Turn on for a
     device…**, pick the Linux computer and a preset, and confirm with your
     Windows password in Windows' prompt (*Unattended access*). This needs a
@@ -327,7 +336,9 @@ this zip. Install it once as root, from the unpacked folder:
 
 Until it is installed, those changes are refused with "polkit action
 `org.tornect.…` is not registered: copy org.tornect.policy (polkit/ in the
-Linux release zip, …) to /usr/share/polkit-1/actions/ and restart polkit".
+Linux release zip, …) to /usr/share/polkit-1/actions/ and restart polkit" on
+the command line; the window says only "Not done: this computer's password was
+not confirmed.", although it asked for no password.
 Only an administrator can
 install it: without it, this computer cannot give unattended access to any
 device. Sharing, connecting and pairing do not need it. polkit's dialog has
@@ -360,19 +371,25 @@ other computer says "the host's screen is locked or asleep; someone must wake
 or unlock it at that computer (reason 9)". A host that was already locked when
 asked keeps its grant; one that locks or blanks while a start is under way
 loses it, and the next start shows the dialog again. For a test with nobody at the
-Linux computer, it must neither lock nor blank. In its desktop session, note
-the two old values first (`gsettings get org.gnome.desktop.session
-idle-delay` and `gsettings get org.gnome.desktop.screensaver lock-enabled`),
-then run:
+Linux computer, it must not blank, and that is the step the test needs. In its
+desktop session, note the old value first (`gsettings get
+org.gnome.desktop.session idle-delay`), then run:
 
     gsettings set org.gnome.desktop.session idle-delay 0
-    gsettings set org.gnome.desktop.screensaver lock-enabled false
 
-In Settings these are Power › Screen Blank = Never and Privacy & Security ›
-Screen Lock › Automatic Screen Lock off. Set both back afterwards. When nobody
+In Settings this is Power › Screen Blank = Never. Turning the automatic lock off
+too (`gsettings set org.gnome.desktop.screensaver lock-enabled false`, or
+Privacy & Security › Screen Lock › Automatic Screen Lock off) is an optional
+extra: by GNOME's sources, read by this project and not tried, the lock screen
+comes up by idleness only when the blank does, so the extra matters only if
+blanking is turned back on. If you set it, note its old value first (`gsettings
+get org.gnome.desktop.screensaver lock-enabled`). Set back afterwards what you
+changed. When nobody
 answers the screen-sharing dialog in time, the other computer says "nobody
 answered the screen-sharing question at the host; someone there must answer it
-(reason 10)". Tornect reads the lock from GNOME only: on another desktop a
+(reason 10)". The Linux window shows nothing of reason 9 or 10 (a host started
+in a terminal prints "screen sharing did not start: …" there), and its banner
+stays up until the other computer leaves. Tornect reads the lock from GNOME only: on another desktop a
 locked screen fails as that desktop decides. None of this has been seen at a
 GNOME desktop yet (read from the code and from GNOME's sources).
 
@@ -856,7 +873,20 @@ unattended sessions only once its sharing indicator has been shown.
 `tornect unattended status` lists the grants and what is not ready, `tornect
 unattended revoke <device>` removes one, and `tornect unattended off` (or Turn
 off in Settings › Security) turns unattended access off and ends its sessions;
-the grants are kept. `tornect panic` pressed twice within 2 s turns it off too.
+the grants are kept. That is the way to rely on, whatever the panic key can do
+(like every change of unattended access, it is refused, with a message, while
+`sessions.log` cannot be written: a full disk, for one). The panic key
+pressed twice within 2 s turns it off too, where the key is bound (the
+readiness row "Panic key" says whether it is) and both presses reach Tornect's
+keyboard watcher: on Windows a press that only the system shortcut sees
+(likely while a window that runs as administrator is in front) ends every
+session and nothing else, and on Linux the key works only where the desktop's
+global-shortcuts portal bound it, which GNOME did not on the build machine
+(*Using the window*). `tornect panic` ends every session and suspends the
+unattended access of each device whose unattended session it ended, until you
+resume it, but leaves unattended access on, and every other device's access
+with it. The README of `v0.1.0-slice.2` said that two runs of `tornect panic`
+within 2 s turn it off: they never did.
 An unattended session between two machines over Tor has not yet been run, only
 tests.
 
@@ -1063,6 +1093,15 @@ release notes of this pre-release list each run with its date:
   and no clipboard (`[services] wayland_clipboard`, off until checked on
   GNOME).
 - Over Tor, files and clipboard text move at about 200 KB/s.
+- A session over Tor can end at once, before any picture, when the Tor
+  connection of that moment is very slow: the viewer says `MEDIA FAILED:
+  binding the media stream over Tor: the host closed the media stream without
+  answering` (the window: "No picture from "…": binding the media stream over
+  Tor: the host closed the media stream without answering"), the host's
+  terminal `media stream closed: it did not prove a live session`. Nothing is
+  wrong with the pairing: connect again. It ended 2 of 33 sessions in trial
+  runs on the build machine on 2026-12-08 (there with a `v0.1.0-slice.2`
+  viewer, whose line lacks "over Tor").
 - An unattended session has not yet been run between two machines over Tor
   (only in tests), and polkit's password dialog has not yet been tried.
 - On GNOME, the "Tornect: sharing" window cannot stay above other windows
