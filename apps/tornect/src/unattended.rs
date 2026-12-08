@@ -86,7 +86,10 @@ impl HostContext {
     pub fn readiness_now(&self) -> ReadinessSnapshot {
         let mut snap = self.readiness.get();
         snap.autostart = autostart::readiness_probe(&self.autostart.status());
-        snap.panic_key = panic_key_probe(tornect_platform::hotkey::state());
+        snap.panic_key = panic_key_probe(
+            tornect_platform::hotkey::state(),
+            tornect_platform::hotkey::hot_key(),
+        );
         if let Some(shown) = &self.indicator {
             snap.consent_indicator = shown.row();
         }
@@ -2523,17 +2526,57 @@ fn device_lines(
 }
 
 /// The readiness row of the panic key (§B.8.7.4, "Panic key: bound /
-/// unavailable"): ok where this process watches it; otherwise a red row (a
-/// badge, never `HOST_NOT_READY`, §B.8.14). A process that is no host never
-/// binds it.
+/// unavailable") from its `state` and its system `hot_key`, as the window's
+/// own list reads it (`tornect_platform::hotkey::probe`): ok where this
+/// process watches it on every path its system has; on Windows a warning
+/// where only the keyboard hook is bound (premortem-windows-4), which
+/// `tornect unattended readiness` and `status`, the terminal host's only
+/// list, must say too; otherwise a red row (a badge, never `HOST_NOT_READY`,
+/// §B.8.14). A process that is no host never binds it.
 fn panic_key_probe(
     state: tornect_platform::hotkey::KeyState,
+    hot_key: tornect_platform::hotkey::HotKey,
 ) -> tornect_core::unattended::readiness::Probe {
-    use tornect_core::unattended::readiness::Probe as Row;
-    use tornect_platform::hotkey::KeyState;
-    match state {
-        KeyState::Bound => Row::Ok,
-        KeyState::NotTried | KeyState::Unavailable => Row::Fail(state.row().to_owned()),
+    tornect_platform::hotkey::probe(state, hot_key)
+}
+
+/// The panic key's row as `tornect unattended readiness` and `status` read
+/// it (premortem-windows-4).
+#[cfg(test)]
+mod panic_key_row_tests {
+    use tornect_core::unattended::readiness::Probe;
+    use tornect_platform::hotkey::{self, HotKey, KeyState};
+
+    use super::panic_key_probe;
+
+    /// The row read at each request is the window's own: on Windows a key
+    /// bound to the keyboard hook alone, without its system hot key, warns
+    /// there too (the terminal host shows no other list), and is not made
+    /// green over the warning the readiness probe found.
+    #[test]
+    fn the_requested_row_warns_for_the_keyboard_hook_alone() {
+        for hot_key in [HotKey::NotUsed, HotKey::Taken, HotKey::Failed] {
+            let row = panic_key_probe(KeyState::Bound, hot_key);
+            assert!(
+                matches!(&row, Probe::Warn(text) if text.contains("`tornect panic`")),
+                "{hot_key:?}: {row:?}"
+            );
+        }
+        for state in [KeyState::NotTried, KeyState::Bound, KeyState::Unavailable] {
+            for hot_key in [
+                HotKey::NotApplicable,
+                HotKey::NotUsed,
+                HotKey::Registered,
+                HotKey::Taken,
+                HotKey::Failed,
+            ] {
+                assert_eq!(
+                    panic_key_probe(state, hot_key),
+                    hotkey::probe(state, hot_key),
+                    "{state:?}, {hot_key:?}"
+                );
+            }
+        }
     }
 }
 
