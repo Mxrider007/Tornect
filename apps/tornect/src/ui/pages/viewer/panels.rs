@@ -517,8 +517,8 @@ pub fn entry_name(entry: &EntryView) -> String {
     }
 }
 
-/// A row's name in `width`: one text cut at its end (the lossy note first)
-/// when the name fits, or is a folder's, or has no extension; else the head
+/// A row's name in `width`: one text when the name, with its lossy note,
+/// fits, or is a folder's, or has no extension (cut at its end); else the head
 /// cut and, after it, the extension (and the lossy note) never cut, so that
 /// a long name cannot hide what kind of file it is (session-services-3).
 fn row_name(ui: &mut egui::Ui, entry: &EntryView, width: f32) -> egui::Response {
@@ -535,7 +535,9 @@ fn row_name(ui: &mut egui::Ui, entry: &EntryView, width: f32) -> egui::Response 
             .x
     };
     let name = tornect_core::files::blanks_collapsed(entry.name.as_str());
-    let extension = (entry.kind == EntryKind::File && width_of(ui, &name) > width)
+    // Measured with the lossy note: a name that fits alone but not with the
+    // note after it would lose its extension to the cut.
+    let extension = (entry.kind == EntryKind::File && width_of(ui, &text) > width)
         .then(|| tornect_core::files::extension(&name))
         .flatten();
     let Some(extension) = extension else {
@@ -965,6 +967,35 @@ mod tests {
             "{drawn:?}"
         );
         assert!(drawn.iter().any(|t| t == "plan.odt"), "{drawn:?}");
+    }
+
+    /// A lossy row is measured with its note: a name that would fit alone
+    /// but not with "(name shown approximately)" after it keeps its
+    /// extension drawn whole, at every length (session-services-3).
+    #[test]
+    fn a_lossy_rows_extension_stays_drawn_at_every_length() {
+        let mut w = window(true, caps::ALL);
+        w.viewer.open_files(true, caps::ALL);
+        settle(&mut w, 100);
+        for wide in 1..=100 {
+            for narrow in 0..4 {
+                let name = format!("{}{}.exe", "a".repeat(wide), "i".repeat(narrow));
+                let lossy = EntryView {
+                    lossy: true,
+                    ..entry(12, &name, EntryKind::File, Some(10))
+                };
+                services(&mut w).apply(ViewerEvent::Listing {
+                    remote: true,
+                    view: page(7, vec![lossy]),
+                });
+                settle(&mut w, 200);
+                let drawn = w.drawn();
+                assert!(
+                    drawn.iter().any(|t| t.contains(".exe")),
+                    "{name}: {drawn:?}"
+                );
+            }
+        }
     }
 
     /// Sizes read as people read them, in decimal units for transfers and
@@ -1431,7 +1462,6 @@ mod tests {
         for text in [
             "Photos",
             "plan.odt",
-            "resume.pdf (name shown approximately)",
             "12 MB",
             "1.5 kB",
             UP,
@@ -1439,6 +1469,19 @@ mod tests {
         ] {
             assert!(w.has(text), "{text}");
         }
+        // The lossy name with its note does not fit the row: its head, and
+        // after it the extension and the note, never cut (session-services-3).
+        let drawn = w.drawn();
+        assert!(
+            drawn.iter().any(|t| t == ".pdf (name shown approximately)"),
+            "{drawn:?}"
+        );
+        assert!(
+            drawn.iter().any(|t| t == "resume"
+                || t.strip_suffix('…')
+                    .is_some_and(|head| !head.is_empty() && "resume".starts_with(head))),
+            "{drawn:?}"
+        );
         let photos = w.centre("Photos");
         assert!(in_areas(&w, photos) && in_areas(&w, w.centre(THEIR_FOOTER)));
         let plan = w.centre("plan.odt").y;
