@@ -141,7 +141,18 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `incremental`, and cargo's release default is off). Still neither refused nor recorded: a
    configuration file's `[env]`, `[target.<triple>]` `linker`/`ar` and build-script overrides and
    `[source]` replacement, and the variables `CC`, `CFLAGS`, `CXXFLAGS` and
-   `CARGO_TARGET_<triple>_LINKER` (E3-2, decision M1-52 (9)). It refuses a release graph that enables `tornect-net`'s `test-support` feature
+   `CARGO_TARGET_<triple>_LINKER` (E3-2, decision M1-52 (9)). Nor these, which the integration
+   security review of 2026-12-08 found on the release path (lows, open; `docs/VERIFICATION.md`, *The
+   integration security review of 2026-12-08*): a variable already set in the environment
+   overrides the repository's own `[env]` entries while `BUILD-INFO.txt` still prints
+   `.cargo/config.toml`'s (the Windows stack protector's); `OPENH264_NO_ASM` and `NASM` get around
+   the nasm refusal, and `target/dist/cargo/` is kept between runs, so an earlier run's setting or
+   assembler can carry into a later build; `LIBSQLITE3_SYS_USE_PKG_CONFIG` with `SQLITE3_LIB_DIR`
+   or `SQLITE3_STATIC` can replace the bundled SQLite; the unpacked crate sources, the toolchain's
+   files beyond `rustc -vV` and the wider families of C-compiler and `pkg-config` variables are
+   trusted as they are; the clean-tree check and the commit `BUILD-INFO.txt` names are read once,
+   before the builds; and a missing `readelf` or `objdump` stops dist only after the first
+   platform's build. It refuses a release graph that enables `tornect-net`'s `test-support` feature
    (the in-memory and loopback test environments, which admit loopback addresses; decision M1-82):
    for each platform, `cargo tree -p tornect --target <triple> -e normal,build,features -i
    tornect-net` must not list it.
