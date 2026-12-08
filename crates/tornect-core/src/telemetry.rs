@@ -284,7 +284,10 @@ pub struct PurgedLogs {
     /// Daily log files that could not be deleted or emptied (one an
     /// antivirus holds on Windows, a folder this account may not change):
     /// they are still there. A file another process deleted first, between
-    /// the listing and the removal, is in neither count.
+    /// the listing and the removal, is in neither count; one whose folder
+    /// went away in that instant (the target of a folder link moved or
+    /// unmounted, a drive or share no longer reachable) is counted here,
+    /// since it is still there.
     pub failed: usize,
 }
 
@@ -313,6 +316,11 @@ pub fn purge_log_files(dir: &std::path::Path) -> PurgedLogs {
         return purged;
     };
     let today = daily::file_name(time::OffsetDateTime::now_utc().date());
+    let gone = |path: &std::path::Path| {
+        std::fs::metadata(dir).is_ok_and(|m| m.is_dir())
+            && std::fs::symlink_metadata(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
     for entry in entries.filter_map(std::result::Result::ok) {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -333,8 +341,12 @@ pub fn purge_log_files(dir: &std::path::Path) -> PurgedLogs {
         match done {
             Ok(()) => purged.purged += 1,
             // Another process deleted it first (its prune at a change of
-            // day): gone, as wanted, but not by this call.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // day): gone, as wanted, but not by this call. NotFound also
+            // comes back when the folder itself went away in that instant
+            // (the target of its link moved or unmounted; on Windows a drive
+            // or share no longer reachable), and then the file is still
+            // there: that is counted as failed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && gone(&path) => {}
             Err(_) => purged.failed += 1,
         }
     }
@@ -995,6 +1007,53 @@ mod tests {
             }
         );
         assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 0);
+    }
+
+    /// The security review of followups-b4, note 3: a removal also fails
+    /// with NotFound when the log folder itself goes away in the middle of
+    /// the purge (here the target of the folder's link is moved away; on
+    /// Windows, a drive or share no longer reachable). The files are still
+    /// there, where the folder went, and are counted as left behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_folder_that_went_away_in_the_middle_of_the_purge_is_counted() {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                BEFORE_REMOVAL.with(|hook| hook.set(None));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("elsewhere");
+        std::fs::create_dir(&real).unwrap();
+        let today = daily::file_name(time::OffsetDateTime::now_utc().date());
+        for name in ["tornect.2026-11-01.log", today.as_str()] {
+            std::fs::write(real.join(name), "a day\n").unwrap();
+        }
+        let logs = dir.path().join("logs");
+        std::os::unix::fs::symlink(&real, &logs).unwrap();
+        BEFORE_REMOVAL.with(|hook| {
+            hook.set(Some(|path| {
+                let link = path.parent().unwrap();
+                if let Ok(target) = std::fs::read_link(link) {
+                    // Only the first call finds the target; the second's
+                    // rename fails, as it should.
+                    let _ = std::fs::rename(&target, target.with_file_name("moved"));
+                }
+            }));
+        });
+        let _clear = Clear;
+        assert_eq!(
+            purge_log_files(&logs),
+            PurgedLogs {
+                purged: 0,
+                failed: 2
+            }
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("moved")).unwrap().count(),
+            2
+        );
     }
 
     /// Audit core-storage-6 (g): a log file that cannot be opened (here its
