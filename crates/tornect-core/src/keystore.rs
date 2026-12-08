@@ -189,6 +189,9 @@ impl FileSecretStore {
             };
             #[cfg(test)]
             seam::at(seam::Point::SweepBeforeLock, &path);
+            if file.try_lock().is_err() {
+                continue;
+            }
             // A writer holds no lock between its unlock and its rename or
             // link, so the time read above may be the old one of a crashed
             // process's file of the same name that this writer has since
@@ -197,14 +200,22 @@ impl FileSecretStore {
             // may hold another file by now, whose lock was never taken:
             // another process's sweep removed the opened one, and a writer
             // gave its name to a new file (the QA check of followups-b4).
-            if file.try_lock().is_ok()
-                && old(file.metadata())
+            let swept = old(file.metadata())
                 && holds(&path, &file)
                 && old(std::fs::symlink_metadata(&path))
-                && std::fs::remove_file(&path).is_ok()
-            {
-                removed += 1;
-            }
+                && std::fs::remove_file(&path).is_ok();
+            // Unlocked before the close, as `staged` does: a file kept here
+            // can be a writer's that is about to be renamed or linked into
+            // place, and on Windows a lock left to the close stays on the
+            // file, under its new name too, for a time that "depends upon
+            // available system resources" (`LockFileEx`), during which every
+            // other handle, this process's included, is refused (the
+            // security review of followups-b4, note 2).
+            let _ = file.unlock();
+            #[cfg(test)]
+            seam::at(seam::Point::SweepBeforeClose, &path);
+            drop(file);
+            removed += usize::from(swept);
         }
         removed
     }
@@ -571,6 +582,9 @@ mod seam {
         /// The sweep has judged a temporary file old and opened it, and is
         /// about to take its lock.
         SweepBeforeLock,
+        /// The sweep has taken a temporary file's lock and removed the file
+        /// or kept it, and is about to close its handle.
+        SweepBeforeClose,
         /// `put` or `put_new` has written its temporary file (the path the
         /// hook gets) and is about to rename or link it into place.
         Placing,
@@ -772,6 +786,18 @@ mod tests {
             .set_modified(std::time::SystemTime::now() - age)
             .unwrap();
         path
+    }
+
+    /// Whether another handle can take `path`'s lock now; a lock it takes is
+    /// let go at once, not left to the close (on Windows a lock left so can
+    /// outlast the handle, `LockFileEx`).
+    fn unlocked(path: &Path) -> bool {
+        let other = std::fs::File::options().read(true).open(path).unwrap();
+        let free = other.try_lock().is_ok();
+        if free {
+            let _ = other.unlock();
+        }
+        free
     }
 
     /// The security review of 2026-12-06, note 5: the temporary files an
@@ -1070,6 +1096,45 @@ mod tests {
         if let Some(writer) = held.borrow_mut().take() {
             let _ = writer.unlock();
         }
+    }
+
+    /// The security review of followups-b4, note 2: a file whose lock the
+    /// sweep took and which it then keeps (here a writer wrote it between
+    /// the sweep's first age check and its lock, and is about to rename or
+    /// link it into place) is let go before the sweep's handle closes. On
+    /// Windows a lock left to the close stays on the file, under its new
+    /// name too, and every read of the secret is refused meanwhile, even by
+    /// the sweeping process's own next handle.
+    #[test]
+    fn a_file_the_sweep_keeps_is_let_go_before_its_handle_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let tmp = aged(
+            dir.path(),
+            "host-identity.ed25519-seed.secret.4242-0.tmp",
+            std::time::Duration::from_secs(3600),
+        );
+        let free = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _hook = seam::set({
+            let free = std::rc::Rc::clone(&free);
+            move |point, path: &Path| match point {
+                seam::Point::SweepBeforeLock => std::fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now())
+                    .unwrap(),
+                seam::Point::SweepBeforeClose => free.borrow_mut().push(unlocked(path)),
+                _ => {}
+            }
+        });
+        assert_eq!(store.sweep_temporaries(), 0);
+        assert!(tmp.exists());
+        assert_eq!(
+            *free.borrow(),
+            [true],
+            "the sweep's lock was held until its handle closed"
+        );
     }
 
     /// The security review of followups-b3, note 3 (point 2): `put_new`'s
