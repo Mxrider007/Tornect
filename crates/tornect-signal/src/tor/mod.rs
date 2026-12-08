@@ -20,8 +20,9 @@ mod node;
 use arti_client::{ErrorKind, HasKind as _};
 
 pub use bridges::{
-    BUILTIN_OBFS4, BUILTIN_SNOWFLAKE, LYREBIRD, LYREBIRD_SHA256, Ladder, PT_DIR_ENV, PtSource,
-    Rung, RungPolicy, Transport, bundled_lyrebird, bundled_lyrebird_in, find_lyrebird, last_good,
+    BUILTIN_OBFS4, BUILTIN_SNOWFLAKE, DEMOTE_DIRECT_AFTER, FORGET_COMMAND, LYREBIRD,
+    LYREBIRD_SHA256, Ladder, PT_DIR_ENV, PtSource, Remembered, Rung, RungPolicy, Transport,
+    bundled_lyrebird, bundled_lyrebird_in, find_lyrebird, last_good, remembered,
 };
 pub use config::{
     CONNECT_TIMEOUT, INTRO_RATE_LIMIT, MAX_STREAMS_PER_CIRCUIT, NUM_INTRO_POINTS,
