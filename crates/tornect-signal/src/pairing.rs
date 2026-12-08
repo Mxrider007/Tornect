@@ -574,8 +574,9 @@ impl PairingPolicy {
     /// key `pk` (finding premortem-e2e-6): when its ban `began` here, and
     /// then at most once per [`BAN_NOTE_EVERY`] while its refused pairing
     /// requests keep coming. Only a person's refusals ban a key, so the keys
-    /// noted are bounded by those; past [`MAX_BAN_NOTES`] keys noted within
-    /// the hour a note is skipped, never repeated sooner.
+    /// noted are bounded by those; past `MAX_BAN_NOTES` keys (as many as
+    /// the ban records) noted within the hour a note is skipped, never
+    /// repeated sooner.
     #[must_use]
     pub fn ban_note_due(&self, pk: [u8; 32], began: bool) -> bool {
         let now = Instant::now();
