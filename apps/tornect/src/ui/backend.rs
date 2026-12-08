@@ -2738,9 +2738,14 @@ async fn start_tor(paths: Paths, cfg: Config, shared: Arc<Shared>) -> anyhow::Re
     })
 }
 
-/// Keep the hosting line current with the onion service's reachability.
-fn watch_reachability(listener: &OnionListener, shared: Arc<Shared>) -> JoinHandle<()> {
-    let mut rx = listener.status();
+/// Keep the hosting line current with the onion service's reachability, as
+/// its listener reports it in `rx` ([`OnionListener::status`]). Once a status
+/// said reachable, every later one is marked `was_reachable` for the rest of
+/// this run (premortem-e2e-5).
+fn watch_reachability(
+    mut rx: watch::Receiver<tornect_signal::OnionStatus>,
+    shared: Arc<Shared>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut announced = false;
         let mut noted: Option<(String, Option<String>)> = None;
@@ -3113,7 +3118,7 @@ pub async fn run(mut b: Backend, mut commands: mpsc::UnboundedReceiver<Command>)
                     if let Some(old) = status.take() {
                         old.abort();
                     }
-                    status = Some(watch_reachability(&l, Arc::clone(&b.shared)));
+                    status = Some(watch_reachability(l.status(), Arc::clone(&b.shared)));
                     listener = Some(l);
                     b.shared.update(|m| m.tor_retry = None);
                 }
@@ -8804,6 +8809,59 @@ mod tests {
             trouble_note(&status(OnionPhase::Broken, "Broken", None)).as_deref(),
             Some("Publishing this ID: Tor reports Broken")
         );
+    }
+
+    /// premortem-e2e-5: the watcher of the listener's status marks the
+    /// hosting line `was_reachable` from the first reachable status on, and
+    /// keeps it through Arti's later Bootstrapping, Running and Recovering;
+    /// before that first reachable status it is not set.
+    #[tokio::test]
+    async fn the_reachability_watcher_remembers_the_id_was_reachable() {
+        use tornect_signal::{OnionPhase, OnionStatus};
+        let status = |phase, state: &str| OnionStatus {
+            reachable: phase == OnionPhase::Reachable,
+            phase,
+            state: state.to_owned(),
+            problem: None,
+        };
+        /// `(reachable, was_reachable)` once the hosting line shows `state`.
+        async fn shows(shared: &Shared, state: &str) -> (bool, bool) {
+            for _ in 0..2000 {
+                let now = shared.read(|m| match &m.hosting {
+                    Hosting::Published {
+                        reachable,
+                        state: s,
+                        was_reachable,
+                        ..
+                    } if s == state => Some((*reachable, *was_reachable)),
+                    _ => None,
+                });
+                if let Some(now) = now {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("the hosting line never showed {state}");
+        }
+
+        let (tx, rx) = watch::channel(status(OnionPhase::Starting, "Shutdown"));
+        let shared = Shared::new(Model::default(), Arc::new(|_| {}));
+        let watcher = watch_reachability(rx, Arc::clone(&shared));
+        assert_eq!(shows(&shared, "Shutdown").await, (false, false));
+        tx.send(status(OnionPhase::Starting, "Bootstrapping"))
+            .unwrap();
+        assert_eq!(shows(&shared, "Bootstrapping").await, (false, false));
+        tx.send(status(OnionPhase::Reachable, "Running")).unwrap();
+        assert_eq!(shows(&shared, "Running").await, (true, true));
+        tx.send(status(OnionPhase::Starting, "Bootstrapping"))
+            .unwrap();
+        assert_eq!(shows(&shared, "Bootstrapping").await, (false, true));
+        tx.send(status(OnionPhase::Reachable, "Running")).unwrap();
+        assert_eq!(shows(&shared, "Running").await, (true, true));
+        tx.send(status(OnionPhase::Trying, "Recovering")).unwrap();
+        assert_eq!(shows(&shared, "Recovering").await, (false, true));
+        drop(tx);
+        watcher.await.unwrap();
     }
 
     /// The final audit before the release: a computer that cannot be
