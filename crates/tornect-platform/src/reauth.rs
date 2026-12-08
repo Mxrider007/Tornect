@@ -568,7 +568,7 @@ fn call_error(action_id: &str, text: String) -> ReAuthError {
         // IPC detail's `MAX_STRING` characters together with the guard's
         // "re-authentication: re-authentication unavailable: ", so polkit's
         // own words go to the log only.
-        tracing::info!(polkit = %text, "a polkit action is not registered");
+        tracing::debug!(polkit = %text, "a polkit action is not registered");
         ReAuthError::Unavailable(format!(
             "polkit action `{action_id}` is not registered: copy org.tornect.policy (polkit/ in \
              the Linux release zip, packaging/polkit/ in the source) to \
@@ -579,7 +579,7 @@ fn call_error(action_id: &str, text: String) -> ReAuthError {
     {
         // The bus answered that nobody owns polkit's name: no dialog can be
         // raised here, as with no policy file, and nothing failed.
-        tracing::info!(bus = %text, "polkit is not on the system bus");
+        tracing::debug!(bus = %text, "polkit is not on the system bus");
         ReAuthError::Unavailable(format!(
             "{NO_POLKIT}: install and start it, then copy org.tornect.policy (polkit/ in the \
              Linux release zip) to /usr/share/polkit-1/actions/"
