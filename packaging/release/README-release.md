@@ -143,9 +143,10 @@ command from a command prompt to read the reason, which is written nowhere else
 
 **Remote Desktop.** On Windows, run Tornect at the computer's own screen if you
 can. If you reach the Windows computer over Remote Desktop to start Tornect
-there, sharing needs the Remote Desktop window to stay connected: keep it open
-and not minimised. When it is closed, in a Control session the viewer's window
-of this version is told that no one is connected to the Windows session. Inside
+there, sharing may stop when the Remote Desktop window is closed or minimised
+(not yet tried): keep it open and not minimised. When it is closed, in a
+Control session the viewer's window of this version is told that no one is
+connected to the Windows session. Inside
 a Remote Desktop window, Ctrl+Alt+End belongs to Remote Desktop (it opens the
 remote computer's Windows Security screen), so end sessions with the Stop button
 of the sharing indicator, `tornect panic`, or another `panic_key` under
@@ -191,13 +192,15 @@ show it, each with a Stop button. The panic key, Ctrl+Alt+End by default
 Tornect bind it: on Windows through a keyboard hook and, in the window and in
 `tornect host` alike, a system shortcut for the same keys (neither yet tried on
 Windows). While a window that runs as administrator is in front, the hook may
-not see the keys; the shortcut then ends every session as Stop does, without
-suspending the device's unattended access, which `tornect panic` does. Keys the
-other computer sends into a Control session can end sessions the same way, never
-more. While Tornect hosts on Windows it holds Ctrl+Alt+End for itself: programs
-that use these keys (Hyper-V's Virtual Machine Connection, a Remote Desktop
-client started on that computer) may no longer receive them; set another
-`panic_key` under `[security]` if you need them there. On Linux it is bound
+not see the keys; the shortcut is expected then to end every session as Stop
+does (not confirmed on Windows), without suspending the device's unattended
+access, which `tornect panic` does. If Ctrl+Alt+End ends nothing there, use
+Stop or `tornect panic`. Keys the other computer sends into a Control session
+can end sessions the same way, never more. While Tornect hosts on Windows it
+holds Ctrl+Alt+End for itself: programs that use these keys (Hyper-V's
+Virtual Machine Connection, a Remote Desktop client started on that computer)
+may no longer receive them; set another `panic_key` under `[security]` if you
+need them there. On Linux it is bound
 through the desktop's global-shortcuts portal (the desktop may ask you to
 confirm the key). On GNOME it was not bound when tried on the build
 machine: the portal answered "An app id is required", and the window said
