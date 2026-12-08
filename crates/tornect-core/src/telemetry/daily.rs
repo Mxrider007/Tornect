@@ -17,8 +17,9 @@
 //! * two processes of one home (the window and a terminal host) writing the
 //!   same file each count the other's lines, and the lock makes reading the
 //!   size and writing one step, so the bound below holds for any number of
-//!   processes. Where the file system refuses the lock, each further process
-//!   can pass the bound by one line per race.
+//!   processes. Where the file system refuses the lock, or another process
+//!   holds it longer than [`LOCK_WAIT`] (one stopped in the middle of a
+//!   line), each further process can pass the bound by one line per race.
 //!
 //! Bound: this writer never makes a day's file larger than
 //! `LOG_FILE_DAY_CAP + LOG_FILE_RESERVE` (22 MiB); a file that is already
@@ -28,7 +29,7 @@ use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use time::{Date, OffsetDateTime};
 
@@ -88,7 +89,20 @@ pub(super) type Clock = Box<dyn Fn() -> SystemTime + Send>;
 /// How long a day's file that could not be opened (a full disk, no file
 /// handle left, an antivirus holding it) stays closed before the next line
 /// tries it again.
-pub(super) const REOPEN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const REOPEN_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a writer, or [`empty`], waits for the lock on a day's file that
+/// another handle holds (another process's writer holds it for one line)
+/// before it goes on without it, as where the file system refuses locks: a
+/// process of this home stopped while it held the lock (a terminal host
+/// suspended with Ctrl+Z in the middle of a line) must not stop every other
+/// process's log thread, nor Rotate ID's purge (the security review of
+/// followups-b2, note 6). A writer whose wait ran out tries the lock without
+/// waiting at its next lines, until it takes it again. Each line is one
+/// append, so lines written without the lock do not mix with another
+/// process's; on Windows, where the lock is mandatory, a line or an emptying
+/// tried without it fails while the holder keeps it.
+pub(super) const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 /// The writer behind the file layer's background thread: each `write` is one
 /// line, behind its class byte.
@@ -104,6 +118,8 @@ pub(super) struct DailyFile {
     file: Option<File>,
     /// When `file` was last tried and could not be opened.
     tried: Option<SystemTime>,
+    /// The last line's wait for the lock ran out: the next one does not wait.
+    contended: bool,
 }
 
 impl DailyFile {
@@ -120,6 +136,7 @@ impl DailyFile {
             day,
             file: Some(file),
             tried: None,
+            contended: false,
         })
     }
 
@@ -145,7 +162,13 @@ impl DailyFile {
         let Some(file) = self.file.as_mut() else {
             return Ok(());
         };
-        let locked = file.lock().is_ok();
+        let wait = if self.contended {
+            Duration::ZERO
+        } else {
+            LOCK_WAIT
+        };
+        let locked = lock_within(file, wait);
+        self.contended = !locked;
         let written = append(file, class, line, &self.limits, now);
         if locked {
             let _ = file.unlock();
@@ -172,6 +195,22 @@ impl Write for DailyFile {
         match self.file.as_mut() {
             Some(file) => file.flush(),
             None => Ok(()),
+        }
+    }
+}
+
+/// Take `file`'s exclusive lock, trying again for up to `wait` while another
+/// handle holds it: whether it was taken. A file system that refuses locks
+/// is not waited for.
+fn lock_within(file: &File, wait: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return true,
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return false,
         }
     }
 }
@@ -282,7 +321,7 @@ pub(super) fn empty(path: &Path) -> io::Result<()> {
         ));
     }
     let file = OpenOptions::new().write(true).open(path)?;
-    let locked = file.lock().is_ok();
+    let locked = lock_within(&file, LOCK_WAIT);
     let emptied = file.set_len(0);
     if locked {
         let _ = file.unlock();
@@ -650,6 +689,57 @@ mod tests {
             .unwrap();
         let text = std::fs::read_to_string(&next).unwrap_or_default();
         assert_eq!(text, "a line a minute later\n");
+    }
+
+    /// The security review of followups-b2, note 6: another process of this
+    /// home that holds the day's file's lock and does not let go (a terminal
+    /// host stopped with Ctrl+Z in the middle of a line; here another handle
+    /// of this process) holds a writer up for [`LOCK_WAIT`] once, not for
+    /// each line, and Rotate ID's [`empty`] goes on as well.
+    #[test]
+    fn a_lock_that_is_never_let_go_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, clock) = clock();
+        let mut file = DailyFile::open(dir.path(), 7, SMALL, clock).unwrap();
+        let path = day_file(dir.path(), NOON);
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        holder.lock().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let emptied = path.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            for i in 0..20 {
+                file.write_all(&line(OTHER, &format!("line {i:02}")))
+                    .unwrap();
+            }
+            let wrote = started.elapsed();
+            let lines = std::fs::read_to_string(&emptied).unwrap_or_default();
+            let started = Instant::now();
+            let empty = empty(&emptied).is_ok();
+            let _ = done.send((wrote, lines, started.elapsed(), empty));
+        });
+        // Without a bound the writer never ends; the holder lets go when
+        // this test fails, so its thread ends too.
+        let (wrote, lines, emptying, empty) = finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a writer waited for a lock that is never let go");
+        assert!(wrote < Duration::from_secs(1), "{wrote:?} for 20 lines");
+        assert!(emptying < Duration::from_secs(1), "{emptying:?}");
+        // On Windows the lock is mandatory: the lines, the read and the
+        // emptying tried without it fail while the holder keeps it.
+        #[cfg(unix)]
+        {
+            assert_eq!(lines.lines().count(), 20, "{lines}");
+            assert!(empty);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        }
+        #[cfg(not(unix))]
+        let _ = (lines, empty);
+        drop(holder);
     }
 
     /// Old files beyond the last seven are deleted at the open and at each
