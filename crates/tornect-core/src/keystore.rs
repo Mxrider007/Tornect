@@ -866,6 +866,33 @@ mod tests {
         );
     }
 
+    /// The second check of followups-b3, note 2: `put` and `put_new`
+    /// themselves let the temporary file's lock go before they rename or
+    /// link it (the test above calls `staged` alone). A lock held across the
+    /// place step stays on the secret on Windows, where every read of it in
+    /// another process then fails with error 33.
+    #[test]
+    fn put_and_put_new_let_the_lock_go_before_the_secret_takes_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let free = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _hook = seam::set({
+            let free = std::rc::Rc::clone(&free);
+            move |point, tmp: &Path| {
+                if point == seam::Point::Placing {
+                    let other = std::fs::File::options().read(true).open(tmp).unwrap();
+                    free.borrow_mut().push(other.try_lock().is_ok());
+                }
+            }
+        });
+        store.put("a", b"secret").unwrap();
+        assert_eq!(*free.borrow(), [true], "put held the lock");
+        assert!(store.put_new("b", b"secret").unwrap());
+        assert_eq!(*free.borrow(), [true, true], "put_new held the lock");
+        assert_eq!(store.get("a").unwrap().unwrap().as_slice(), b"secret");
+        assert_eq!(store.get("b").unwrap().unwrap().as_slice(), b"secret");
+    }
+
     /// The security review of followups-b3, note 3 (point 4): the lock is
     /// let go explicitly while the handle is still open, not left to the
     /// close, which on Windows frees it only in a time that "depends upon
