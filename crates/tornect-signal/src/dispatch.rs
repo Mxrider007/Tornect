@@ -434,8 +434,9 @@ mod tests {
         let client_deps = crate::fsm::client::ClientDeps::headless(known);
         let identity = tornect_core::DeviceIdentity::from_seed(&[0x22; 32]);
         let ccfg = crate::fsm::client::ClientConfig::new(host_id, "Laptop");
-        // The headless host denies every pairing: the client gets the FSM's
-        // PAIR_REJECT{DENIED}, proving HELLO, HELLO_ACK and PAIR_REQUEST all
+        // The headless host asks nobody, so it allows no pairing: the client
+        // gets the FSM's PAIR_REJECT{TIMEOUT} (nobody answered, finding
+        // app-cli-host-1), proving HELLO, HELLO_ACK and PAIR_REQUEST all
         // crossed the replay intact.
         let err = crate::fsm::client::connect(
             client_end,
@@ -450,7 +451,7 @@ mod tests {
             matches!(
                 err,
                 HandshakeError::PairRejected {
-                    reason: messages::pair_reject::DENIED,
+                    reason: messages::pair_reject::TIMEOUT,
                     ..
                 }
             ),
