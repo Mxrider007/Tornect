@@ -10,10 +10,250 @@ the internet), which is much faster; otherwise the session goes over Tor
 ("Direct connections" below).
 
 This is a **pre-release** for testing between two machines you control, one
-Linux and one Windows. No one has audited it: do not rely on it to protect
-anything yet. It collects no telemetry. Much of it has not yet run on a real
-desktop, between two real networks or on Windows at all ("What has been tried,
-and where" below).
+Linux and one Windows. No one outside the project has audited it: do not rely
+on it to protect anything yet. It collects no telemetry. Much of it has not
+yet run on a real desktop, between two real networks or on Windows at all
+("What has been tried, and where" below; the release notes on the releases
+page list every check and every known limitation).
+
+## Testing between two computers
+
+A first test between a Linux computer and a Windows computer, in this order.
+Nothing in this list has yet been run between two computers. Where a step
+shows something other than what is written here, note what you saw: if it was
+on Windows' command line (steps 2 to 7), go on with step 8, in the window;
+otherwise go on to step 13. On Linux, type the commands in a terminal in the
+unpacked folder; on Windows, in `cmd`, in the folder that holds `tornect.exe`
+(step 1 says where it is; in PowerShell, type `cmd` first). While you use the
+command line on a computer, keep Tornect's window closed there: one Tornect at
+a time uses a computer's Tor state and hosts for it.
+
+**Who sits where.** It is safest when someone sits at the Windows computer's
+own screen for its first start and whenever Tornect asks a question there
+(the pairing code, the session question, Windows' own questions). If you reach
+it over Remote Desktop instead, read "Remote Desktop" under *Windows* first.
+With another remote-control program, nothing has been tried: step 3's
+`windows session:` line says which kind of Windows session Tornect runs in;
+say in your report which program you used.
+
+**On Windows, before you download** (each is explained under *Windows*):
+
+- In Windows Security › App & browser control › Smart App Control: if it is
+  **On**, Windows blocks this build with no way to allow it; use another
+  computer, or read *Windows* before you turn it off.
+- A sleeping computer cannot be reached, and Tornect does not keep it awake:
+  set a long sleep time first (on Windows 11, Settings › System › Power &
+  battery › Screen, sleep, & hibernate timeouts).
+- Decide who answers Tornect's and Windows' questions at the Windows screen
+  (*Who sits where* above, and "Remote Desktop" under *Windows*).
+
+1. **Check the download** on both computers (*Check the download first*).
+   This build's zips have the same names as those of `v0.1.0-slice.2`
+   (`tornect-0.1.0-…`): move any earlier Tornect zip or folder away first, so
+   that the check, the unpacking and the commands meet only the new one. Close
+   any Tornect that runs, and if an earlier version starts at sign-in, remove
+   that first (*Start at logon*). On Windows, you may then unblock the zip
+   (*Windows*), and Extract All. The zip holds one folder,
+   `tornect-0.1.0-windows-x86_64`, with `tornect.exe` in it: when Extract All
+   unpacks into a folder of that same name, `tornect.exe` is one folder
+   further down. In `cmd`, `cd` into the folder that holds `tornect.exe`.
+2. **Start.** Linux: `./tornect --version` prints `tornect 0.1.0`. Windows:
+   `start /wait tornect.exe --version` should print the same (lines printed
+   into `cmd` this way are not yet tried on Windows; if none appear, use
+   `tornect.exe doctor > doctor.txt` as in step 3, wait until the prompt is
+   back and a few seconds more, and open the file). Before that, Windows may
+   show "Windows protected your PC", or block the program (*Windows*). Both
+   builds print `tornect 0.1.0`; the `commit` line of `BUILD-INFO.txt` in the
+   unpacked folder says which build you have.
+3. **`doctor` on both.** `./tornect doctor` and
+   `start /wait tornect.exe doctor`. Look for these lines:
+   - `tor: bridges=Auto last-worked=none` (or `last-worked=direct`), then
+     `lyrebird=` and the copy in the unpacked folder;
+   - `direct connections: on (local network and internet)`,
+     `public STUN servers: on, 4 in the list, one asked per session` and
+     `router port mapping: UPnP on, NAT-PMP on, PCP on`;
+   - on Windows, `windows session: at this computer's own screen (the
+     console)`, or `windows session: Remote Desktop, connected` with a line
+     of advice under it;
+   - `log file:`, which names the log files' folder and their names,
+     `tornect.<date>.log` (step 13).
+
+   If it says `last-worked=obfs4` or `last-worked=snowflake`, it also says
+   `direct connections: off while Tor uses a bridge` and every session will
+   stay on Tor: see *Where Tor is blocked*.
+   <!-- @@TODO-GROUPS@@ tor, item 2: doctor also says how many starts needed a bridge and that `tornect --bridges off tor-check` resets it -->
+   Keep both outputs for your report: `./tornect doctor > doctor.txt`, and on
+   Windows `tornect.exe doctor > doctor.txt` (`cmd` can give its prompt back
+   before such a file is complete: wait a few seconds before you open it; not
+   yet tried on Windows).
+4. **Names and IDs.** Give each computer a name of its own first: open the
+   window (`./tornect`; double-click `tornect.exe`), set Settings › General,
+   "Name others see". On Linux, while the window is open, press **Grant
+   screen sharing** on the card "Screen sharing on this desktop" now, while
+   nobody waits at the other computer: GNOME asks which screen to share; pick
+   it, switch on **Allow Remote Interaction** and press Share. Nobody has
+   answered that dialog since the desktop-portal library was updated
+   (2026-12-05): if it does not appear, or Tornect says the grant failed, note
+   its words; that is a finding. Then **close the window on both computers**
+   before step 5. `./tornect id` and `start /wait tornect.exe id` print each
+   computer's Tornect ID, 56 characters; send them to each other over a
+   channel you trust.
+
+   To see the Linux desktop's picture too before the other computer is
+   involved (optional): in one terminal `./tornect host --capture desktop`;
+   in a second, `./tornect --home ~/tornect-second-home connect <ID>` with the
+   ID the first one printed. Both questions of step 6 then appear on this
+   screen: compare the codes, answer `yes` in both terminals and `v` in the
+   host's, wait a minute, then press Ctrl-C in the second terminal: it prints
+   `MEDIA OK pictures=…`. Press Ctrl-C in the first. The folder
+   `~/tornect-second-home` can be deleted afterwards, and that second home
+   then stays in the Address book's "Devices that can connect here" until you
+   remove it there.
+5. **Is it reachable?** Start with the Windows computer sharing:
+   `start /wait tornect.exe host --capture test-card` shares a synthetic
+   picture instead of the desktop. After Tor's `bootstrap` lines it prints
+   `Tornect ID: …`, and `REACHABLE` once the ID is published, typically one to
+   a few minutes later. **Before the Linux computer connects, look at the
+   Windows console:** it must show `Tornect ID: …`, and it must not show
+   `warning: stdin is not a terminal, so this host answers pings only: …`. If
+   it shows that warning, or nothing at all, the host cannot ask its questions
+   and refuses every pairing as if you had said no: press Ctrl-C there and do
+   not run steps 6 and 7 on Windows' command line. Each connect would count as
+   a refusal, and three refusals ban the Linux computer on that host for an
+   hour or more, in the window too. Go on with step 8 and use the window
+   instead (Home › **Copy ID** gives the Windows computer's ID).
+   <!-- @@TODO-GROUPS@@ r2-host-cli-1, item 4: a host that cannot ask no longer counts a refusal ("nobody was asked"); the check of the console before connecting still holds -->
+   From now on Windows may ask whether Tornect may use your networks; when it
+   asks has not yet been seen with Tornect. Allowing needs an administrator;
+   do not cancel it (*Direct connections*, "Firewalls and routers"), and take
+   a screenshot of it.
+
+   On the Linux computer, `./tornect ping <ID>` prints
+   `connected in … s`, three `ping 1/3: rtt … ms` lines and
+   `PING OK n=3 min/avg/max=…`. Finding the other computer over Tor takes
+   from a few seconds to a minute.
+6. **The first pairing: compare the code by voice.** On the Linux computer,
+   `./tornect connect <ID>`. It prints "PAIRING: the host now shows a code.
+   It must be exactly 123 456." (with the real code). The Windows console
+   prints "PAIRING REQUEST: a device calling itself "…" asks to pair", the
+   line "code: 123 456   <- must match the code on that device" and "Pair?
+   Type `yes`, or `yes <name>` to choose its label; anything else refuses
+   (60 s):". Read the codes to each other, by phone or voice. Only if they
+   match, type `yes` on the Windows computer; wait a second after a question
+   appears, since an answer typed sooner is ignored. The Linux terminal then
+   asks "Did it show 123 456? Type `yes` only if the codes matched (50 s):":
+   type `yes` there too. If the codes differ, answer anything else on both
+   sides and stop: that is a finding to report. If the Windows console shows
+   no `PAIRING REQUEST` within a minute, do not try again: each attempt can
+   count as a refusal. Stop the host with Ctrl-C, pair from the window instead
+   (step 8), and report it. A device has 3 pairing attempts, then one every
+   100 s, and three refused pairings ban it for an hour (the time doubles with
+   each further refusal, up to 24 hours), so do not refuse a device of your
+   own three times. No command lifts a ban: to lift one, close Tornect on the
+   host, open `trusted-devices.toml` in the `state` folder that
+   `tornect doctor` lists under `directories:` (`~/.local/share/tornect/` on
+   Linux, `%LOCALAPPDATA%\Tornect\` on Windows), and delete every `[[bans]]`
+   block (they concern only devices that are not paired).
+   <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: a pairing nobody was asked about no longer counts toward the ban, and a command lifts temporary refusals: name it in place of the editing of trusted-devices.toml -->
+7. **A session with the test card.** Right after the pairing, the Linux
+   terminal prints `asking for a session; the host's user has to accept it
+   (up to 110 s)...`, and the Windows console asks
+   `SESSION REQUEST: "…" wants to connect to this computer`, with `v` (view
+   only), `a` (allow control) and a `note:` line saying that accepting also
+   lets the other computer learn this computer's internet address. Type `v`.
+   The Linux terminal prints a `ROUTE …` line (step 9) and
+   `MEDIA BOUND … (view-only) …`; the Windows console prints
+   `SESSION ROUTE <session> lan`, `direct` or `tor`. After a minute, press
+   Ctrl-C on the Linux side: it prints `MEDIA OK pictures=… errors=0 …` and
+   `SESSION ENDED (by you)`. Then the other way round: Ctrl-C the Windows
+   host, run `./tornect host --capture test-card` on Linux and
+   `start /wait tornect.exe connect <ID>` on Windows. That is a second
+   pairing, in this direction; it must not say "LOOKS LIKE YOUR SAVED
+   DEVICE" (fixed for this case, not yet tried between two machines). If it
+   does, the Linux terminal asks you to type the 6-digit code the Windows
+   console shows: type that code there (not `yes`, which refuses), and report
+   the alarm.
+8. **The real desktop, in the window.** Stop the command-line hosts and open
+   the window on both computers (`./tornect`; double-click `tornect.exe`).
+   On Linux, if you did not in step 4, first press **Grant screen sharing** on
+   the card "Screen sharing on this desktop": GNOME asks which screen to
+   share; pick it, switch on **Allow Remote Interaction** and press Share.
+   Nobody has answered that dialog since the desktop-portal library was
+   updated (2026-12-05): if it does not appear, or no picture comes, that is a
+   finding. Keep the Linux computer unlocked while it shares: a locked GNOME
+   host fails a session with no hint to unlock it. Then on each side in
+   turn, paste the other computer's ID into the Connect field and press
+   Connect; the sharing side answers Deny, View only or Allow control, and the
+   picture opens in its own window.
+   <!-- @@TODO-GROUPS@@ linux-host-1, item 1: a locked GNOME host gets its own reason, which the viewer names -->
+9. **The route, and what it means.** The command-line viewer prints
+   `ROUTE direct lan` (the same local network), `ROUTE direct internet`
+   (across the internet; `ipv6` after it over IPv6) or `ROUTE tor <reason>`;
+   the window says "Direct (local network)", "Direct (internet)", "Relayed by
+   policy" or "Relayed through Tor" in the picture window's details. Among
+   the reasons: `policy` (the sharing computer keeps sessions on Tor),
+   `here-off` (this computer does), `bridge` (this computer's Tor uses a
+   bridge), `no-path`
+   (no direct path was found in time: a router or firewall is in the way),
+   `no-path-firewall` (the other computer's probes arrived but none of this
+   computer's was answered: its firewall may be blocking Tornect),
+   `host-silent` (nothing came from the other computer in time), `quic`
+   (an address was reached, then the encrypted connection failed),
+   `here-no-addresses` or `host-no-addresses` (no address a direct
+   connection can use, here or there). If Windows has not asked about your
+   networks yet (step 5), it may ask now. After a session that tried a direct
+   path and went over Tor instead, each computer that tried it has a line
+   containing `direct path given up` in its log file, with counts only: send
+   those lines.
+10. **Control, clipboard, chat and files**, from the window only (the
+    command-line viewer opens none of them). Answer a session with Allow
+    control, then try the picture window's toolbar: **Chat**, **Files** (send
+    a file each way; received files go to Downloads › Tornect) and the
+    **Clipboard** switch. A GNOME host shares no clipboard by default
+    (*Chat, clipboard and files*), so try the clipboard with Windows sharing.
+11. **Stop, the panic key, View only.** End a session with Stop on the banner
+    or on the "Tornect: sharing" window; then with the panic key,
+    Ctrl+Alt+End, pressed on the sharing computer's own keyboard (not inside
+    a Remote Desktop window, where it belongs to Remote Desktop); then with
+    `./tornect panic` from a second terminal (`start /wait tornect.exe panic`
+    in a second console on Windows). On GNOME the panic key may be
+    unavailable (*Using the window*). Then answer a session with View only:
+    the viewer's pointer and keys must move nothing.
+12. **Unattended access, last,** with Windows sharing (a Linux host needs
+    polkit's policy file, which only an administrator can install). On
+    Windows: Settings › Security › Unattended access, **Turn on for a
+    device…**, pick the Linux computer and a preset, and confirm with your
+    Windows password in Windows' prompt (*Unattended access*). This needs a
+    Windows account with a password: an account that signs in only with
+    Windows Hello (a PIN, a face or a fingerprint), or a passwordless
+    Microsoft account, has no password for that prompt, and Tornect refuses
+    the grant. If a readiness row is red, note which one, and its words,
+    before you press "Enable anyway — it will not work until fixed"; over
+    Remote Desktop the row "Console owner" warns. Write down the device's
+    password and the emergency stop code, each shown once. On Linux, press
+    **Connect with password** on the Windows computer's card on Home, or run
+    `./tornect connect --unattended <ID>`. An unattended session has never
+    run between two machines before.
+13. **What to send back** when something fails, from each computer: the
+    output of step 3; the day's log file `tornect.<date>.log` (the date in
+    UTC) and `sessions.log`, both in the log folder `tornect doctor` names
+    (`~/.local/share/tornect/logs/` on Linux, `%LOCALAPPDATA%\Tornect\logs\`
+    on Windows); the `commit` line of `BUILD-INFO.txt`; the words of any
+    message, as they were; and screenshots of Windows' own dialogs, with what
+    `winver` shows. On Windows also: whether your account is an
+    administrator; the browser you downloaded with; whether
+    `Get-Item .\tornect.exe -Stream *` in PowerShell lists a
+    `Zone.Identifier` stream; after the first direct session, the output of
+    `Get-NetFirewallApplicationFilter -Program "<full path of tornect.exe>" | Get-NetFirewallRule | Format-Table DisplayName,Direction,Action,Profile,Enabled`
+    in PowerShell; and what the viewer showed if the Windows computer locked
+    during a session. **Read them before you send them:** `sessions.log`
+    names the other device and when each session ran, `doctor` and the log
+    file name your account's folders, a library's warning can name the first
+    characters of this computer's Tornect ID, and with `--log debug` every
+    library Tornect uses adds its own lines, in its own words: look through
+    them for anything you would not share, network addresses included. Send
+    them privately (the repository's **Security** tab for anything about
+    security).
 
 ## What is in this zip
 
@@ -27,6 +267,7 @@ and where" below).
 | `THIRD_PARTY_NOTICES.md` | what else Tornect's own source contains, and under which licences |
 | `THIRD_PARTY_LICENSES.txt` | every third-party part built into the program (each crate with its version and licence, the C libraries, the fonts, the Rust standard library) and their licence texts |
 | `BUILD-INFO.txt` | the commit, toolchain and flags of this build, the advisory database it was checked against, and each file's SHA-256 |
+| `README-release.md` | this guide |
 
 Keep `pt/` next to the program (on Windows, `lyrebird.exe` beside
 `tornect.exe`). Tornect needs lyrebird only when Tor is blocked where you are,
@@ -81,9 +322,10 @@ this zip. Install it once as root, from the unpacked folder:
     sudo systemctl restart polkit
 
 Until it is installed, those changes are refused with "polkit action
-`org.tornect.…` is not registered on this host". Sharing, connecting and
-pairing do not need it. polkit's dialog has not yet been tried with this
-build.
+`org.tornect.…` is not registered on this host". Only an administrator can
+install it: without it, this computer cannot give unattended access to any
+device. Sharing, connecting and pairing do not need it. polkit's dialog has
+not yet been tried with this build.
 
 **Sharing a Wayland desktop: the grant.** On Wayland, the desktop, not
 Tornect, decides what may be shared. The first time, GNOME shows its
@@ -98,13 +340,57 @@ that someone there may need to answer its screen-sharing dialog, with remote
 interaction switched on, or use Grant screen sharing first. `tornect doctor`
 names the file that holds the grant; **Revoke** in the window, or deleting that
 file, takes it back. A Wayland desktop shares the one screen picked in that
-dialog.
+dialog. The real dialog was answered on the build machine in September 2026,
+with earlier code; since the desktop-portal library was updated on
+2026-12-05, it has been checked only against a stand-in for the desktop.
+
+**Keep a GNOME host unlocked while it shares.** When its screen is locked, a
+session fails, and the other computer is told only that screen capture failed,
+with no hint to unlock this computer (read from the code; not seen live).
+<!-- @@TODO-GROUPS@@ linux-host-1, item 1: a locked GNOME host gets its own reason, which the viewer names -->
 
 ## Windows
 
-You need Windows 10 (version 20H1 or later) or 11, 64-bit. Right-click the zip,
-Extract All, and keep `lyrebird.exe` beside `tornect.exe`. Windows may warn
-that the program is not recognised: it is not code-signed.
+You need Windows 10 (version 20H1 or later) or 11, 64-bit; Windows 10 is out
+of Microsoft's support since 2025-10-14. Right-click the zip, Extract All, and
+keep `lyrebird.exe` beside `tornect.exe`. The zip holds one folder,
+`tornect-<version>-windows-x86_64`: when Extract All unpacks into a folder of
+that same name, `tornect.exe` is one folder further down. Windows in S mode
+runs only Microsoft Store apps, and Windows 10 on Arm cannot run this x64
+build (Microsoft's documentation; not tried).
+
+**Starting an unsigned program.** Neither the zip nor `tornect.exe` and
+`lyrebird.exe` are signed. What Windows then does, as far as the Microsoft
+pages read on 2026-12-06 say (none of it yet tried with this build):
+
+- A file downloaded from the internet carries a mark saying so, and
+  Explorer's Extract All passes the zip's mark on to the files it unpacks
+  (Microsoft's blogs say so; its reference pages do not). Once you have
+  checked the zip's SHA-256, you may take the mark off the zip before you
+  unpack it: right-click the zip, Properties, tick **Unblock** on the General
+  tab, OK; or in PowerShell,
+  `Unblock-File .\tornect-<version>-windows-x86_64.zip`. That the unpacked
+  files then carry no mark follows from the above; no Microsoft page says it.
+  Unblocking is optional: the SHA-256 check shows only that the zip is the
+  one the releases page lists (nothing is signed), not who made it.
+- **SmartScreen:** the first time you open a marked `tornect.exe`, Windows
+  may show a window titled "Windows protected your PC". To start it anyway,
+  choose "Run anyway" (a blog by a Microsoft employee, not Microsoft's own
+  pages, says it appears after "More info"). Every new version starts again
+  with no reputation, so you may see it again after an update. On a computer
+  an organisation manages, its administrator can take "Run anyway" away; this
+  build then cannot run there.
+- **Smart App Control** (Windows 11 only): look in Windows Security › App &
+  browser control › Smart App Control. If it is **On**, Windows blocks
+  unsigned programs and offers no way to allow a single one, and Unblock does
+  not help: this build cannot run there unless Smart App Control is turned
+  off. On recent Windows 11 updates it can be turned on again later, unless
+  the computer sends no optional diagnostic data; then, and on older
+  updates, turning it off lasts until Windows is reset or reinstalled. If in
+  doubt, use another computer. If it blocks only `lyrebird.exe`, Windows may
+  say "Smart App Control has blocked part of this app": Tornect then runs but
+  cannot use bridges, and Windows Security › Virus & threat protection ›
+  Protection history lists what was blocked.
 
 Double-clicking `tornect.exe` opens the window, with no console window
 (`tornect.exe` is a window program). Its close button ends every session with a
@@ -123,8 +409,9 @@ In PowerShell, type `cmd` first and use the same lines. Ctrl-C in that console
 ends a `tornect.exe host` with a goodbye to the other side. Ctrl-Break, or
 closing the console window, ends it at once, without one (none of this yet
 tried on Windows). `tornect.exe doctor > doctor.txt` writes the report to a
-file; on its `tor:` line it names the lyrebird it found, which must be the
-`lyrebird.exe` beside `tornect.exe`.
+file (`cmd` can give its prompt back before the file is complete: wait a
+few seconds before you open it); on its `tor:` line it names the lyrebird it
+found, which must be the `lyrebird.exe` beside `tornect.exe`.
 
 **Ending sessions on Windows.** `start /wait tornect.exe panic`, run in a
 second console, ends every session of the Tornect running for this home (the
@@ -141,20 +428,48 @@ once. For the window it gives the reason and the log folder. For `host`,
 command from a command prompt to read the reason, which is written nowhere else
 (not yet tried on Windows).
 
-**Remote Desktop.** On Windows, run Tornect at the computer's own screen if you
-can. If you reach the Windows computer over Remote Desktop to start Tornect
-there, sharing may stop when the Remote Desktop window is closed or minimised
-(not yet tried): keep it open and not minimised. When it is closed, in a
-Control session the viewer's window of this version is told that no one is
-connected to the Windows session. Inside
-a Remote Desktop window, Ctrl+Alt+End belongs to Remote Desktop (it opens the
-remote computer's Windows Security screen), so end sessions with the Stop button
-of the sharing indicator, `tornect panic`, or another `panic_key` under
-`[security]`. `tornect doctor` says which kind of Windows session Tornect runs
-in. Not tested by this project: a commonly described way to leave a Remote
-Desktop session running on the computer's own screen is `tscon <session id>
-/dest:console`, run as administrator inside that session. Microsoft's page for
-tscon does not describe this use.
+**Remote Desktop.** Run Tornect at the Windows computer's own screen if you
+can, or have someone there. If you reach the Windows computer over Remote
+Desktop to start Tornect there, sharing may stop when the Remote Desktop
+window is closed or minimised (not yet tried): keep it open, connected and
+not minimised for as long as Tornect shares. `tornect doctor` says which kind
+of Windows session Tornect runs in, on its `windows session:` line. When no
+one is connected to that session any more, the viewer's window of this
+version says so in a Control session ("No one is connected to the other
+computer's Windows session …"); a View only session's viewer is told nothing,
+and nothing notices a picture that stops changing while the screen grab goes
+on. Inside a Remote Desktop window, Ctrl+Alt+End belongs to Remote Desktop
+(it opens the remote computer's Windows Security screen), so end sessions
+with the Stop button of the sharing indicator, `tornect panic`, or another
+`panic_key` under `[security]`. This project has tried no way of moving a
+Remote Desktop session to the computer's own screen: Microsoft's page for the
+command often named for it, `tscon`, does not describe that use, and says
+"You can't connect to the console session." With another remote-control
+program, nothing has been tried.
+
+**A Windows computer left alone: sleep and lock.** A sleeping computer cannot
+be reached, and this build does not keep Windows awake: the switches "Keep
+this computer awake" and "Prevent idle lock while unattended access is on"
+in Settings › Security are saved, but nothing acts on them yet. On Windows
+11, Microsoft's current page gives 5 to 15 minutes as the default sleep time
+of a plugged-in PC; set a longer one under Settings › System › Power &
+battery › Screen, sleep, & hibernate timeouts, or run
+`powercfg /change standby-timeout-ac <minutes>` (whether 0 means "never" is
+not written on Microsoft's page for `powercfg`). No program can stop someone
+from closing a laptop's lid or pressing the power button, or stop a screen
+saver or a lock that the computer's own settings ask for. While the computer
+is locked, Windows shows its lock screen on a protected desktop that programs
+cannot see or control: a session then keeps its last picture, standing
+still, for up to a minute before its capture ends, and files and the
+clipboard pause (not yet tried on Windows).
+
+**Bridges on Windows.** When Tornect uses obfs4 or Snowflake bridges, a
+console window titled `lyrebird.exe` may open for each lyrebird it starts
+(found by reading the code; not yet seen on Windows). Leave it open: closing
+it ends the bridge.
+
+**Log files.** On Windows they are in `%LOCALAPPDATA%\Tornect\logs\`, beside
+`sessions.log` (*The log file* below); `tornect.exe doctor` names the folder.
 
 ## Using the window
 
@@ -278,9 +593,9 @@ The command line can host and connect too, one role per terminal (on Windows,
     ./tornect id --invitation   # print this computer's invitation
 
 `connect` and `ping` also take a `tornect://` link, or a whole invitation in
-quotes, in place of the ID. `tornect host` prints `Tornect ID: …` at once (on a
-terminal, or with `--evidence`) and `REACHABLE` once the address is published,
-typically one to a few minutes later. For a new device it shows the code and
+quotes, in place of the ID. `tornect host` prints `Tornect ID: …` once Tor has
+started (on a terminal, or with `--evidence`) and `REACHABLE` once the address
+is published, typically one to a few minutes later. For a new device it shows the code and
 asks you to type `yes` if it matches the other screen; for each session it asks
 for `a` (allow control) or `v` (view only). Anything else, or no answer within
 60 s, refuses. `tornect connect` shows no picture (use the window for that): it
@@ -339,6 +654,7 @@ encrypted (QUIC, each computer checking the other's key). Tor still finds the
 other computer, checks who it is and carries the question, and the two
 computers exchange their addresses over Tor only after the accept. When no
 direct path is ready within 4 seconds, the session goes over Tor as before.
+<!-- @@TODO-GROUPS@@ r2-host-cli-1, item 2: the default punch window goes from 4 s to 8 s; write "within 8 seconds" -->
 `tornect connect` prints which way the picture went: `ROUTE direct lan` or
 `ROUTE direct internet` (each with `ipv6` after it over IPv6), or `ROUTE tor
 <reason>`; `tornect host` prints `SESSION ROUTE <session> lan`, `direct` or
@@ -396,10 +712,20 @@ allows them anyway). `tornect doctor` says whether direct connections are on,
 whether STUN servers and the router are asked, and which kinds of address this
 computer has, never the addresses themselves.
 
-**Firewalls and routers.** A direct connection is UDP. On Windows, the first
-direct connection may make Windows ask whether Tornect may communicate on your
-networks: choose "Allow access". If you cancel, or this Windows account cannot
-change the firewall, sessions go over Tor. When the other computer's probes
+**Firewalls and routers.** A direct connection is UDP. On Windows, Windows may
+ask whether Tornect may communicate on your networks (whether it asks at a
+start, at `host` or at the first direct connection has not yet been seen with
+Tornect): allow it.
+Microsoft's pages say that allowing needs an administrator; that cancelling,
+or answering from an account that is not an administrator whatever it clicks,
+creates rules that block the program; and that Windows does not ask again
+until those rules are deleted. To change the answer later: Windows
+Security › Firewall & network protection › Allow an app through firewall ›
+Change settings (an administrator password may be asked). The rule is for the
+program's full path, so a copy unpacked into another folder may be asked
+about again. The window's hint calls Windows' button "Allow access"; the
+dialog's words are not confirmed by any Microsoft page read. When no direct
+path forms, the session goes over Tor. When the other computer's probes
 arrive but none of this computer's is answered, `tornect connect` prints
 `ROUTE tor no-path-firewall` and the window says that the other computer's
 firewall may be blocking Tornect. Tornect picks a new UDP port for each
@@ -432,9 +758,20 @@ snowflake lines the Snowflake ones), and Automatic no longer tries Tor
 directly. A line that does not parse is named by its line number only. Both
 choices apply the next time Tornect starts; `tornect tor-check` reports which
 way reached Tor. While Tor uses a bridge, direct connections are off ("Keeping
-sessions on Tor" above). The built-in bridges have reached Tor on the build
-machine, each one forced, but not yet on a network that really blocks Tor;
-private bridge lines have been tried only in tests.
+sessions on Tor" above). So with Automatic, one start that needed a bridge (a
+slow or stalled start of Tor directly is enough) keeps every later session on
+Tor: `tornect doctor` then shows `last-worked=obfs4` or `last-worked=snowflake`.
+To have Tor tried directly first again, close Tornect and delete the file
+`tor-transport` in the `state` folder that `tornect doctor` lists under
+`directories:` (that file is what Tornect reads; deleting it has not been tried
+as a reset).
+<!-- @@TODO-GROUPS@@ tor, item 2: a bridge is remembered only after two failures of direct Tor in a row, doctor counts them, and `tornect --bridges off tor-check` is the reset -->
+The built-in bridges have reached Tor on the build machine, each one forced,
+but not yet on a network that really blocks Tor; on 2026-12-05 a computer
+sharing through Snowflake was reached, and one sharing through the built-in
+obfs4 bridges was not, in two tries of 14.5 and about 20 minutes. Private
+bridge lines have been
+tried only in tests. On Windows, see "Bridges on Windows" above.
 
 ## Unattended access
 
@@ -618,28 +955,39 @@ older code; Rotate ID in the window has run only in tests.
 ## What has been tried, and where
 
 Everything in this build has unit and in-process tests (`docs/VERIFICATION.md`
-in the source lists each one). What has run live:
+in the source lists each one). What has run live, up to 2026-12-08, was run on
+one machine at a time, the build machine (Ubuntu 26.04, GNOME on Wayland, a
+virtual GPU), between two Tornect homes on it, over the real Tor network; the
+release notes of this pre-release list each run with its date:
 
-- **Linux** (one machine: Ubuntu 26.04, GNOME on Wayland, a virtual GPU, in
-  September 2026): Tor directly and through obfs4 and Snowflake bridges;
-  pairing, an attended session and `tornect panic` from the command line over
-  real Tor between two Tornect homes on that machine; the Wayland desktop's
-  picture over Tor at about 3 pictures a second, and its pointer injection at
-  the console; a pairing request from one window to another over Tor, which
-  the host accepted (the requesting window's code check ran out unanswered, so
-  that side kept nothing), and the first-run grant.
+- **Linux:** Tor directly and through obfs4 and Snowflake bridges; pairing,
+  attended sessions and `tornect panic` from the command line; the test card
+  and the Wayland desktop's picture over Tor (about 3 pictures a second for a
+  large desktop), and the desktop's pointer injection at the console; a
+  pairing request from one window to another over Tor, which the host accepted
+  (the requesting window's code check ran out unanswered, so that side kept
+  nothing), and the first-run grant (September 2026); sessions whose picture
+  took a direct path across the internet between the two homes, through the
+  machine's own router (2026-12-01 and 2026-12-05); and, after the move to
+  Arti 0.49 and lyrebird 0.10.0 (2026-12-05), the Tor tests, a computer
+  reached through Snowflake, and the published `v0.1.0-slice.2` program and a
+  newer build in sessions with each other in both directions.
   **Not yet:** a whole session in the window with a person at the screen, keys
-  over Tor, polkit's dialog, `tornect install` and the start at sign-in at a
-  real desktop, a real X11 desktop, KDE, and everything added since September:
-  invitations and `tornect://` links in a browser, the quality presets over
-  Tor, switching screens, chat, clipboard and files, unattended access between
-  two machines, and direct connections between two machines, through real
-  routers, over IPv6 or through a VPN.
-- **Windows:** **nothing has run on a real Windows machine yet**, only under
-  Wine, which is not Windows (the program starts, `doctor` accepts the bundled
-  lyrebird, part of the tests pass). The window, capture and input, the
-  console behaviour, the control channel, the firewall prompt, the install in
-  Program Files, Task Scheduler and the secure credential prompt are untested.
+  over Tor, the desktop's sharing dialog since its library was updated,
+  polkit's dialog, `tornect install` and the start at sign-in at a real
+  desktop, a real X11 desktop, KDE, invitations and `tornect://` links in a
+  browser, the quality presets over Tor, switching screens, chat, clipboard
+  and files over Tor, unattended access, a computer sharing through the
+  built-in obfs4 bridges, and every direct connection between two machines (on
+  one local network, through real routers, over IPv6 or through a VPN).
+- **Windows:** **nothing has run on a Windows desktop yet.** GitHub's Windows
+  Server runner ran the workspace's tests built for Windows, with no one at its
+  screen, and the published `v0.1.0-slice.2`'s `tornect.exe --version`, `id`
+  and `doctor`; Wine, which is not Windows, ran the program's start and part of
+  the tests. The window, capture and input, the console behaviour, the control
+  channel, the start-up box, the Remote Desktop notices, the panic key, the
+  firewall prompt, SmartScreen, the install in Program Files, Task Scheduler
+  and the secure credential prompt are untested.
 
 ## Known limitations of this build
 
@@ -647,9 +995,30 @@ in the source lists each one). What has run live:
   over Tor: at most about 16 pictures a second, and a few a second for a large
   desktop. Either way, Tor takes from
   seconds to minutes to find the other computer.
-- Direct connections across the internet are new in this build and have run
-  only in simulation: not yet between two real homes, through real routers or
-  carrier NATs, over IPv6, through a VPN, or on Windows.
+- A direct connection across the internet has run live only between two
+  Tornect homes on one machine, through a router that sends that machine's
+  own traffic back to it: not yet between two real homes, through carrier
+  NATs, over IPv6, through a VPN, or on Windows.
+- No session has yet been held between two machines, and nothing has run on
+  a Windows desktop.
+- A GNOME host must stay unlocked while it shares ("Keep a GNOME host
+  unlocked while it shares" above), and a Windows host must stay awake: this
+  build does not keep a computer awake (*Windows*).
+- With Automatic, one start of Tor that needed a bridge keeps later sessions
+  on Tor (*Where Tor is blocked*).
+- Three refused pairings ban a device for an hour or more. No command lifts
+  a ban: to lift one, close Tornect on the host, open `trusted-devices.toml`
+  in the `state` folder that `tornect doctor` lists under `directories:`
+  (`~/.local/share/tornect/` on Linux, `%LOCALAPPDATA%\Tornect\` on Windows),
+  and delete every `[[bans]]` block (they concern only devices that are not
+  paired). A host that cannot ask (no terminal) refuses pairings as if a
+  person had said no, and so does a pairing request the window takes away
+  (step 5 of *Testing between two computers* says how to tell, on Windows,
+  whether the host can ask).
+  <!-- @@TODO-GROUPS@@ r2-host-cli-1, items 4 and 5: "nobody was asked" no longer counts as a refusal, and a command lifts temporary refusals: name it in place of the editing of trusted-devices.toml -->
+- On Windows, the program may be stopped by SmartScreen or Smart App Control,
+  and a console window titled `lyrebird.exe` may open when bridges are used
+  (*Windows*).
 - The quality presets' sizes and rates are provisional until measured over
   real Tor and real direct paths. Video is software H.264 only (no GPU
   encoding), and there is no sound.
@@ -675,8 +1044,8 @@ in the source lists each one). What has run live:
   already in flight) stops with a protocol error instead of "refused": update
   both computers. A new device now has 20 s after the host's first answer to
   send its pairing request (the client does so at once), and an attempt that
-  broke off after that answer counts toward the 3-per-5-minutes limit per
-  device.
+  broke off after that answer counts toward the limit per device (3, then
+  one every 100 s).
 
 ## Licences and source
 

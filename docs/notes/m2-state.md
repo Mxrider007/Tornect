@@ -79,9 +79,24 @@ check is the owner's call. Until both are settled:
    none from the window at its first-run question). Not performed: that review's part (2), background mode, which
    needs polkit's policy installed as root and a person at the window; waived for this pre-release only (decision
    M1-96). Ledger rows "Step B12: the live checks …" and "Review of step B11: …".
+   **2026-12-08, for `v0.1.0-slice.3`, the beta, only (decision M1-123):** the same three runs, part
+   (4), the window's check on a real desktop and that review's part (2), background mode, are not
+   performed: the owner's instruction of 2026-12-05 to publish a beta for a test between this Linux
+   VM and a Windows machine at another location is read as the waiver by the session that prepares
+   the release. That test can cover the window's check on a real desktop, not part (4): the two
+   machines are on different networks, so the two machines of one LAN stay NOT PERFORMED. The owner
+   is to be told before publishing that the instruction was read as this waiver (asked in
+   `docs/notes/CONTINUATION.md`, *PENDING OWNER ACTIONS*); the release is not published before the
+   owner has been told in the conversation and has not objected. The release notes say all three
+   were NOT PERFORMED. Step B12's parts (1) and (2), that review's part (1) and `live_stun` run again
+   on the build VM with the release's own Linux binary before the tag; part (1), checkpoint A22's
+   demo, is carried over from 2026-10-31 (debug build of `ef4ea16a`) and not run again, as for
+   slice.2 (M1-95, amended 2026-12-01). The owner's call of 2026-10-31 on the STUN servers' terms is
+   carried over (the list is unchanged). The `m2a` and `m2` tags still wait for all three runs.
 
 No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three (for
-`v0.1.0-slice.2`, with the waiver of decision M1-95; the `m2` tag has none). If the owner
+`v0.1.0-slice.2`, with the waivers of decisions M1-95 and M1-96; for `v0.1.0-slice.3`, with that
+of decision M1-123; the `m2` tag has none). If the owner
 rejects "no published terms", or an entry is silent in the run (asked, nothing global back), the
 entry is replaced with one of another operator as §5.4 says: `DEFAULT_STUN` and `config.rs`'s
 default-list test, the migration (saved configs hold today's four entries), `STUN_LINE`'s
