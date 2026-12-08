@@ -3661,7 +3661,17 @@ mod tests {
         impl std::io::Write for Probe {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 let lock = open_lock_file(&self.lock)?;
-                self.held.lock().unwrap().push(lock.try_lock().is_err());
+                // A lock this probe took is let go by name: Windows lets one go
+                // when its handle closes only as soon as "available system
+                // resources" allow, and the next line's probe would find it.
+                let held = match lock.try_lock() {
+                    Ok(()) => {
+                        lock.unlock()?;
+                        false
+                    }
+                    Err(_) => true,
+                };
+                self.held.lock().unwrap().push(held);
                 self.text.write(bytes)
             }
             fn flush(&mut self) -> std::io::Result<()> {

@@ -1555,6 +1555,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let master = MasterKey::generate().unwrap();
         secrets.put(MASTER_KEY_ENTRY, &master.to_entry()).unwrap();
+        // Let go by name: Windows lets a lock go when its handle closes only
+        // as soon as "available system resources" allow.
+        held.unlock().unwrap();
         drop(held);
         writer.join().unwrap().unwrap();
 

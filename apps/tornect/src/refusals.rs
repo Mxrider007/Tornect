@@ -438,6 +438,9 @@ mod tests {
             .unwrap()
             .put(MASTER_KEY_ENTRY, &master.to_entry())
             .unwrap();
+        // Let go by name: Windows lets a lock go when its handle closes only
+        // as soon as "available system resources" allow.
+        held.unlock().unwrap();
         drop(held);
         assert_eq!(clearing.join().unwrap().unwrap().len(), 3);
 
