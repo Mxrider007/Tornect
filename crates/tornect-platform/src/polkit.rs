@@ -18,14 +18,16 @@
 //! `RevokeTemporaryAuthorizations((sa{sv}) subject)`,
 //! `EnumerateTemporaryAuthorizations((sa{sv}) subject) → a(ss(sa{sv})tt)`,
 //! and the signal `Changed()`. The subjects are the `unix-session`s of the
-//! desktop the host shares: the user's display session, and this process's
-//! own session when it is graphical (`crate::logind::revocation_sessions`).
-//! A host started from an SSH login or a text console sits in a `tty`
-//! session, where no desktop program's approval is remembered
-//! (platform-linux-ipc-1). They are looked up again at every revocation and
-//! every count, so a host that outlives a log-out follows the new desktop
-//! session. A change is answered by revoking only while remembered approvals
-//! exist, so a revocation's own `Changed` never loops.
+//! desktop the host shares and of the host itself: the user's display
+//! session, and this process's own session whatever its type
+//! (`crate::logind::revocation_sessions`). A host started from an SSH login
+//! or a text console sits in a `tty` session, while the approvals its remote
+//! controller could reuse are mostly the desktop's (platform-linux-ipc-1);
+//! one asked for in the `tty` session from the desktop (a tmux begun over SSH
+//! and attached there) is revoked too. They are looked up again at every
+//! revocation and every count, so a host that outlives a log-out follows the
+//! new desktop session. A change is answered by revoking only while
+//! remembered approvals exist, so a revocation's own `Changed` never loops.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -167,7 +169,7 @@ impl SystemAuthority {
     }
 
     /// The logind session ids the subjects name now: the user's display
-    /// session, and this process's own when it is graphical.
+    /// session, and this process's own whatever its type.
     pub async fn sessions(&self) -> Result<Vec<String>, PolkitError> {
         crate::logind::revocation_sessions(&self.conn, std::process::id(), crate::logind::this_uid)
             .await
@@ -509,9 +511,12 @@ mod tests {
     /// the host shares. A host started from an SSH login or a TTY sits in a
     /// `tty` session, but the approvals its remote controller could reuse
     /// were given in the user's display session: that one is named, and the
-    /// host's own session only when it is graphical (both, when they
-    /// differ). A host with no graphical session at all fails, so that the
-    /// person at the computer is told nothing was cleared.
+    /// host's own session too, whatever its type (a tmux begun over SSH and
+    /// attached on the desktop asks in it), each once. A user with only a
+    /// text session has it as the display session (logind's
+    /// `elect_display`): it is revoked. Only a host in no session, whose
+    /// user has none, fails, so that the person at the computer is told
+    /// nothing was cleared.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_revocation_names_the_shared_desktops_sessions() {
@@ -540,20 +545,23 @@ mod tests {
             bus
         };
         let desk = ("2", "/org/freedesktop/login1/session/_32");
+        let text_only = ("c1", OWN);
         let nobody = ("", "/");
         let uid = || Ok(UID);
         let cases = [
-            // An SSH login or a TTY: the desktop's session, not the tty's.
-            (Some(("tty", "c1")), desk, Ok(vec!["2"])),
+            // An SSH login or a TTY: the desktop's session, and the tty's.
+            (Some(("tty", "c1")), desk, Ok(vec!["c1", "2"])),
             // Started on the desktop: its session, named once.
             (Some(("wayland", "2")), desk, Ok(vec!["2"])),
             // A graphical session other than the display session: both.
             (Some(("x11", "3")), desk, Ok(vec!["3", "2"])),
             // Outside any session (a user service): the display session.
             (None, desk, Ok(vec!["2"])),
-            // No graphical session anywhere: nothing to clear, said.
-            (Some(("tty", "c1")), nobody, Err("no graphical session")),
-            (None, nobody, Err("no graphical session")),
+            // Logged in only over SSH: logind's display session is the tty.
+            (Some(("tty", "c1")), text_only, Ok(vec!["c1"])),
+            (Some(("tty", "c1")), nobody, Ok(vec!["c1"])),
+            // In no session, of a user with none: nothing to clear, said.
+            (None, nobody, Err("no session")),
         ];
         for (own, display, want) in cases {
             let got = revocation_sessions(&bus(own, display), PID, uid).await;

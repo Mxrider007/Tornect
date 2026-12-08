@@ -9,13 +9,12 @@
 //! Two lookups, for two needs, both following the desktop the host shares:
 //! - [`revocation_sessions`] (polkit's subjects): the user's display session
 //!   (`User.Display`), together with logind's session of this process
-//!   (`GetSessionByPID`) when it is graphical (platform-linux-ipc-1);
+//!   (`GetSessionByPID`) whatever its type (platform-linux-ipc-1);
 //! - [`desktop_session`] (the lock): the process's own session when it is
 //!   graphical (`Type` `x11`, `wayland` or `mir`), or else the user's display
 //!   session. A host started from an SSH login sits in a `tty` session whose
-//!   `LockedHint` no screen locker ever sets, and in which no desktop program
-//!   asked polkit for anything; the desktop it shares is the user's display
-//!   session, whose locker does (R3.1).
+//!   `LockedHint` no screen locker ever sets; the desktop it shares is the
+//!   user's display session, whose locker does (R3.1).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -175,14 +174,19 @@ pub(crate) async fn session_id(
 }
 
 /// The ids of the sessions whose remembered polkit approvals a Control
-/// session revokes (platform-linux-ipc-1): those of the desktop the host
-/// shares, never only a terminal's. That is the display session of the user
-/// `uid`, together with logind's session of `pid` when it is graphical, each
-/// once. An approval is remembered in the session of the program that asked
-/// for it (the desktop's Settings, a terminal on the desktop), so the `tty`
-/// session of a host started from an SSH login or a text console holds none
-/// the remote controller could reach. An error when there is no graphical
-/// session, so that the person at the computer is told nothing was cleared.
+/// session revokes (platform-linux-ipc-1): the display session of the user
+/// `uid`, which is the desktop the host shares, together with logind's
+/// session of `pid`, each once. An approval is remembered in the session of
+/// the program that asked for it: the desktop's Settings or a terminal on
+/// the desktop for the display session, but a `tty` session too, where a
+/// program on the desktop runs in it (a tmux begun over SSH and attached
+/// on the desktop), so the host's own session is revoked whatever its type;
+/// revoking one more only asks for a password again. logind elects a user's
+/// graphical session as the display session whenever there is one, and a
+/// text session otherwise (`elect_display`), so a user logged in only over
+/// SSH or a text console gets that session revoked, as no desktop can be
+/// driven there. An error only where neither exists, so that the person at
+/// the computer is told nothing was cleared.
 pub(crate) async fn revocation_sessions(
     bus: &impl Logind,
     pid: u32,
@@ -190,11 +194,8 @@ pub(crate) async fn revocation_sessions(
 ) -> Result<Vec<String>, String> {
     let mut ids = Vec::new();
     if let Some(path) = bus.session_by_pid(pid).await {
-        let kind = bus.property(path.as_str(), SESSION, "Type").await?;
-        if first_str(&kind).is_some_and(|kind| GRAPHICAL.contains(&kind.as_str())) {
-            let id = bus.property(path.as_str(), SESSION, "Id").await?;
-            ids.extend(first_str(&id).filter(|id| !id.is_empty()));
-        }
+        let id = bus.property(path.as_str(), SESSION, "Id").await?;
+        ids.extend(first_str(&id).filter(|id| !id.is_empty()));
     }
     // A user without a display session has `("", "/")`.
     match uid() {
@@ -208,7 +209,7 @@ pub(crate) async fn revocation_sessions(
     }
     ids.dedup();
     if ids.is_empty() {
-        return Err("this user has no graphical session to revoke approvals in".to_owned());
+        return Err("this user has no session to revoke approvals in".to_owned());
     }
     Ok(ids)
 }
