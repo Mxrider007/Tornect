@@ -33,7 +33,9 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
   lets Tornect bind it (Windows; Linux through the desktop's global-shortcuts portal). On Windows
   both the window and `tornect host` also register the panic key as a system hot key. Because
   that hot key cannot tell a key pressed at the computer from one a viewer sent, it only ends
-  sessions, as Stop does, and never turns unattended access off.
+  sessions, as Stop does, and never turns unattended access off. While Tornect hosts, it holds the
+  same keys with Shift, the Windows key or both added as well (up to eight combinations for a
+  `panic_key` of one modifier).
 - **Easy to share:** Copy invitation, a QR code and `tornect://` links; a link fills the Connect
   field and never connects by itself.
 - **Direct connections:** on the same network or across the internet (STUN, UPnP/NAT-PMP/PCP,

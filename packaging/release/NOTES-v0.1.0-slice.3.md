@@ -45,7 +45,8 @@
        @@NOT_REVIEWED_LATER@@ (below); add every later documentation-only commit, once merged, to the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md (the list that *Security reviews*' paragraph "Not reviewed"
        refers to), and name in that paragraph any that changes the plan or the decisions beside 685e8211, 4da8bb1e,
-       84d854af, 21b940e6, 5943d9f4 and 21fc2752 (if a merge changed these hashes, name the new ones);
+       84d854af, 21b940e6, 5943d9f4, 21fc2752, 9dce2f7f and 76a03cc5 (if a merge changed these hashes, name the new
+       ones);
      - `cargo xtask dist` at that commit, both platforms, clean tree (the trial run of 2026-12-08 at 759c023e does not
        count), with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
@@ -147,8 +148,8 @@ with both keys pinned, on the same local network or across the internet), and ot
 - **Unattended access**, opt-in per device, with a password the host never stores (OPAQUE) and an emergency stop
   code.
 - **Where Tor is blocked**, obfs4 bridges, then Snowflake, through the bundled lyrebird 0.10.0 (unmodified from
-  Tor Browser 16.0.3), or private bridge lines pasted in Settings › Connection; Tornect runs only the lyrebird
-  whose SHA-256 it has compiled in.
+  Tor Browser 16.0.3), or private bridge lines pasted in Settings › Connection; Tornect checks lyrebird against a
+  compiled-in SHA-256 before Tor starts, not on its restarts.
 - **Rotate ID** (Settings › Security, or `tornect rotate-id`) makes a new Tornect ID, ending every pairing and
   unattended grant.
 - **A daily log file** for bug reports (new): the window, `tornect host`, `tornect connect` and `tornect open-link`
@@ -183,7 +184,7 @@ Unmarked items have not necessarily run live: the full text gives each one's sta
   start" appears once.
 - On Windows, the window and `tornect host` also register Ctrl+Alt+End (or your `panic_key`), and the same keys with
   Shift, the Windows key or both, as a system hot key, held while Tornect hosts (with a `panic_key` of one modifier up
-  to eight, Ctrl+Shift+End among them); a press only it sees ends sessions as Stop does and never suspends unattended
+  to eight, such as Ctrl+Shift+End for Ctrl+End); a press only it sees ends sessions as Stop does and never suspends unattended
   access. The readiness row "Panic key" there is a yellow warning whenever the key is bound.
 - On Windows, `tornect doctor`'s `windows session:` line says whether this is the console or a Remote Desktop
   session.
@@ -344,7 +345,7 @@ CI's run of this release's commit:
 
 **The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08; 3209 passed, 0 failed, 26
 ignored) and on `a9d37af9` (2026-12-08), which holds every fix group of the beta but integration-3: 3268 passed, 0 failed, 26 ignored, `verify: all gates green` (`docs/VERIFICATION.md`). It did not run
-on the merges between them, where each group's lane ran its own suite on its own head. On this release's commit:
+on any commit between them; each group's lane ran its own suite on its own head. On this release's commit:
 @@GATE_RESULT@@
 
 ## Not verified
@@ -800,9 +801,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **Two Tornect starts at the same moment on a new home:** on Windows they could fail with "another process has
   locked a portion of the file" (os error 33) until the keystore let its temporary file's lock go before the rename
   or link (group followups-b3); CI's native Windows test of that race passed since (*CI*), and the case itself has
-  not been run on a Windows machine. Between that unlock and the rename only a 60 s age rule (on Unix also the file's
-  identity, group followups-b4) keeps another Tornect's cleanup off the file: a writer or sync stopped longer, a clock
-  jump or a network drive's lagging clock can still lose it; a first start then tries once more (reasoned, not run).
+  not been run on a Windows machine. Between that unlock and the rename only a 60 s age rule keeps another Tornect's
+  cleanup off the file: a writer or sync stopped longer, a clock jump or a network drive's lagging clock can still
+  lose it; a first start then tries once more (reasoned, not run).
 - Windows: the store's and host's locks go only when their files close; a window reopened at once may lack its store.
 - The log file's limits and locks, and the keystore's sweep, have run on Windows at most as CI's tests (*CI*). The
   window's start-up error can still name your Windows account's folder in the log line, through the path of a file
@@ -838,19 +839,19 @@ By the identifiers of the security reviews and the audit that found them:
   to the computer's own screen is `tscon <session id> /dest:console` (as administrator); Microsoft's page for tscon
   does not describe this use, and says "You can't connect to the console session." This project has not tried it.
 - **premortem-windows-4 (partly fixed):** while a window that runs as administrator is in front, Ctrl+Alt+End may
-  only end the session as Stop does, through the system hot key; use `tornect panic` to also suspend the device's
-  unattended access. Whether the hot key fires then, and for keys injected with `SendInput`, no source confirms
-  (NEEDS-DEVICE(windows)). Until tried on Windows, a Control viewer may keep the hot key from firing (keys held, or
-  Ctrl or Alt released over and over); Stop and `tornect panic` always end sessions. Use the dedicated End key, not the keypad's.
+  only end the session as Stop does, through the system hot key; that suspends nothing, nor does a `tornect panic`
+  after it: keep the device out with `tornect unattended suspend <device>` or `off`. Whether the hot key fires then,
+  and for keys injected with `SendInput`, no source confirms (NEEDS-DEVICE(windows)). Until tried on Windows, a
+  Control viewer may keep the hot key from firing (keys held, or Ctrl or Alt released over and over); Stop and
+  `tornect panic` always end sessions. Use the dedicated End key, not the keypad's.
 - A second host on one Windows desktop gets no hot key if its chord is one the first holds (a low; not run).
-- Text selected in a Windows terminal host's console holds up later panic presses, which may then turn unattended access off.
+- After an end by the system hot key alone, text selected in a Windows terminal host's console holds up later panic
+  presses, which may then count as a double press and turn unattended access off (a low; reasoned, not run).
 - **platform-windows-elevation-2 (partly fixed):** a keyboard hook that Windows removes silently is not set again
   (only the hot key remains then).
-- While Tornect hosts on Windows it holds Ctrl+Alt+End for itself, and the same keys with Shift, the Windows key or
-  both added, each ending every session; a `panic_key` of one modifier takes up to eight, such as Ctrl+Shift+End and
-  Ctrl+Shift+Home (selecting to a document's end or start) or Win+Ctrl+F4. Programs that use these keys (Hyper-V's Virtual
-  Machine Connection, a Remote Desktop client started on that computer) may no longer receive them; set another
-  `panic_key` under `[security]` if you need them there.
+- The keys the Windows hot key holds while Tornect hosts (*What is new since slice.2*), such as Ctrl+Shift+Home or
+  Win+Ctrl+F4 for a one-modifier `panic_key`, may no longer reach programs that use them (Hyper-V's Virtual Machine Connection, a Remote
+  Desktop client started on that computer); set another `panic_key` under `[security]` if you need them there.
 - A start without a console whose command line Tornect rejects (a broken shortcut argument, for one) still ends
   without a box.
 - **platform-windows-elevation-1, -4, -5, -6, -7 (put off):** findings in the separate administrator helper, which
@@ -1136,7 +1137,7 @@ groups ran the tests):
   follow-ups fixed it and three of the review's lows; the second reading (static) found it closed, with lows.
 - **Group integration-2** (`9a2aa8cb..b4c95ec3`, merged by `a9d37af9`): the review (static, `df703ac7`) found the code
   sound and blocked only on the documents, which described the old hot key; the second check found nothing blocking;
-  the second reading (static) accepted the new texts, which these notes carry.
+  the second reading (static) accepted the new texts, which decision M1-144, the ledger and the second file carry.
 - **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
   groups together, theme by theme, for defects where separately reviewed groups meet, one security reviewer per
   theme and a second reader for each finding of medium severity or higher. Its first part read four themes on a
@@ -1149,8 +1150,7 @@ groups ran the tests):
   its second reader: a host without its unattended store wrote untagged `sessions.log` lines (fixed by group
   integration-1); a viewer with control can keep the Windows hot key from firing (fixed in code by group integration-2,
   not tried on Windows); the zipped README said that `tornect panic` pressed twice turns unattended access off
-  (corrected in the documents). 40 of low severity (4, 6, 5, 7, 3 and 6 by theme in the first two parts, 4 and 5 in
-  the third). Its last part read four themes at `a9d37af9`, statically: the three merges (clean), files and locks, the
+  (corrected in the documents). 40 of low severity. Its last part read four themes at `a9d37af9`, statically: the three merges (clean), files and locks, the
   Windows host, the plan's §B.8.16 checklist (run clause by clause and finished) and the release documents' remaining
   lines. Nothing of medium severity in what the code does; three in the program's own words, each confirmed by its
   second reader (the help of `tornect panic`, the unattended wizard's tick, the hot key's note), answered by group
@@ -1170,8 +1170,8 @@ since slice.2 up to `6dbfb840`, and decision M1-141 (`5a4c3a5b`, `9934d574`); ev
 was read by its own group's reviews. No review has read: the xtask test `f8409463`; a correction of the upgrade
 check's script, made after the review's last part; group integration-3's commits and merge, read only by that group's
 own reviews; and the documentation commits that change the plan or the decisions, `685e8211`, `4da8bb1e`, `84d854af`
-and `21b940e6` (group integration-1, and corrections) and `5943d9f4` and `21fc2752` (groups integration-2 and
-followups-b4); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+and `21b940e6` (group integration-1, and corrections) and `5943d9f4`, `21fc2752`, `9dce2f7f` and `76a03cc5`
+(groups integration-2 and followups-b4, and corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records need no security review: the commits listed by hash, with what counts as such, in the appendix of
 `packaging/release/NOTES-v0.1.0-slice.3-changes.md` (linked in *What is new since slice.2*); and the merge commits, which brought their branches in
 without a change of their own (the hand-resolved `7bd8af2f` is named above). The code commits that slice.2's notes
