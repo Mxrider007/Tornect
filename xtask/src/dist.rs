@@ -3282,7 +3282,7 @@ tornect v0.1.0 (/w/apps/tornect) (*)
     /// The documentation pass's security review: with direct connections
     /// over the internet on, the defaults ask a public STUN server and the
     /// router (UPnP, NAT-PMP or PCP opens a port), so the front page, the
-    /// zipped README and this pre-release's notes do not say "no port
+    /// zipped README and the notes of slice.2 and slice.3 do not say "no port
     /// forwarding" (the slice.1 notes, of a build whose sessions all went
     /// over Tor, keep it). The review of the last fixes: nor "no port to
     /// forward", nor "no servers" or "without servers", in any case and
@@ -3298,6 +3298,7 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             "README.md",
             README,
             "packaging/release/NOTES-v0.1.0-slice.2.md",
+            "packaging/release/NOTES-v0.1.0-slice.3.md",
         ] {
             let text = fs::read_to_string(root.join(name)).unwrap();
             let text = text

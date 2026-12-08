@@ -866,6 +866,7 @@ mod tests {
         for notes in [
             "packaging/release/NOTES-v0.1.0-slice.1.md",
             "packaging/release/NOTES-v0.1.0-slice.2.md",
+            "packaging/release/NOTES-v0.1.0-slice.3.md",
         ] {
             assert!(
                 read(notes).contains(&format!("cargo-deny {CARGO_DENY_VERSION},")),
@@ -894,6 +895,7 @@ mod tests {
             "packaging/release/README-release.md",
             "packaging/release/NOTES-v0.1.0-slice.1.md",
             "packaging/release/NOTES-v0.1.0-slice.2.md",
+            "packaging/release/NOTES-v0.1.0-slice.3.md",
             "README.md",
         ] {
             // Sentences wrap in the files; compare with every run of white space as one space.
