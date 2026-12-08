@@ -843,6 +843,32 @@ impl SessionActivity for Ordered {
     }
 }
 
+/// The session questions of `inner`, each noted as `asked` in `order` when
+/// it is put to the person.
+struct AskedInOrder {
+    inner: Arc<ScriptedConsent>,
+    order: Arc<Ordered>,
+}
+
+impl crate::pairing::Consent for AskedInOrder {
+    fn pairing<'a>(
+        &'a self,
+        peer: &'a crate::pairing::PairingPeer,
+        sas: &'a str,
+    ) -> BoxFuture<'a, PairDecision> {
+        self.inner.pairing(peer, sas)
+    }
+
+    fn session<'a>(
+        &'a self,
+        peer: &'a crate::pairing::TrustedPeer,
+        req: &'a crate::pairing::SessionRequestSummary,
+    ) -> BoxFuture<'a, SessionDecision> {
+        self.order.order.lock().unwrap().push("asked".to_owned());
+        self.inner.session(peer, req)
+    }
+}
+
 /// Finding premortem-e2e-7: a viewer whose network vanished leaves its
 /// session live on the host until the idle timeout; its own device asking
 /// again (a fresh, signed `SESSION_REQUEST`) ends that session first, with
@@ -858,6 +884,10 @@ async fn a_devices_new_request_replaces_its_own_vanished_session() {
     let sink = Arc::new(Ordered::default());
     host.deps.sessions = sink.clone();
     host.deps.activity = sink.clone();
+    host.deps.consent = Arc::new(AskedInOrder {
+        inner: host.consent.clone(),
+        order: sink.clone(),
+    });
     let a = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
     let b = client_side(tmp_b.path(), host.identity.id(), [0x33; 32]);
     host.consent
@@ -913,7 +943,13 @@ async fn a_devices_new_request_replaces_its_own_vanished_session() {
         .iter()
         .position(|l| *l == format!("start {new_id}"))
         .expect("the new session started");
-    assert!(end_old < start_new, "{order:?}");
+    // Review of group r2-host-cli-1: the person is asked only once the old
+    // session's end (its media, indicator and services told to stop) ran.
+    let asked_new = order
+        .iter()
+        .rposition(|l| l == "asked")
+        .expect("the person was asked");
+    assert!(end_old < asked_new && asked_new < start_new, "{order:?}");
     assert_eq!(sink.live.snapshot()[0].session_id, new_id);
     match old.next_event(Duration::from_secs(5)).await {
         Ok(Some(SessionEvent::Bye { reason, .. })) => assert_eq!(reason, bye::REPLACED),
