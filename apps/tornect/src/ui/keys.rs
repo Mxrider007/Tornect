@@ -61,14 +61,56 @@ pub fn usb_for_physical_key(_: winit::keyboard::PhysicalKey) -> Option<u32> {
     None
 }
 
-/// Whether `key` is the layout's M, the chord's letter, whatever the
-/// modifiers and Caps Lock say.
+/// Whether `key` is the chord's M, whatever the modifiers and Caps Lock say
+/// ([`is_m_of`]).
 #[cfg(any(windows, target_os = "linux"))]
 #[must_use]
 pub fn is_m(key: &winit::event::KeyEvent) -> bool {
-    use winit::keyboard::Key;
+    use winit::keyboard::{Key, KeyCode, PhysicalKey};
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
-    matches!(key.key_without_modifiers(), Key::Character(c) if c.eq_ignore_ascii_case("m"))
+    let layout = match key.key_without_modifiers() {
+        Key::Character(c) => Some(c),
+        _ => None,
+    };
+    is_m_of(
+        layout.as_deref(),
+        key.physical_key == PhysicalKey::Code(KeyCode::KeyM),
+    )
+}
+
+/// The chord's M from what the active layout types on the key without
+/// modifiers (`layout`) and whether the key sits where a US keyboard has its
+/// M (`physical_m`). The layout's own M is the chord's, so a Latin layout
+/// whose M sits elsewhere (AZERTY) uses the key labelled M, and its physical
+/// M key (`,` there) is not the chord. A layout of another script has no M
+/// at all: there the physical M key is the chord's (app-ui-consent-4).
+#[must_use]
+pub fn is_m_of(layout: Option<&str>, physical_m: bool) -> bool {
+    let Some(text) = layout else {
+        return false;
+    };
+    text.eq_ignore_ascii_case("m")
+        || (physical_m
+            && !text.is_empty()
+            && text.chars().all(|c| c.is_alphabetic() && !is_latin(c)))
+}
+
+/// Whether `c` is in one of Unicode's Latin blocks (Basic Latin through
+/// Latin Extended-B, the IPA and phonetic extensions, Latin Extended
+/// Additional, -C, -D, -E, the Latin ligatures and the full-width Latin
+/// letters): a layout typing such a letter on the physical M key is a Latin
+/// layout, which has an M of its own.
+fn is_latin(c: char) -> bool {
+    matches!(c,
+        '\0'..='\u{02af}'
+        | '\u{1d00}'..='\u{1dbf}'
+        | '\u{1e00}'..='\u{1eff}'
+        | '\u{2c60}'..='\u{2c7f}'
+        | '\u{a720}'..='\u{a7ff}'
+        | '\u{ab30}'..='\u{ab6f}'
+        | '\u{fb00}'..='\u{fb06}'
+        | '\u{ff21}'..='\u{ff3a}'
+        | '\u{ff41}'..='\u{ff5a}')
 }
 
 /// Where winit gives no key without its modifiers: the physical M.
@@ -101,7 +143,7 @@ pub struct KeyInput {
     pub repeat: bool,
     /// winit's replay of a key held when the window got or lost the focus.
     pub synthetic: bool,
-    /// The layout's M.
+    /// The chord's M ([`is_m_of`]).
     pub is_m: bool,
 }
 
@@ -440,6 +482,29 @@ mod tests {
             "{routes:?}"
         );
         assert!(local);
+    }
+
+    /// The chord's M with a layout of another script is the physical M key
+    /// (Russian `ь`, Greek `μ`, Hebrew `צ`, Arabic `ة`, Korean `ㅡ`); a Latin
+    /// layout keeps its own M wherever it sits, and its physical M key that
+    /// types another character or another Latin letter is not the chord.
+    #[test]
+    fn the_chords_m_is_the_physical_m_only_on_a_layout_of_another_script() {
+        for other_script in ["ь", "Ь", "μ", "צ", "ة", "ㅡ", "ม"] {
+            assert!(is_m_of(Some(other_script), true), "{other_script}");
+            assert!(!is_m_of(Some(other_script), false), "{other_script}");
+        }
+        // The layout's M, wherever it sits (AZERTY's M is US `;`).
+        assert!(is_m_of(Some("m"), false));
+        assert!(is_m_of(Some("M"), true));
+        // A Latin layout's physical M key typing something else.
+        for latin in [",", "?", "z", "ñ", "ü", "µ", "1", ""] {
+            assert!(!is_m_of(Some(latin), true), "{latin:?}");
+        }
+        // A named key, a dead key, nothing: never the chord.
+        assert!(!is_m_of(None, true));
+        // Two characters on one key, one of them Latin: not the chord.
+        assert!(!is_m_of(Some("ьm"), true));
     }
 
     /// On this machine, through winit itself: each key's physical code goes
