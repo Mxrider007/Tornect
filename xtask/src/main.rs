@@ -1,6 +1,7 @@
 //! `cargo xtask <command>` — repository automation (`docs/PLAN.md` §D.5).
 //!
-//! * `verify`      — the AVX-512 guard (stable rustc, no target-cpu flags), plan sync, the polkit policy's `auth_self` check,
+//! * `verify`      — the toolchain pin (rustc and cargo are rust-toolchain.toml's release), the
+//!   AVX-512 guard (stable rustc, no target-cpu flags), plan sync, the polkit policy's `auth_self` check,
 //!   forbidden-dependency check, `cargo deny` (offline; the gate fails without
 //!   it), fmt check, clippy `-D warnings` on all targets, tests, docs
 //! * `lint-all`    — fmt check + clippy only
@@ -21,6 +22,7 @@ mod licences;
 mod polkit;
 mod pt;
 mod sha256;
+mod toolchain;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -579,6 +581,7 @@ fn require_cargo_deny(found: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 
 fn verify(root: &Path, extra: &[String]) -> anyhow::Result<()> {
     let no_tests = extra.iter().any(|a| a == "--no-tests");
+    toolchain::check(root)?;
     avx512::check(root)?;
     plan_sync(root)?;
     polkit::check_committed(root)?;
@@ -1032,6 +1035,276 @@ mod tests {
                 !set_by_cargo_run(name),
                 "{name} is a user setting, not cargo's"
             );
+        }
+    }
+
+    /// `(name, text)` of each job of a workflow: the lines under `jobs:` from one
+    /// two-space-indented `name:` line to the next.
+    fn workflow_jobs(text: &str) -> Vec<(String, String)> {
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        let mut in_jobs = false;
+        for line in text.lines() {
+            if !line.starts_with(' ') && !line.is_empty() && !line.starts_with('#') {
+                in_jobs = line == "jobs:";
+                continue;
+            }
+            if !in_jobs {
+                continue;
+            }
+            let head = line.strip_prefix("  ").filter(|l| {
+                !l.starts_with(' ') && !l.starts_with('#') && l.trim_end().ends_with(':')
+            });
+            if let Some(head) = head {
+                jobs.push((
+                    head.trim_end().trim_end_matches(':').to_owned(),
+                    String::new(),
+                ));
+            } else if let Some((_, body)) = jobs.last_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        jobs
+    }
+
+    /// A job's lines without its comment lines, the workflow's and the scripts'
+    /// alike: what the test below looks for must be in what runs.
+    fn without_comments(body: &str) -> String {
+        body.lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .flat_map(|l| [l, "\n"])
+            .collect()
+    }
+
+    /// The steps of a job's text ([`workflow_jobs`]), each from its `- ` line at
+    /// the steps' indentation to the next, named or not.
+    fn job_steps(body: &str) -> Vec<String> {
+        let mut steps: Vec<String> = Vec::new();
+        for line in body.lines() {
+            if line.starts_with("      - ") {
+                steps.push(String::new());
+            }
+            if let Some(step) = steps.last_mut() {
+                step.push_str(line);
+                step.push('\n');
+            }
+        }
+        steps
+    }
+
+    /// Item 4 of the compiler-pin review: every CI job prints the toolchain it
+    /// installed, a job without `cargo xtask verify` (whose first check is
+    /// `toolchain::check`) compares rustc's release with rust-toolchain.toml's
+    /// channel before it runs cargo, in a step whose own line fails the job when
+    /// they differ, and the gate runs the fake portal's tests with a `dbus-daemon`
+    /// and `TORNECT_FAKE_BUS`, so that they cannot skip. Comment lines count for
+    /// nothing (release-tooling-2 review).
+    #[test]
+    fn every_ci_job_prints_and_checks_its_toolchain() {
+        let root = workspace_root().unwrap();
+        let text = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        let jobs: Vec<(String, String)> = workflow_jobs(&text)
+            .into_iter()
+            .map(|(name, body)| (name, without_comments(&body)))
+            .collect();
+        let names: Vec<&str> = jobs.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"gate") && jobs.len() >= 4, "{names:?}");
+        for (name, body) in &jobs {
+            for needle in ["rustup --version", "rustc -vV"] {
+                assert!(
+                    body.contains(needle),
+                    "job {name} does not print `{needle}`"
+                );
+            }
+            let first_cargo = body
+                .lines()
+                .position(|l| l.trim_start().starts_with("cargo ") || l.contains("run: cargo "))
+                .unwrap_or_else(|| panic!("job {name} runs no cargo"));
+            let compared = body.lines().position(|l| {
+                l.contains("rustc -vV")
+                    && (l.contains("sed -n 's/^release: //p'") || l.contains("'^release: (.*)$'"))
+            });
+            if body.contains("run: cargo xtask verify") {
+                continue;
+            }
+            let compared =
+                compared.unwrap_or_else(|| panic!("job {name} does not compare rustc's release"));
+            assert!(
+                compared < first_cargo,
+                "job {name} runs cargo before it checks the compiler"
+            );
+            // The step that reads rustc's release fails the job when it is not the pin: a
+            // line of its own, the whole line, so that an `|| true` after it does not pass.
+            let step = job_steps(body)
+                .into_iter()
+                .find(|s| s.contains("sed -n 's/^release: //p'") || s.contains("'^release: (.*)$'"))
+                .unwrap_or_default();
+            assert!(
+                step.lines().map(str::trim).any(|l| {
+                    l == "test \"$release\" = \"$pin\""
+                        || (l.starts_with("if (-not $pin -or $release -cne $pin) { throw \"")
+                            && l.ends_with("\" }"))
+                }),
+                "job {name} does not fail on a different release"
+            );
+            assert!(
+                body.contains("rust-toolchain.toml -Pattern '^channel = \"(.*)\"$'")
+                    || body
+                        .contains("sed -n 's/^channel = \"\\(.*\\)\"$/\\1/p' rust-toolchain.toml"),
+                "job {name} does not read the pin from rust-toolchain.toml"
+            );
+        }
+        let gate = &jobs.iter().find(|(n, _)| n == "gate").unwrap().1;
+        let install = gate
+            .lines()
+            .find(|l| l.contains("apt-get install"))
+            .expect("the gate installs system packages");
+        assert!(
+            install.split_whitespace().any(|w| w == "dbus-daemon"),
+            "{install}"
+        );
+        let verify = gate
+            .split("- name: ")
+            .find(|step| step.starts_with("cargo xtask verify\n"))
+            .expect("the gate's verify step");
+        assert!(
+            verify.contains("TORNECT_FAKE_BUS: \"1\"")
+                && verify.contains("run: cargo xtask verify"),
+            "{verify}"
+        );
+        // The switch the gate sets is the one the fake bus reads.
+        let fake_bus =
+            std::fs::read_to_string(root.join("crates/tornect-capture/src/wayland/fake_bus.rs"))
+                .unwrap();
+        assert!(fake_bus.contains("\"TORNECT_FAKE_BUS\""));
+    }
+
+    /// The variable that names the child test [`with_rustc_1_96_0`] started; a child test
+    /// started any other way (`cargo test -- --ignored`) returns at once.
+    #[cfg(unix)]
+    const PIN_CHILD: &str = "TORNECT_XTASK_PIN_CHILD";
+
+    /// `rustc -vV` of Rust 1.96.0, one of the releases with the miscompilation 1.96.1 fixes, as
+    /// rustup's 1.96.0 prints it. Anything else fails, so no cargo build can run with it.
+    #[cfg(unix)]
+    const RUSTC_1_96_0: &str = r#"#!/bin/sh
+if [ "$1" = "-vV" ]; then
+  cat <<'EOF'
+rustc 1.96.0 (ac68faa20 2026-05-25)
+binary: rustc
+commit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96
+commit-date: 2026-05-25
+host: x86_64-unknown-linux-gnu
+release: 1.96.0
+LLVM version: 22.1.2
+EOF
+  exit 0
+fi
+echo "this rustc answers -vV only" >&2
+exit 1
+"#;
+
+    /// Runs the ignored test `child` of this test binary in a child process whose `rustc`, first
+    /// on `PATH` (RUSTC and RUSTC_WRAPPER unset), is [`RUSTC_1_96_0`], with `env` added: the
+    /// compiler a `RUSTUP_TOOLCHAIN=1.96.0` or a `rustc` earlier on `PATH` would give the gate
+    /// and dist, without that toolchain installed. Returns the child's [`child_result`] (`ok`, or
+    /// `err: ` and the error on one line) and its whole stdout.
+    #[cfg(unix)]
+    pub(crate) fn with_rustc_1_96_0(child: &str, env: &[(&str, &str)]) -> (String, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = dist::tests::TempTree::new("rustc-1.96.0");
+        let rustc = tree.0.join("rustc");
+        std::fs::write(&rustc, RUSTC_1_96_0).unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(tree.0.clone()).chain(std::env::split_paths(&path));
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                child,
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("RUSTC")
+            .env_remove("RUSTC_WRAPPER")
+            .env(PIN_CHILD, child)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{child}: {}\n{stdout}\n{stderr}",
+            out.status
+        );
+        let result = stdout
+            .split("XTASK-CHILD-RESULT ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| panic!("{child} printed no result:\n{stdout}\n{stderr}"))
+            .to_owned();
+        (result, stdout)
+    }
+
+    /// Whether this process is the child [`with_rustc_1_96_0`] started to run `name`.
+    #[cfg(unix)]
+    pub(crate) fn is_pin_child(name: &str) -> bool {
+        std::env::var(PIN_CHILD).is_ok_and(|v| v == name)
+    }
+
+    /// Prints a child's result for [`with_rustc_1_96_0`], the error on one line.
+    #[cfg(unix)]
+    pub(crate) fn child_result(result: anyhow::Result<()>) {
+        let line = match result {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => format!("err: {e:#}").replace('\n', " | "),
+        };
+        println!("XTASK-CHILD-RESULT {line}");
+    }
+
+    /// The child's result is `toolchain::check`'s refusal of the 1.96.0 rustc.
+    #[cfg(unix)]
+    pub(crate) fn assert_refused_by_the_pin(result: &str) {
+        assert!(
+            result.starts_with(
+                "err: this run's Rust toolchain is not the one rust-toolchain.toml pins"
+            ),
+            "{result}"
+        );
+        assert!(
+            result
+                .contains("rustc reports release `1.96.0` (`rustc 1.96.0 (ac68faa20 2026-05-25)`)"),
+            "{result}"
+        );
+    }
+
+    /// release-tooling-2 (QA): the gate refuses a compiler other than the pinned one before any
+    /// of its steps. `verify` itself runs in a child process whose `rustc` reports 1.96.0 (what
+    /// `RUSTUP_TOOLCHAIN=1.96.0 cargo xtask verify` would probe). RUSTC_BOOTSTRAP makes the
+    /// AVX-512 guard refuse as well, so a `verify` without the pin check, or with it after the
+    /// guard, stops at the guard with the guard's error instead of running a gate step.
+    #[cfg(unix)]
+    #[test]
+    fn verify_stops_first_at_the_toolchain_pin() {
+        let (result, stdout) =
+            with_rustc_1_96_0("tests::verify_child", &[("RUSTC_BOOTSTRAP", "1")]);
+        assert_refused_by_the_pin(&result);
+        assert!(!stdout.contains("==> "), "a gate step ran:\n{stdout}");
+    }
+
+    /// The child half of `verify_stops_first_at_the_toolchain_pin`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by verify_stops_first_at_the_toolchain_pin in a child process"]
+    fn verify_child() {
+        if is_pin_child("tests::verify_child") {
+            child_result(verify(
+                &workspace_root().unwrap(),
+                &["--no-tests".to_owned()],
+            ));
         }
     }
 }

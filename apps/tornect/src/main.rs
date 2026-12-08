@@ -1131,19 +1131,33 @@ fn id_json(
 }
 
 /// Why `tornect rotate-id` refuses beside a running host: the window or
-/// `tornect host` holds the unattended store, which the rotation wipes first.
-const ROTATE_NEEDS_TORNECT_CLOSED: &str = "a running Tornect holds unattended access here; close \
+/// `tornect host` serves this home (it holds the host lock, and with its
+/// store the unattended store, which the rotation wipes first).
+const ROTATE_NEEDS_TORNECT_CLOSED: &str = "a running Tornect is hosting from this home; close \
      its window (or press Ctrl-C in its terminal) and run tornect rotate-id --yes again, or use \
      Rotate ID in the window's Settings, Security";
 
-fn cmd_rotate_id(paths: &Paths, yes: bool) -> anyhow::Result<()> {
-    if !yes {
-        eprintln!(
-            "This generates a NEW Tornect ID. Every paired device and unattended grant \
-             stops working until re-paired. Re-run with --yes to confirm."
-        );
-        std::process::exit(2);
-    }
+/// `tornect rotate-id --yes` up to the rotation itself (audit app-cli-host-7).
+/// It takes the host lock and holds it to the end: a host that runs here,
+/// with or without its unattended store (M1-46), holds that lock, so the
+/// command refuses beside it; and a host started while the command runs
+/// cannot take it, so it refuses to start ("another `tornect host` is already
+/// running") rather than serve an ID that is being replaced. Holding the lock
+/// is what makes the check hold right up to the rotation: no host can start
+/// between the check and the rotation. `before_rotation` runs last thing
+/// before it (tests start a host there).
+fn rotate_id_unless_hosting(
+    paths: &Paths,
+    before_rotation: impl FnOnce(),
+) -> anyhow::Result<rotate::Rotated> {
+    paths.ensure().context("creating Tornect directories")?;
+    let _hosting = match host::HostLock::acquire(paths) {
+        Ok(lock) => lock,
+        Err(_) if host::HostLock::holder(paths).is_some() => {
+            anyhow::bail!(ROTATE_NEEDS_TORNECT_CLOSED)
+        }
+        Err(e) => return Err(e),
+    };
     // Everything unattended is wiped through the guard, opened as the offline
     // command line opens it: refused while a host holds the store.
     let ctx = match unattended::offline_context(paths) {
@@ -1168,13 +1182,25 @@ fn cmd_rotate_id(paths: &Paths, yes: bool) -> anyhow::Result<()> {
     } else {
         None
     };
-    let rotated = rotate::rotate_id(
+    before_rotation();
+    rotate::rotate_id(
         paths,
         &ctx.guard,
         tornect_core::session_log::Actor::Cli,
         &store,
         saved.as_ref(),
-    )?;
+    )
+}
+
+fn cmd_rotate_id(paths: &Paths, yes: bool) -> anyhow::Result<()> {
+    if !yes {
+        eprintln!(
+            "This generates a NEW Tornect ID. Every paired device and unattended grant \
+             stops working until re-paired. Re-run with --yes to confirm."
+        );
+        std::process::exit(2);
+    }
+    let rotated = rotate_id_unless_hosting(paths, || {})?;
     if rotated.grants > 0 {
         eprintln!("removed unattended access for {} device(s)", rotated.grants);
     }

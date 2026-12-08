@@ -2243,7 +2243,8 @@ mod tests {
                         walk(&path, out);
                     } else if !matches!(
                         path.file_name().and_then(|n| n.to_str()),
-                        Some("sessions.log" | "unattended.bin")
+                        // the log's writers lock `sessions.log.lock`
+                        Some("sessions.log" | "sessions.log.lock" | "unattended.bin")
                     ) {
                         out.push((path.clone(), std::fs::read(&path).unwrap()));
                     }

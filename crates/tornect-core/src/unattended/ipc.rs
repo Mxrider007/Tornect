@@ -145,8 +145,10 @@ pub struct IpcRequest {
     pub op: IpcOp,
 }
 
-/// The host's answer.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+/// The host's answer. `Debug` shows the payload's length only: an `On` answer
+/// carries the encoded stop card and a `RegStart` answer the registration
+/// transaction, as plain bytes (audit platform-linux-ipc-5).
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct IpcResponse {
     /// Echo of the request id.
@@ -165,6 +167,30 @@ pub struct IpcResponse {
     #[n(4)]
     #[cbor(with = "minicbor::bytes")]
     pub payload: Option<Vec<u8>>,
+}
+
+/// How a `Debug` shows bytes it must not print: their count.
+struct ByteCount(usize);
+
+impl fmt::Debug for ByteCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0)
+    }
+}
+
+impl fmt::Debug for IpcResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpcResponse")
+            .field("id", &self.id)
+            .field("ok", &self.ok)
+            .field("code", &self.code)
+            .field("detail", &self.detail)
+            .field(
+                "payload",
+                &self.payload.as_ref().map(|p| ByteCount(p.len())),
+            )
+            .finish()
+    }
 }
 
 impl IpcResponse {
@@ -2012,6 +2038,95 @@ mod tests {
             format!("{:?}", IpcOp::Pause { until: 7 }),
             "Pause { until: 7 }"
         );
+    }
+
+    /// platform-linux-ipc-5: no `Debug` of an IPC type that can carry a
+    /// secret shows it, in any of the forms a log line can ask for (`{:?}`,
+    /// `{:#?}`, `{:x?}`). The response's payload carries the encoded stop
+    /// card (`On`) and the registration transaction (`RegStart`) as plain
+    /// bytes, which the derived `Debug` printed one by one; it shows the
+    /// payload's length only. The request, its secret-carrying ops, both
+    /// payloads and the response are each checked with their own marker
+    /// bytes (a run of one value, so no field name can match by chance).
+    #[test]
+    fn no_debug_output_of_an_ipc_type_shows_a_secret() {
+        // 0xab stop code · 0xc5 reg_response · 0xd7 reg_txn · 0xe9 reg_request / upload,
+        // as Debug shows a run of them in decimal and in hex.
+        let markers = [
+            "171,171", "197,197", "215,215", "233,233", "ab,ab", "c5,c5", "d7,d7", "e9,e9",
+        ];
+        let assert_clean = |what: &str, value: &dyn fmt::Debug| {
+            for shown in [
+                format!("{value:?}"),
+                format!("{value:#?}"),
+                format!("{value:x?}"),
+                format!("{value:#X?}"),
+            ] {
+                let packed: String = shown
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_lowercase();
+                for m in markers {
+                    assert!(!packed.contains(m), "{what} shows {m}: {shown}");
+                }
+            }
+        };
+        let card = MasterOnPayload {
+            stop_code: [0xab; 16],
+        };
+        let start = RegStartPayload {
+            reg_response: [0xc5; 64],
+            reg_txn: [0xd7; 16],
+        };
+        assert_clean("the stop card", &card);
+        assert_clean("the registration start", &start);
+        for (what, payload) in [
+            ("the stop card's response", minicbor::to_vec(&card).unwrap()),
+            (
+                "the registration start's response",
+                minicbor::to_vec(&start).unwrap(),
+            ),
+        ] {
+            let len = payload.len();
+            let resp = IpcResponse::ok_with(4, payload);
+            assert_clean(what, &resp);
+            assert_eq!(
+                format!("{resp:?}"),
+                format!(
+                    "IpcResponse {{ id: 4, ok: true, code: 0, detail: None, \
+                     payload: Some(<{len} bytes>) }}"
+                )
+            );
+        }
+        // what carries no secret reads as before
+        assert_eq!(
+            format!("{:?}", IpcResponse::fail(5, codes::G_NO_TXN, "no txn")),
+            format!(
+                "IpcResponse {{ id: 5, ok: false, code: {}, detail: Some(\"no txn\"), \
+                 payload: None }}",
+                codes::G_NO_TXN
+            )
+        );
+        for op in [
+            IpcOp::RegStart {
+                device: dev(7),
+                reg_request: [0xe9; 32],
+                raise: true,
+                generated: true,
+            },
+            IpcOp::RegFinish {
+                device: dev(8),
+                reg_txn: [0xd7; 16],
+                upload: [0xe9; UPLOAD_LEN],
+                preset: 0,
+                options: GrantOptions::default(),
+                generated: true,
+            },
+        ] {
+            let what = op.name();
+            assert_clean(what, &IpcRequest { id: 6, op });
+        }
     }
 
     #[test]

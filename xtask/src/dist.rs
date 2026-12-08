@@ -46,13 +46,22 @@ const LLVM_MINGW_ASSET_SHA256: &str =
 /// The first line of that release's `x86_64-w64-mingw32-clang --version`.
 const LLVM_MINGW_CLANG: &str = "clang version 23.1.1 \
      (https://github.com/llvm/llvm-project.git 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)";
-/// Its static parts that end up inside `tornect.exe`; BUILD-INFO.txt records their hashes.
-const LLVM_MINGW_LINKED: [&str; 5] = [
+/// Its static files that the link of `tornect.exe` names, so that their code can end up inside
+/// it: the start files and libraries rustc's gnullvm link line passes through llvm-mingw's clang
+/// (seen with `-###` on 2026-12-07; the DLL import libraries are left out), with compiler-rt's
+/// builtins, whose directory is clang's major version (pinned exactly by [`LLVM_MINGW_CLANG`]),
+/// and the `-l:libc++.a` of `.cargo/config.toml`. dist hashes each one and BUILD-INFO.txt
+/// records the hashes.
+const LLVM_MINGW_LINKED: [&str; 9] = [
     "x86_64-w64-mingw32/lib/crt2.o",
+    "x86_64-w64-mingw32/lib/crtbegin.o",
+    "x86_64-w64-mingw32/lib/crtend.o",
     "x86_64-w64-mingw32/lib/libc++.a",
     "x86_64-w64-mingw32/lib/libmingw32.a",
     "x86_64-w64-mingw32/lib/libmingwex.a",
+    "x86_64-w64-mingw32/lib/libmsvcrt.a",
     "x86_64-w64-mingw32/lib/libunwind.a",
+    "lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
 ];
 
 /// What the Linux executable may load: glibc, and the GCC runtime OpenH264's
@@ -201,11 +210,17 @@ pub fn dist(root: &Path, args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// [`preflight`] with this process's environment and cargo home, then the
-/// AVX-512 guard ([`crate::avx512::check`], the precondition of deny.toml's
+/// The toolchain pin first ([`crate::toolchain::check`]: rustc and cargo are
+/// the release `rust-toolchain.toml` names), then [`preflight`] with this
+/// process's environment and cargo home, and the AVX-512 guard
+/// ([`crate::avx512::check`], the precondition of deny.toml's
 /// RUSTSEC-2026-0620 ignore): what dist refuses before it fetches or builds
-/// anything, and again at the start of each platform's [`build`].
+/// anything, and again at the start of each platform's [`build`]. The pin
+/// comes first so that no other refusal can hide a wrong compiler, and so
+/// that a test can see it refuse in any checkout (one inside another is
+/// refused by `preflight` for the outer cargo configuration).
 fn release_preflight(root: &Path) -> anyhow::Result<()> {
+    crate::toolchain::check(root)?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     preflight(root, &env, crate::cargo_home().as_deref())?;
     crate::avx512::check(root)
@@ -216,8 +231,9 @@ fn release_preflight(root: &Path) -> anyhow::Result<()> {
 /// else `~/.cargo`): anything that would change the release build behind
 /// BUILD-INFO.txt, which records Cargo.toml's `[profile.release]`, dist's
 /// rustflags and `.cargo/config.toml`, and builds with the compiler it records
-/// (audit findings B30, supply-chain-release-2). Pure but for reading those
-/// files; [`release_preflight`] gives it the process's environment.
+/// (audit findings B30, supply-chain-release-2), and a `RUSTUP_TOOLCHAIN` that
+/// does not name `root/rust-toolchain.toml`'s release. Pure but for reading
+/// those files; [`release_preflight`] gives it the process's environment.
 fn preflight(
     root: &Path,
     env: &[(String, String)],
@@ -240,7 +256,15 @@ fn preflight(
          supply-chain-release-2). Unset them",
         flags.join(", ")
     );
-    let hazards = crate::avx512::release_env_hazards(env);
+    let mut hazards = crate::avx512::release_env_hazards(env);
+    // A `+toolchain` argument, a `rustup override` or the variable itself reach dist as
+    // RUSTUP_TOOLCHAIN; [`release_preflight`] has compared the compiler's own release first.
+    let channel = crate::toolchain::pinned_channel(root)?;
+    let rustup = env
+        .iter()
+        .find(|(name, _)| name == "RUSTUP_TOOLCHAIN")
+        .map(|(_, value)| value.as_str());
+    hazards.extend(crate::toolchain::rustup_problem(&channel, rustup));
     ensure!(
         hazards.is_empty(),
         "a release builds with the rust-toolchain.toml toolchain, not another compiler:\n  {}",
@@ -764,6 +788,11 @@ impl LlvmMingw {
             Some(dir) => PathBuf::from(dir),
             None => home_dir()?.join(".local").join("opt").join(LLVM_MINGW_DIR),
         };
+        Self::at(root)
+    }
+
+    /// [`LlvmMingw::find`] once the directory is known.
+    fn at(root: PathBuf) -> anyhow::Result<Self> {
         let clang = root.join("bin").join("x86_64-w64-mingw32-clang");
         ensure!(
             clang.is_file(),
@@ -771,6 +800,7 @@ impl LlvmMingw {
              (docs/research/slice.md §1)",
             root.display()
         );
+        no_rust_tools(&root.join("bin"))?;
         let version = capture(Command::new(&clang).arg("--version"))?;
         let first = version.lines().next().unwrap_or_default().trim();
         ensure!(
@@ -800,6 +830,44 @@ impl LlvmMingw {
             linked,
         })
     }
+
+    /// `PATH` for the Windows build: llvm-mingw's `bin` first, then `path`
+    /// (this process's), checked again here because the build starts long
+    /// after [`LlvmMingw::find`] (see [`RUST_TOOLS`]).
+    fn build_path(&self, path: &std::ffi::OsStr) -> anyhow::Result<std::ffi::OsString> {
+        let bin = self.root.join("bin");
+        no_rust_tools(&bin)?;
+        let dirs = std::iter::once(bin).chain(std::env::split_paths(path));
+        Ok(std::env::join_paths(dirs)?)
+    }
+}
+
+/// What a cargo build looks up on `PATH` to compile Rust: `rustc` and
+/// `rustdoc` (cargo runs the first one on `PATH`, or the toolchain's own when
+/// that first one is rustup's proxy) and `cargo`. The Windows build puts
+/// llvm-mingw's `bin` before the `PATH` on which [`crate::toolchain::check`]
+/// and [`Tools::probe`] found rustc, so one of these there would compile
+/// `tornect.exe` unprobed and unrecorded (security review of
+/// release-tooling-2). The pinned release ships none of them.
+const RUST_TOOLS: [&str; 3] = ["cargo", "rustc", "rustdoc"];
+
+/// Refuses an llvm-mingw `bin` directory that holds one of [`RUST_TOOLS`]
+/// (a link to one too).
+fn no_rust_tools(bin: &Path) -> anyhow::Result<()> {
+    let found: Vec<&str> = RUST_TOOLS
+        .into_iter()
+        .filter(|tool| bin.join(tool).symlink_metadata().is_ok())
+        .collect();
+    ensure!(
+        found.is_empty(),
+        "{} holds {}: the Windows build puts that directory first on PATH, so cargo would compile \
+         tornect.exe with it instead of the toolchain dist checked. llvm-mingw \
+         {LLVM_MINGW_RELEASE} ships no Rust tools: remove them, or set LLVM_MINGW to an \
+         unmodified copy",
+        bin.display(),
+        found.join(", ")
+    );
+    Ok(())
 }
 
 fn home_dir() -> anyhow::Result<PathBuf> {
@@ -1094,8 +1162,7 @@ fn build(root: &Path, out: &Path, platform: Platform, tools: &Tools) -> anyhow::
             .as_ref()
             .context("llvm-mingw was probed for a Windows build")?;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(mingw.root.join("bin")).chain(std::env::split_paths(&path));
-        cmd.env("PATH", std::env::join_paths(dirs)?);
+        cmd.env("PATH", mingw.build_path(&path)?);
     }
     // JSON messages on stdout (diagnostics stay rendered on stderr): the AVX-512 check below reads
     // what this very build compiled, fresh units included.
@@ -1653,19 +1720,8 @@ fn build_info(b: &BuildInfo<'_>) -> anyhow::Result<String> {
     let _ = writeln!(s, "  cargo         {}", b.tools.cargo.trim());
     if p.is_windows() {
         let mingw = b.tools.mingw.as_ref().context("llvm-mingw was probed")?;
-        let _ = writeln!(
-            s,
-            "  C/C++, link   llvm-mingw {LLVM_MINGW_RELEASE} (UCRT, ubuntu-22.04-x86_64 build): \
-             {LLVM_MINGW_CLANG}"
-        );
-        let _ = writeln!(
-            s,
-            "                release asset sha256 {LLVM_MINGW_ASSET_SHA256} (the pin in \
-             docs/DEPENDENCIES.md)"
-        );
-        let _ = writeln!(s, "                linked into the executable:");
-        for (rel, hash) in &mingw.linked {
-            let _ = writeln!(s, "                  {hash}  {rel}");
+        for line in mingw_lines(&mingw.linked) {
+            let _ = writeln!(s, "{line}");
         }
     } else {
         let _ = writeln!(
@@ -1697,6 +1753,27 @@ fn build_info(b: &BuildInfo<'_>) -> anyhow::Result<String> {
         let _ = writeln!(s, "  {hash}  {file}");
     }
     Ok(s)
+}
+
+/// BUILD-INFO.txt's llvm-mingw lines of a Windows zip; `linked` is
+/// [`LlvmMingw::linked`].
+fn mingw_lines(linked: &[(&str, String)]) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "  C/C++, link   llvm-mingw {LLVM_MINGW_RELEASE} (UCRT, ubuntu-22.04-x86_64 build): \
+             {LLVM_MINGW_CLANG}"
+        ),
+        format!(
+            "                release asset sha256 {LLVM_MINGW_ASSET_SHA256}: the pin's name in \
+             docs/DEPENDENCIES.md, not checked by dist, which checks clang's version line above \
+             and hashes the files below"
+        ),
+        "                static files the link names, hashed by dist:".to_owned(),
+    ];
+    for (rel, hash) in linked {
+        lines.push(format!("                  {hash}  {rel}"));
+    }
+    lines
 }
 
 /// `YYYY-MM-DD HH:MM:SS` for seconds since the epoch (UTC).
@@ -1744,7 +1821,7 @@ fn capture(cmd: &mut Command) -> anyhow::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The inverted feature tree of the release graph as `cargo tree` printed
@@ -2201,10 +2278,10 @@ tornect v0.1.0 (/w/apps/tornect) (*)
     /// A new directory under the temporary directory, removed when dropped,
     /// so a failing test leaves nothing behind. `create_dir` refuses a name
     /// that is already there instead of reusing it.
-    struct TempTree(PathBuf);
+    pub(crate) struct TempTree(pub(crate) PathBuf);
 
     impl TempTree {
-        fn new(label: &str) -> Self {
+        pub(crate) fn new(label: &str) -> Self {
             let nanos = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
@@ -2396,6 +2473,9 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
         let committed = crate::workspace_root().unwrap().join(".cargo/config.toml");
         fs::copy(committed, root.join(".cargo/config.toml")).unwrap();
+        let toolchain = crate::workspace_root().unwrap().join("rust-toolchain.toml");
+        fs::copy(toolchain, root.join("rust-toolchain.toml")).unwrap();
+        let pinned = crate::toolchain::pinned_channel(&root).unwrap();
         let clean = vars(&[
             ("PATH", "/bin"),
             ("CARGO_BUILD_JOBS", "8"),
@@ -2407,20 +2487,31 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         // this tree's files count.
         let names =
             [base.clone(), base.canonicalize().unwrap()].map(|b| b.to_string_lossy().into_owned());
-        match preflight(&root, &clean, Some(&home)) {
-            Ok(()) => {}
-            Err(e) => {
-                let e = format!("{e:#}");
-                assert!(e.starts_with("a cargo configuration file "), "{e}");
-                assert!(
-                    !e.lines().skip(1).any(|l| {
-                        let l = l.trim();
-                        l.starts_with('$')
-                            || l.starts_with(".cargo/")
-                            || names.iter().any(|n| l.contains(n.as_str()))
-                    }),
-                    "{e}"
-                );
+        // rustup sets RUSTUP_TOOLCHAIN to the full name of the toolchain the file selects.
+        let mut by_rustup = clean.clone();
+        by_rustup.push((
+            "RUSTUP_TOOLCHAIN".to_owned(),
+            format!("{pinned}-x86_64-unknown-linux-gnu"),
+        ));
+        for result in [
+            preflight(&root, &clean, Some(&home)),
+            preflight(&root, &by_rustup, Some(&home)),
+        ] {
+            match result {
+                Ok(()) => {}
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    assert!(e.starts_with("a cargo configuration file "), "{e}");
+                    assert!(
+                        !e.lines().skip(1).any(|l| {
+                            let l = l.trim();
+                            l.starts_with('$')
+                                || l.starts_with(".cargo/")
+                                || names.iter().any(|n| l.contains(n.as_str()))
+                        }),
+                        "{e}"
+                    );
+                }
             }
         }
         let refused = |env: &[(String, String)], needle: &str| {
@@ -2440,6 +2531,17 @@ tornect v0.1.0 (/w/apps/tornect) (*)
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS set: ",
             ),
             ("RUSTC", "/o/rustc", "RUSTC=/o/rustc would build"),
+            // A `+1.96.0` argument or `RUSTUP_TOOLCHAIN=1.96.0` reaches xtask as rustup's full name.
+            (
+                "RUSTUP_TOOLCHAIN",
+                "1.96.0-x86_64-unknown-linux-gnu",
+                "RUSTUP_TOOLCHAIN=1.96.0-x86_64-unknown-linux-gnu selects a toolchain other than",
+            ),
+            (
+                "RUSTUP_TOOLCHAIN",
+                "stable",
+                "RUSTUP_TOOLCHAIN=stable selects a toolchain other than",
+            ),
         ] {
             let mut env = clean.clone();
             env.push((name.to_owned(), value.to_owned()));
@@ -2467,6 +2569,62 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         fs::remove_file(&user).unwrap();
     }
 
+    /// release-tooling-2 (QA): the refusals dist makes before it fetches
+    /// anything and before each build hold rustc to the pin, first:
+    /// `release_preflight` itself, in a child process whose `rustc` reports
+    /// 1.96.0, stops at the toolchain check. Without that call, or with it
+    /// after `preflight`, the child ends without it, or (in a checkout inside
+    /// another) at `preflight`'s refusal of the outer cargo configuration.
+    #[cfg(unix)]
+    #[test]
+    fn release_preflight_stops_first_at_the_toolchain_pin() {
+        let (result, _) =
+            crate::tests::with_rustc_1_96_0("dist::tests::release_preflight_child", &[]);
+        crate::tests::assert_refused_by_the_pin(&result);
+    }
+
+    /// The child half of `release_preflight_stops_first_at_the_toolchain_pin`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by release_preflight_stops_first_at_the_toolchain_pin in a child process"]
+    fn release_preflight_child() {
+        if crate::tests::is_pin_child("dist::tests::release_preflight_child") {
+            crate::tests::child_result(release_preflight(&crate::workspace_root().unwrap()));
+        }
+    }
+
+    /// Security review of release-tooling-2: the Windows build puts llvm-mingw's
+    /// `bin` first on PATH, ahead of the rustc the toolchain check probed, so a
+    /// Rust tool there is refused when dist finds llvm-mingw and again when it
+    /// builds the PATH of the Windows build.
+    #[test]
+    fn llvm_mingw_bin_may_hold_no_rust_tool() {
+        let tree = TempTree::new("mingw-bin");
+        let bin = tree.0.join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("x86_64-w64-mingw32-clang"), "").unwrap();
+        let mingw = LlvmMingw {
+            root: tree.0.clone(),
+            strip: String::new(),
+            linked: Vec::new(),
+        };
+        let path = std::env::join_paths(["/usr/local/bin", "/usr/bin"]).unwrap();
+        let built = mingw.build_path(&path).unwrap();
+        assert_eq!(
+            std::env::split_paths(&built).collect::<Vec<_>>(),
+            [bin.clone(), "/usr/local/bin".into(), "/usr/bin".into()]
+        );
+        for tool in RUST_TOOLS {
+            fs::write(bin.join(tool), "").unwrap();
+            let found = LlvmMingw::at(tree.0.clone()).err().unwrap();
+            let again = mingw.build_path(&path).unwrap_err();
+            for err in [format!("{found:#}"), format!("{again:#}")] {
+                assert!(err.contains(&format!("holds {tool}: ")), "{tool}: {err}");
+            }
+            fs::remove_file(bin.join(tool)).unwrap();
+        }
+    }
+
     /// cargo joins these after `.cargo/config.toml`'s; a `RUSTFLAGS` variable
     /// would replace those instead and drop `+crt-static`.
     #[test]
@@ -2489,6 +2647,51 @@ tornect v0.1.0 (/w/apps/tornect) (*)
             "-C".to_owned(),
             "link-arg=-Wl,--no-insert-timestamp".to_owned()
         ]));
+    }
+
+    /// BUILD-INFO.txt says which llvm-mingw hashes dist checked: the release
+    /// asset's is the pin's name only (dist never sees the archive), and the
+    /// static files the gnullvm link line names, compiler-rt's builtins among
+    /// them, are hashed here (release-tooling-2, item 2).
+    #[test]
+    fn the_llvm_mingw_lines_say_what_was_hashed() {
+        // The static inputs of `rustc --target x86_64-pc-windows-gnullvm` through
+        // llvm-mingw's clang (its `-###` link line, 2026-12-07), and the
+        // `-l:libc++.a` of .cargo/config.toml; the DLL import libraries are
+        // left out.
+        for rel in [
+            "x86_64-w64-mingw32/lib/crt2.o",
+            "x86_64-w64-mingw32/lib/crtbegin.o",
+            "x86_64-w64-mingw32/lib/crtend.o",
+            "x86_64-w64-mingw32/lib/libc++.a",
+            "x86_64-w64-mingw32/lib/libmingw32.a",
+            "x86_64-w64-mingw32/lib/libmingwex.a",
+            "x86_64-w64-mingw32/lib/libmsvcrt.a",
+            "x86_64-w64-mingw32/lib/libunwind.a",
+            "lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+        ] {
+            assert!(LLVM_MINGW_LINKED.contains(&rel), "{rel} is not hashed");
+        }
+        let linked: Vec<(&str, String)> = LLVM_MINGW_LINKED
+            .iter()
+            .enumerate()
+            .map(|(i, rel)| (*rel, format!("{i:064x}")))
+            .collect();
+        let lines = mingw_lines(&linked);
+        let asset = lines
+            .iter()
+            .find(|l| l.contains(LLVM_MINGW_ASSET_SHA256))
+            .unwrap();
+        assert!(asset.contains("not checked by dist"), "{asset}");
+        for (rel, hash) in &linked {
+            let line = format!("                  {hash}  {rel}");
+            assert!(lines.contains(&line), "{line} missing: {lines:#?}");
+        }
+        let head = lines
+            .iter()
+            .position(|l| l.contains("hashed by dist"))
+            .unwrap();
+        assert_eq!(lines.len(), head + 1 + linked.len(), "{lines:#?}");
     }
 
     /// The toolchain pin here is the one the docs record.
