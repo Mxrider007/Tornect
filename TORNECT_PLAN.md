@@ -197,10 +197,14 @@ deleting their setup pain (pairing PINs on a web UI, port forwarding, VPNs).
    portal call it asks GNOME's `org.gnome.ScreenSaver` `GetActive` (no auto-start, at most 2 s),
    which is true while the lock screen is up, and GNOME puts it up when the screen blanks for
    idleness even with automatic lock off (read in gnome-shell's sources). A locked or blanked host refuses the media `Bind` with
-   reason 9 (`HOST_LOCKED`, "locked or asleep"), makes no portal call and keeps its grant; a
-   screen-sharing dialog nobody answered ends with reason 10 (`NOT_ANSWERED`). The unattended
-   gate does not read the lock yet: `HOST_NOT_READY{locked}` is not sent, so a grant holder is
-   accepted and refused at the media bind. Desktops without `org.gnome.ScreenSaver` (KDE,
+   the media reason 9 (`tornect_proto::reason::HOST_LOCKED`, "locked or asleep"); when it is
+   locked before the start it makes no portal call and keeps its grant, and a start during which
+   the screen locks is told the same way and loses its grant, as any refused start; a
+   screen-sharing dialog nobody answered ends with the media reason 10 (`NOT_ANSWERED`). A session
+   already sharing when the screen locks or blanks ends as the media reason `CAPTURE_FAILED` (2),
+   and `BYE{HOST_LOCKED}` is not sent either. The unattended gate does not read the lock yet
+   (the readiness check behind `HOST_NOT_READY` cause 3): `HOST_NOT_READY{locked}` is not sent, so a grant holder is accepted and
+   refused at the media bind. Desktops without `org.gnome.ScreenSaver` (KDE,
    wlroots) are not detected. The live behaviour: NEEDS-DEVICE(gnome-wayland).
 
 ---
@@ -1856,8 +1860,10 @@ within 2 s** ⇒ master off (persisted) + toast (hold-to-disable is NEEDS-DEVICE
 unavailable). A press is detected from physical events only (Windows low-level hook filtering
 `LLKHF_INJECTED`; macOS `CGEventTap` with source-PID filter; Wayland GlobalShortcuts portal bound
 in the wizard, readiness row "Panic key: bound / unavailable"). On Linux each of the portal's two
-steps (the session, then `BindShortcuts`) waits at most 60 s; then the portal session is closed and
-the key stays unbound ("unavailable") until the host is started again, and the terminal host says
+steps (the session, then `BindShortcuts`) waits at most 60 s; a `BindShortcuts` that fails or is not
+answered in time closes the session opened for it (at most 2 s), a session not opened in time leaves
+nothing to close, and a portal that answers without the shortcut leaves the key unbound as before; in
+each case the key stays unbound ("unavailable") until the host is started again, and the terminal host says
 at start that it asks (decision M1-138). On Windows the chord is also a
 system hot key (`RegisterHotKey`, both hosts), which injected keys may fire. It is an **end-only
 path**: alone it ends every session as Stop does (`BYE{USER}`); it is never a press and never
