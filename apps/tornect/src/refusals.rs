@@ -28,6 +28,10 @@ pub(crate) const REFUSALS_CLEARED: &str = "REFUSALS_CLEARED";
 /// The word that names every device.
 pub(crate) const ALL: &str = "all";
 
+/// What the command says when no device has refusals here.
+const NOTHING_TO_CLEAR: &str =
+    "No device is refused or has refusals counted here: nothing to clear.";
+
 /// `tornect devices --clear-refusals <which>`: print what was done.
 pub fn clear_refusals(paths: &Paths, which: &str) -> anyhow::Result<()> {
     for line in clear(paths, which, trusted::unix_now())? {
@@ -42,9 +46,19 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
     if let Some(holder) = HostLock::holder(paths) {
         anyhow::bail!(host_running(paths, &holder));
     }
-    let _lock = HostLock::acquire(paths)
-        .map_err(|e| anyhow::anyhow!("{}", host_running(paths, &format!("{e:#}"))))?;
     let file = paths.trusted_devices_file();
+    // A home never used: no refusal was ever counted, and nothing is created.
+    if !file.exists() {
+        return Ok(vec![NOTHING_TO_CLEAR.to_owned()]);
+    }
+    // Only a lock some host holds is a running host.
+    let _lock = HostLock::acquire(paths).map_err(|e| match HostLock::holder(paths) {
+        Some(holder) => anyhow::anyhow!("{}", host_running(paths, &holder)),
+        None => anyhow::anyhow!(
+            "could not take the host lock of {} ({e:#}), so nothing was cleared",
+            paths.state_dir.display()
+        ),
+    })?;
     let mut devices = TrustedDevices::load(&file)?;
     let target = if which.trim().eq_ignore_ascii_case(ALL) {
         None
@@ -56,9 +70,7 @@ pub(crate) fn clear(paths: &Paths, which: &str, now: u64) -> anyhow::Result<Vec<
     };
     let gone = devices.clear_refusals(target.as_ref());
     if gone.is_empty() {
-        return Ok(vec![
-            "No device is refused or has refusals counted here: nothing to clear.".to_owned(),
-        ]);
+        return Ok(vec![NOTHING_TO_CLEAR.to_owned()]);
     }
     // The key before anything is written, then the lines, then the file
     // (as the unattended store logs a change before it saves it): a
@@ -412,5 +424,31 @@ mod tests {
         );
         assert_eq!(std::fs::read(paths.sessions_log()).unwrap(), log_before);
         assert_eq!(clear(&paths, ALL, NOW).unwrap().len(), 3);
+    }
+
+    /// QA note of the review of group r2-host-cli-1: only a host that holds
+    /// the lock is named as running. A home never used has nothing to clear,
+    /// and a lock that cannot be taken for another reason says so, without
+    /// blaming a host that is not there; nothing is cleared either way.
+    #[test]
+    fn a_lock_error_does_not_blame_a_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let never = Paths::from_home(dir.path().join("never"));
+        let said = clear(&never, ALL, NOW).unwrap();
+        assert!(said[0].contains("nothing to clear"), "{said:?}");
+        assert!(!never.state_dir.exists(), "nothing created");
+
+        let (_dir, paths) = home();
+        std::fs::create_dir(paths.host_lock()).unwrap();
+        let refused = clear(&paths, ALL, NOW).unwrap_err().to_string();
+        assert!(!refused.contains("running"), "{refused}");
+        assert!(refused.contains("could not take"), "{refused}");
+        assert_eq!(
+            TrustedDevices::load(&paths.trusted_devices_file())
+                .unwrap()
+                .bans
+                .len(),
+            2
+        );
     }
 }
