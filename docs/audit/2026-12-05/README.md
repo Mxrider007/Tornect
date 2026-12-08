@@ -16,12 +16,12 @@ below). Nobody outside the project has audited Tornect.
 | Path | What it is |
 |---|---|
 | `audit1.json`, `audit2.json` | The audit itself. `findings.<id>`: the scenario, the file and the quoted code; `verdicts.<id>`: the second reviewer's verdict, severity, reasoning, `fix_plan`, `test_plan`, effort and `fix_before_beta`; `missed`: what the second reviewers added per area; `coverage`: what each reviewer read. Line numbers are those of `a141b29d`. |
-| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), `integration.json` (the gate on the merge of the two, and the security review of the first round of fixes: three medium findings, fixed since, as the section *The security review of the first round of fixes* below says), the report of the upgrade and mixed-version check, `second-round.json` (what the agents of the second build VM returned for the fix groups of 2026-12-06/07: per group the author, the security reviewer, the second check that took each fix away, and where they blocked something the follow-up fixes and a second reading) and `dependency-review.json` (the security review of 2026-12-07 of the dependency work that no reviewer had read: the portal update, the refresh's code and lock file, the compiler pin; read statically, with no blocking finding in three tracks and one finding about the compiler pin: the release build and the gate accept any stable compiler, rated medium by its first reader and low by its second; its fix is in work). |
+| `results/` | What the agents that acted on the audit returned: `dependency-updates.json` and `audit-fixes.json` (per agent: the commits, each check with its real output, behaviour changes, what stays open, and the text changes they asked of the documents), `integration.json` (the gate on the merge of the two, and the security review of the first round of fixes: three medium findings, fixed since, as the section *The security review of the first round of fixes* below says), the report of the upgrade and mixed-version check, `second-round.json` (what the agents of the second build VM returned for the fix groups of 2026-12-06 to 2026-12-08: per group the author, the security reviewer, the second check that took each fix away, and where they blocked something the follow-up fixes and a second reading; for release-tooling-2, r2-windows and portal-token, whose follow-ups the build VM's stop of 2026-12-07 interrupted, the follow-up entry is the author who went on from the commits made before it and answers for all of them) and `dependency-review.json` (the security review of 2026-12-07 of the dependency work that no reviewer had read: the portal update, the refresh's code and lock file, the compiler pin; read statically, with no blocking finding in three tracks and one finding about the compiler pin: the release build and the gate accept any stable compiler, rated medium by its first reader and low by its second; its fix, group release-tooling-2, was merged into `main` on 2026-12-08, decision M1-118; most of its other notes are open, and most of its requested checks have not been run, `docs/VERIFICATION.md` says which). |
 | `next/` | The work that has not been done: the briefs written for the next fix groups and the workflow scripts that run them. `docs/notes/CONTINUATION.md` says in which order. `next/second-machine/` holds the briefs and workflow scripts the second build VM really ran, as they were given (`next/README.md` lists them). |
 
 ## Every finding, and where it stands
 
-State of 2026-12-07. "Planned" names the group that will take it (`next/`); "put off" means not before
+State of 2026-12-08. "Planned" names the group that will take it (`next/`); "put off" means not before
 the beta, with the reason; "to disclose" means the release notes must say it; "done" means closed
 by the dependency updates, or by the fix of the same defect under another id. A finding counts as
 fixed here when its author reported a test that failed before the change and passes after it. The
@@ -30,11 +30,18 @@ followups-b1 and followups-b2 made them, except for its notes 2 and 10, and with
 and -7) they were merged into `main` on 2026-12-07 (`4a244bc7`, `98868900`, `20630ae9`). Each of
 these groups was read by a security reviewer and checked by a second agent that took each fix away
 to see its test fail; where they stand is in the section after the tables, and the checks are in
-`docs/VERIFICATION.md` (*The second build VM's fix groups*).
+`docs/VERIFICATION.md` (*The second build VM's fix groups*). On 2026-12-08 four more groups were
+merged the same way: release-tooling-2 (the compiler pin; with r2-host-cli-3, `11260ae1`), r2-windows
+(`0dcade00`) and portal-token (`f695fc93`); their rows below say so, and their checks are in
+`docs/VERIFICATION.md` (*The fix groups merged into `main` on 2026-12-08*). **`main`'s native Windows
+tests are red in one test**: CI run 47776879282 on `b0116371` (2026-12-07) failed
+`keystore::tests::first_run_identity_is_created_once_under_contention` (os error 33), caused by
+`d8dada4b` (note 5 below); its fix is not merged.
 
-In short: 35 planned, 19 fixed, 16 put off, 6 done, 4 to disclose, 4 partly fixed, 2 not fixed, 1 refuted.
-(Counted from the "Where it stands" column of this section's 87 rows by the words it starts with;
-premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixed.)
+In short: 27 fixed, 26 planned, 16 put off, 6 done, 5 partly fixed, 4 to disclose, 2 not fixed, 1 refuted.
+(Counted on 2026-12-08 from the "Where it stands" column of this section's 87 rows by the words it starts
+with, a script reading each row's last cell; premortem-e2e-3, "the same defect as session-media-1:
+**fixed**", counts as fixed, and a row that starts "planned: the same defect as …" as planned.)
 
 ### Core: storage, configuration, logs
 
@@ -42,8 +49,8 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 |---|---|---|---|---|
 | `core-storage-1` † | medium | confirmed | A stranger can flush the whole sessions.log audit window by using a fresh device key for each attempt: reject aggregation is per key, and rotation drops the oldest files by size | **fixed** (2643bdf8, f1ad1dd3) |
 | `core-storage-2` † | low | confirmed | The look-alike alarm fires on every pairing in the second direction of a two-machine test: the other computer's pinned host label equals the name its client declares | **fixed** (9201c347) |
-| `core-storage-3` | low | partly | Two processes, or two handles in one process, can fork the sessions.log hash chain: the tail read and the append are not atomic across them, contrary to decision M1-29 | planned: group r2-host-cli, item 10 |
-| `core-storage-4` | low | partly | On a first start, two launches can both generate an identity: the window loads or creates it before taking the host lock, and the keystore uses one fixed temporary file name | **fixed** (b2533193); the temporary files of interrupted writes are swept since d8dada4b (note 5 of the review of the fixes); a possible Windows regression of the fix (a concurrent first start reading the seed while `put` holds its lock, os error 33) is reasoned, not run: NEEDS-DEVICE(windows) |
+| `core-storage-3` | low | partly | Two processes, or two handles in one process, can fork the sessions.log hash chain: the tail read and the append are not atomic across them, contrary to decision M1-29 | **fixed** (45b5572a, a07f5efe; decision M1-122): every writer holds a lock on `sessions.log.lock` from the tail read to the fsync; the Windows `LockFileEx` path NEEDS-DEVICE(windows); a `v0.1.0-slice.2` process beside this build takes no lock; the lows of its review are open |
+| `core-storage-4` | low | partly | On a first start, two launches can both generate an identity: the window loads or creates it before taking the host lock, and the keystore uses one fixed temporary file name | **fixed** (b2533193); the temporary files of interrupted writes are swept since d8dada4b (note 5 of the review of the fixes); a Windows regression of the fix (a concurrent first start reading the seed while `put` holds its lock, os error 33), reasoned by the review of group followups-b2, was seen on 2026-12-07 in CI's native Windows tests (`keystore::tests::first_run_identity_is_created_once_under_contention`, run 47776879282 on `b0116371`; the lock taken by d8dada4b is still held at the rename or link); its fix is not merged, so `main`'s native Windows tests are red in that test |
 | `core-storage-5` | low | confirmed | Unknown or misplaced config.toml keys are silently ignored, including the privacy switches paranoid, lan_only and direct_with_bridges | **fixed** (a0fea574) |
 | `core-storage-6` † | low | confirmed | A Windows window started from Explorer or the Start menu keeps no log anywhere: the file log layer exists but main never enables it | **fixed** (b403efa4); its file had no byte cap (finding C of the review of the fixes): capped since bf7b5fc0, with cef84ffa and 8539abf8, and owner-only and purged at Rotate ID since 0b538fd5 and 81a4c8cd (decision M1-114) |
 
@@ -115,7 +122,7 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 | `app-cli-host-4` | low | partly | One unauthenticated Tor client with 16 rendezvous circuits fills all 64 signaling slots, and every other stream, the owner's own viewer included, is closed at once | **partly fixed**: after HELLO a stranger holds at most 8 of the 64 slots (7da5c32e); silent streams before HELLO: group r2-host-cli, item 7a |
 | `app-cli-host-5` | low | confirmed | The terminal host writes one stderr line for every unauthenticated media, services, ping or failed-handshake stream, with no budget; this bypasses the session crate's 20-lines-a-minute cap | planned: group r2-host-cli, item 7 |
 | `app-cli-host-6` | low | partly | eprintln!/println! in the host's accept loop and per-stream tasks panic when stdout/stderr cannot be written; in the loop, a remotely reachable line then ends the whole host abruptly | planned: group r2-host-cli, item 7 |
-| `app-cli-host-7` | low | confirmed | `tornect rotate-id --yes` checks only the unattended store's lock, not the host lock, so it rotates the ID under a running host that has no store | planned: group r2-host-cli, item 8 |
+| `app-cli-host-7` | low | confirmed | `tornect rotate-id --yes` checks only the unattended store's lock, not the host lock, so it rotates the ID under a running host that has no store | **fixed** (d7aaa556; decision M1-122): the command takes the host lock and holds it through the rotation; a low of its review is open: a window that read its ID before the rotation and takes the host role after it serves the old ID until it restarts |
 | `app-cli-host-8` | info | confirmed | When the onion listener dies, `tornect host` prints 'listener closed' and exits with status 0, the same as a clean Ctrl-C | planned: group r2-host-cli, item 7 |
 
 ### The window and its consent sheets
@@ -132,7 +139,7 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
-| `capture-input-ffi-1` † | medium | partly | A session that ends during a restored portal Start deletes the host's standing desktop grant (restore token), so every later remote session to the GNOME host waits for a dialog nobody can answer | planned: main-tree group portal-token |
+| `capture-input-ffi-1` † | medium | partly | A session that ends during a restored portal Start deletes the host's standing desktop grant (restore token), so every later remote session to the GNOME host waits for a dialog nobody can answer | **fixed** (0be7ae0a, 04044c8f, 0987ee44; after its review 2ec59c2c, 2318d381, 74890f09, dc84e588, afeb4ab8, 8138d0d7, 5a7faead, f735e6c0, 07eacae0, 25da0e76; decision M1-121); the live check NEEDS-DEVICE(gnome-wayland). It departs from the verdict's plan in two places: a restored start whose session ends after SelectDevices is still awaited for 3 s and keeps the token it returns, while one over before SelectDevices presents nothing; and a restored start that is refused or not answered forgets its spent token (the security review's blocking finding), per the xdg-desktop-portal 1.21.1 source |
 | `capture-input-ffi-2` † | medium | confirmed | A locked GNOME host (or an unanswered portal dialog) makes the remote session fail as a bare 'capture failed', with no hint to unlock the Linux machine | planned: the last Linux group (see docs/notes/CONTINUATION.md) |
 | `capture-input-ffi-3` | info | refuted | The Wayland injector freezes the logical-per-pixel ratio when it is built, so a display-scale change mid-session sends pointer positions outside the stream's logical space | refuted: by the second reviewer |
 
@@ -144,15 +151,15 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 | `platform-linux-ipc-2` | low | confirmed | A terminal host run as a background job is stopped by SIGTTIN (control channel and panic key included) at the first question any peer triggers | planned: the same defect as app-cli-host-2 (group r2-host-cli, item 7) |
 | `platform-linux-ipc-3` | low | partly | Binding the panic key through the GlobalShortcuts portal has no time limit, and the terminal host prints nothing while it waits | planned: the last Linux group (see docs/notes/CONTINUATION.md) |
 | `platform-linux-ipc-4` | info | confirmed | Every access-increasing operation on Linux needs the polkit policy that only root can install, so the beta's Linux VM without sudo cannot grant unattended access or install | to disclose: informational: the same limit as unattended-auth-6 |
-| `platform-linux-ipc-5` | info | confirmed | IpcResponse and Reply use derived Debug, which prints the payload holding the one-time stop code and the registration transaction | planned: group r2-host-cli, item 9 |
+| `platform-linux-ipc-5` | info | confirmed | IpcResponse and Reply use derived Debug, which prints the payload holding the one-time stop code and the registration transaction | **fixed** (5f05c15c): the payload shows as its length; its bytes are still not zeroized (an info note of the review) |
 
 ### Windows platform services and elevation
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
 | `platform-windows-elevation-1` | low | partly | Helper task is registered elevated from an XML file that other programs of the same user can rewrite during the UAC prompt; the read-back runs too late | put off: the administrator helper is switched off in this build |
-| `platform-windows-elevation-2` | low | partly | Windows panic-key hook can be removed silently by Windows; readiness keeps saying 'bound' | planned: group r2-windows, item 3 |
-| `platform-windows-elevation-3` | info | partly | A failed OpenInputDesktop always reads as 'secure Windows screen' and 'locked' (e.g. a disconnected RDP session) | planned: group r2-windows, item 2 |
+| `platform-windows-elevation-2` | low | partly | Windows panic-key hook can be removed silently by Windows; readiness keeps saying 'bound' | **partly fixed** (ebeb0f15, with 03b5efee, 5f6b9f13, 12334554): both hook threads run at `THREAD_PRIORITY_HIGHEST`, the system hot key is a second path in both hosts, and the readiness row says which paths are live; the hook is not re-armed, and its silent removal is still not detected; NEEDS-DEVICE(windows) |
+| `platform-windows-elevation-3` | info | partly | A failed OpenInputDesktop always reads as 'secure Windows screen' and 'locked' (e.g. a disconnected RDP session) | **fixed** (3b00134a): the session's kind is read from the session (WTS), not from a failed OpenInputDesktop, and a session no one is connected to still counts as locked; NEEDS-DEVICE(windows) |
 | `platform-windows-elevation-4` | low | partly | Helper task sync and register treat any schtasks /Query failure as 'no task': an unreadable helper task is never deleted and is left after a failed registration | put off: the administrator helper is switched off in this build |
 | `platform-windows-elevation-5` | low | confirmed | The elevated helper watches only Ctrl+Alt+End and ignores the configured security.panic_key | put off: latent while the administrator helper is switched off |
 | `platform-windows-elevation-6` | low | partly | Task read-back decodes schtasks /Query /XML as UTF-8 when it is not UTF-16, so non-ASCII paths or account names fail the compare | put off: the administrator helper is switched off in this build |
@@ -163,7 +170,7 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
 | `supply-chain-release-1` | low | partly | The embedded Tor (Arti 0.45.0) is four minor releases behind, and the decision to defer the update never checked Arti's own security advisories (TROVE) | **done**: by the dependency updates: Arti 0.49.0 (92d124ec) |
-| `supply-chain-release-2` | low | partly | dist checks profiles only in the repository's .cargo/config.toml; a user-level or parent-directory profile can turn on debug assertions, which compiles the TORNECT_DEV_REAUTH escape into the release | **fixed** (b0585581; after its review 2b42d3a9, 91bcf305, 878d8888, 15aaaf1a, 5c4e3a13, 52c6644c) for the routes to debug assertions; other inputs from outside the repository still reach the build unrecorded, among them a configuration file's `[env]`, `[target.<triple>]` `linker`/`ar` and build-script overrides and `[source]`, and the variables `CC`, `CFLAGS`, `CXXFLAGS` and `CARGO_TARGET_<triple>_LINKER` (E3-2; the full list in decision M1-115) |
+| `supply-chain-release-2` | low | partly | dist checks profiles only in the repository's .cargo/config.toml; a user-level or parent-directory profile can turn on debug assertions, which compiles the TORNECT_DEV_REAUTH escape into the release | **fixed** (b0585581; after its review 2b42d3a9, 91bcf305, 878d8888, 15aaaf1a, 5c4e3a13, 52c6644c) for the routes to debug assertions; other inputs from outside the repository still reach the build unrecorded, among them a configuration file's `[env]`, `[target.<triple>]` `linker`/`ar` and build-script overrides and `[source]`, and the variables `CC`, `CFLAGS`, `CXXFLAGS` and `CARGO_TARGET_<triple>_LINKER` (E3-2; the full list in decision M1-115); since 2026-12-08 the gate and dist also refuse a compiler other than the pinned release, and dist an llvm-mingw `bin` that holds a Rust tool (0aab9ade, 2fb42658; decision M1-118) |
 | `supply-chain-release-3` | low | confirmed | Plan fuzz target F2 is missing: the unattended branch (SESSION_REQUEST.unattended, AUTH_*, KE1/KE2/KE3 deserialization) is never fuzzed | put off: the missing fuzz target for the unattended branch |
 | `supply-chain-release-4` | low | confirmed | Windows beta testers have no way to collect logs from the window: file logging is never enabled, and the README's '--log debug' has nowhere to go for a double-clicked tornect.exe | **done**: the same defect as core-storage-6 (b403efa4) |
 | `supply-chain-release-5` | low | confirmed | dist builds release zips with the lyrebird signature NOT CHECKED when gpg/gpgv are missing; only a manual step and the post-publication smoke test catch it | **fixed** (16847ef2): dist refuses a lyrebird whose signature was not checked unless `--allow-dirty` makes the run a trial build |
@@ -189,13 +196,13 @@ premortem-e2e-3, "the same defect as session-media-1: **fixed**", counts as fixe
 
 | Finding | Severity | Second review | What it says | Where it stands |
 |---|---|---|---|---|
-| `premortem-windows-1` † | medium | confirmed | On Windows, every failure before the window opens is silent: no console, no log file, no dialog | **partly fixed**: the log file exists (b403efa4); the message box: group r2-windows, item 1 |
-| `premortem-windows-2` † | medium | partly | A Windows host inside a Remote Desktop session goes stale or black when the RDP client is minimised or disconnected; the viewer is told a UAC or lock screen is showing | planned: group r2-windows, item 2 |
+| `premortem-windows-1` † | medium | confirmed | On Windows, every failure before the window opens is silent: no console, no log file, no dialog | **fixed** (b403efa4, 55cd9137, 1695cff2, d73d1163): the log file, and one message box titled "Tornect could not start" that gives the window's reason, or for `host`, `connect` and `open-link` says to run the same command from a command prompt; the box NEEDS-DEVICE(windows) |
+| `premortem-windows-2` † | medium | partly | A Windows host inside a Remote Desktop session goes stale or black when the RDP client is minimised or disconnected; the viewer is told a UAC or lock screen is showing | **partly fixed** (3b00134a, 2a6e6a76, 95536f2b, 1fd766e9; decisions M1-119 (bit 0x20) and M1-120 (Console owner)): such a session is no longer called a secure screen, `doctor` and the readiness row name it, and a Control session's viewer is told no one is connected; nothing notices a picture that stops changing while the grab succeeds, and a view-only viewer is told nothing; NEEDS-DEVICE(windows) |
 | `premortem-windows-3` | medium | confirmed | The window build pops a visible console window for every lyrebird.exe Arti starts | put off: lyrebird's console window when bridges are used; the release notes will say so |
-| `premortem-windows-4` † | medium | confirmed | The panic key's low-level hook is likely blind while an elevated window has the focus (UIPI) | planned: group r2-windows, item 3 |
+| `premortem-windows-4` † | medium | confirmed | The panic key's low-level hook is likely blind while an elevated window has the focus (UIPI) | **fixed** (ebeb0f15, 03b5efee, 52d4c82f, 5f6b9f13, 12334554; decision M1-119): both hosts also register the chord as a system hot key that only ends sessions, as Stop does; whether it fires while a window that runs as administrator is in front is not confirmed: NEEDS-DEVICE(windows) |
 | `premortem-windows-5` † | low | confirmed | The README's Windows section does not prepare the tester for SmartScreen or Smart App Control on an unsigned exe | planned: a text for the zipped README (SmartScreen and Smart App Control) |
 | `premortem-windows-6` † | low | confirmed | A Windows host left alone sleeps or locks, and the README does not tell the remote tester | planned: a text for the zipped README (sleep and lock on an unattended Windows host) |
-| `premortem-windows-7` | low | partly | On Windows the indicator is made transparent, but a DX12 HWND swap chain is opaque: the pill shows black corners | planned: group r2-windows, item 4 |
+| `premortem-windows-7` | low | partly | On Windows the indicator is made transparent, but a DX12 HWND swap chain is opaque: the pill shows black corners | **fixed** (69a1614e): the square, opaque indicator; the picture NEEDS-DEVICE(windows) |
 | `premortem-windows-8` | low | confirmed | A fixed `direct_port` inside a Windows excluded port range fails with WSAEACCES, which is not retried | put off: a fixed direct_port inside a Windows excluded range |
 
 ## The security review of the first round of fixes, and where it stands
@@ -205,7 +212,7 @@ first fixes on the merge `f338c112` and asked for changes: three medium findings
 effect of a fix, and eleven notes (`nonblocking[0]` to `[10]`, called notes 1 to 11 by the briefs
 and results). The fix groups of the second build VM took them, except notes 2 and 10 (the table says where each stands; `next/second-machine/`); their
 results are `results/second-round.json`, and they were merged into `main` on 2026-12-07. State of
-2026-12-07, in the words of the tables above:
+2026-12-08, in the words of the tables above:
 
 | Finding | Severity | What it says | Where it stands |
 |---|---|---|---|
@@ -216,7 +223,7 @@ results are `results/second-round.json`, and they were merged into `main` on 202
 | note 2 | low | Aggregated lines lose detail, and the 16-bucket cap can hide other devices | **not fixed**; no group has taken it yet |
 | note 3 | low | What the log file claims to hide, and its permissions | **fixed** (0b538fd5, 90142fb4, 81a4c8cd) |
 | note 4 | low | The slow-open warning's field is always redacted | **fixed** (04fd517d) |
-| note 5 | low | Temporary seed files are never cleaned up | **fixed** (d8dada4b) |
+| note 5 | low | Temporary seed files are never cleaned up | **fixed** (d8dada4b); the lock it takes on the temporary file is still held at the rename or link, which fails a native Windows test (`keystore::tests::first_run_identity_is_created_once_under_contention`, os error 33, CI run 47776879282 on `b0116371`; low 2 of the review of group followups-b2); that fix is not merged, so `main`'s native Windows tests are red in that test |
 | note 6 | low | StopToken's equality check is not constant-time | **fixed** (57e85729) |
 | note 7 | low | The RegFinish upload check sits outside the mutation guard | **fixed** (761627a1; decision M1-113) |
 | note 8 | low | Refusals of a removed device leave no sessions.log line | **fixed** (321497f3) for a device removed after its HELLO; one that reconnects is counted only on the anonymous host-wide line (left by the author) |
@@ -226,4 +233,5 @@ results are `results/second-round.json`, and they were merged into `main` on 202
 
 The reviews of these groups and of release-tooling found further lows, none blocking; they are
 listed, with what was not run, in `docs/VERIFICATION.md` (*The second build VM's fix groups*) and
-in decisions M1-111 to M1-115.
+in decisions M1-111 to M1-115; those of the groups merged on 2026-12-08 in the subsection *The fix
+groups merged into `main` on 2026-12-08* and in decisions M1-118 to M1-122.
