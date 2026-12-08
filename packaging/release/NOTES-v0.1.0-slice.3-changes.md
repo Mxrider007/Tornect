@@ -196,9 +196,8 @@ decisions against the code) was not checked again.
 
 This is the list to which the paragraph **Not reviewed:** of the release page's section "Security reviews" refers:
 the commits since `v0.1.0-slice.2` that change only documentation and records (files under `docs/` and Markdown
-files; the audit's agent results and workflow scripts are kept under `docs/audit/2026-12-05/`), moved here from that
-paragraph unchanged on 2026-12-08, so that "above", "below" and "these notes" in it mean that paragraph and that
-page.
+files; the audit's agent results and workflow scripts are kept under `docs/audit/2026-12-05/`), moved here unchanged
+from that paragraph on 2026-12-08; in it, "above", "below" and "these notes" mean that paragraph and that page.
 
 They need no security review: `a141b29d`, `dcf85998`, `c8517999`, `33e13cb8`, `e3224776`,
 `bef6f12e`, `6bf4659f`, `2b1c7d9f`, `d9604031`, `069136a4`, `e46b88dc`, `2fee71cf`, `a3908095`, `f86ff8ce`,

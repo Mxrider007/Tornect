@@ -11,8 +11,9 @@
      come after the beta.
      Before publishing (each is a row of docs/VERIFICATION.md, docs/notes/m2-state.md or docs/notes/decisions.md):
      - the greps of docs/RELEASING.md step 2 print nothing on the release commit: no @@ in README-release.md, which
-       the zips carry as committed, and no TODO-GROUPS comment in this file (the xtask test
-       the_release_documents_hold_no_marker_a_release_would_ship fails on either); the notes
+       the zips carry as committed, no TODO-GROUPS comment in this file, and no @@ in
+       packaging/release/NOTES-v0.1.0-slice.3-changes.md, which is published as committed (the xtask test
+       the_release_documents_hold_no_marker_a_release_would_ship fails on any of the three); the notes
        describe the groups the release commit holds;
      - the m2-state blockers: the owner's call on the STUN servers' terms (carried over, decision M1-123), the live STUN
        check on the release commit, and the Accept demo's runs, of which decision M1-123 waives the three named in it;
@@ -83,13 +84,18 @@
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
        its number and per job what it printed, put in with gh release edit --notes-file, as was done for slice.2);
        grep '@@' <notes.md> prints nothing before the copy is published;
-     - the filled copy holds fewer than 125,000 characters ("wc -m <notes.md>"): GitHub's limit for a release page,
-       as other projects report the Releases API's answer, not tried by this project; the xtask test
+     - the filled copy holds fewer than 125,000 characters ("LC_ALL=C.UTF-8 wc -m <notes.md>", before publishing and
+       before each gh release edit --notes-file): GitHub's limit for a release page, as other projects report the
+       Releases API's answer, not tried by this project; the xtask test
        the_beta_notes_fit_a_release_page keeps this file's body (from its first line that starts with "# ") at or
        under 108,000 characters. "What is new since slice.2" is a summary whose full text is
        packaging/release/NOTES-v0.1.0-slice.3-changes.md, published as committed (no marker) and linked at the tag
        (decision M1-141): a later documentation pass puts what a tester meets of a new change into the summary in one
-       sentence and its full text into that file, and adds later documentation-only commits to that file's appendix;
+       sentence and its full text into that file, and adds later documentation-only commits to that file's appendix.
+       That file is final at the release commit: step 5 tags the commit BUILD-INFO.txt names, so the release run
+       cannot change it; if step 4a finds its full text behind the release commit, the correction is committed and the
+       release runs again from step 1, and documentation-only commits its appendix does not list go under
+       @@NOT_REVIEWED_LATER@@ (above);
      - after publishing: README.md's feature line "A log file for bug reports (on `main`, not yet in a release)" no
        longer holds once this release is out, and is corrected in a documentation commit. -->
 # Tornect 0.1.0: the pre-release `v0.1.0-slice.3` (the beta)
@@ -148,21 +154,24 @@ with both keys pinned, on the same local network or across the internet), and ot
 
 ## What is new since slice.2
 
-This section is a summary. The full text, with every change a tester can meet and how each was checked, the
-dependency updates, the audit and what happens when one computer still runs slice.2, is
+This section is a summary. The full text, with every change a tester can meet, the dependency updates, the audit
+and what happens when one computer still runs slice.2, is
 https://github.com/Mxrider007/Tornect/blob/v0.1.0-slice.3/packaging/release/NOTES-v0.1.0-slice.3-changes.md.
 Nothing in it has been run between two machines, by a person at a real desktop, or on a Windows desktop, and a fix
 for Windows has run on Windows at most in CI's tests.
 
 ### What you will meet
 
+Unmarked items have not necessarily run live: the full text gives each one's status.
+
 - A daily log file, the last 7 kept, in a folder `tornect doctor` names (`--no-log-file` keeps none); a library's
   warning in it can name your Tornect folder and the first characters of this computer's Tornect ID.
 - A session that cannot connect directly goes over Tor after up to 8 s instead of 4 s, and a `config.toml` that
   slice.2 wrote with `punch_timeout_ms = 4000` is read as the new 8 s default.
-- Pairing has limits (at most 8 pairings in progress on a host, 3 attempts per device, then one every 100 s), and
-  the client says which refusal it met, for example "The host is refusing pairings for now: too many attempts
-  reached it, from this device or from others. Wait a few minutes, then try again.".
+- A device the host has not paired meets pairing limits (at most 8 pairings in progress on a host, 3 attempts per
+  device, then one every 100 s), and the client says which refusal it met, for example "The host is refusing
+  pairings for now: too many attempts reached it, from this device or from others. Wait a few minutes, then try
+  again.".
 - `tornect host` with stdin or stderr not a terminal says so at start and answers every request as unanswered
   (not run live); only a person's No counts toward a ban, and `tornect devices --clear-refusals all` lifts bans
   (stop the host first).
@@ -170,41 +179,40 @@ for Windows has run on Windows at most in CI's tests.
   start" appears once.
 - On Windows, the window and `tornect host` also register Ctrl+Alt+End (or your `panic_key`) as a system hot key,
   and while Tornect hosts it holds those keys for itself.
-- On Windows, `tornect doctor` prints a `windows session:` line that says whether this is the console or a Remote
-  Desktop session.
+- On Windows, `tornect doctor`'s `windows session:` line says whether this is the console or a Remote Desktop
+  session.
 - On Linux, `tornect host` says at start that it asks the desktop to let Tornect watch the panic key; each answer
   is waited for at most 60 s, then the key stays unbound ("Panic key: unavailable") until Tornect is started again.
 - A GNOME host whose screen is locked or blanked when asked shows no dialog and refuses the picture, and this
   version's viewer says "the host's screen is locked or asleep; someone must wake or unlock it at that computer
-  (reason 9)".
-- A session already sharing when a GNOME host's screen locks or blanks still ends as "screen capture failed".
+  (reason 9)"; a session already sharing when the screen locks or blanks still ends as "screen capture failed"
+  (NEEDS-DEVICE(gnome-wayland)).
 - The desktop's screen-sharing dialog has 75 s, and one nobody answered ends with "nobody answered the
   screen-sharing question at the host; someone there must answer it (reason 10)".
 - Without polkit's policy file, `tornect unattended` shows the whole instruction: copy `org.tornect.policy`
   (`polkit/` in the Linux release zip) to `/usr/share/polkit-1/actions/` and restart polkit.
 - In the window, Ctrl+Alt+Shift+M also fires with a keyboard layout of another script and on AZERTY, and a name
   the other computer declares that the label rules refuse shows as the first 8 characters of its ID and "…".
-- `tornect rotate-id --yes` refuses while a host runs for the home (not run live beside a running host).
+- `tornect rotate-id --yes` refuses while a host runs for the home (not run live).
 - With "Automatic", one start of Tor that needed a bridge no longer turns direct connections off; after two in a
   row the bridge goes first and direct connections stay off, and `tornect doctor` names the reset, `tornect
   --bridges off tor-check` (not run live).
 
 ### Dependency updates and the advisories they answer
 
-Arti 0.49.0 closes RUSTSEC-2026-0459; the update of ashpd and zbus takes the crates of RUSTSEC-2026-0370, -0371 and
--0372 out of the build; serde_json 1.0.157 fixes RUSTSEC-2026-0659, -0649 and -0650; Rust 1.96.1 patches cargo's
+Arti 0.49.0 closes RUSTSEC-2026-0459; the ashpd and zbus update drops the crates of RUSTSEC-2026-0370, -0371 and
+-0372 from the build; serde_json 1.0.157 fixes RUSTSEC-2026-0659, -0649 and -0650; Rust 1.96.1 patches cargo's
 libssh2 for CVE-2025-15661, CVE-2026-55199 and CVE-2026-55200; GHSA-qpgj-64qg-5m4r stays open with lyrebird 0.10.0
 (*Known limitations*). `deny.toml` still ignores six advisories, each with a reason. The details are in the full
 text.
 
 ### The audit of 2026-12-05
 
-Fifteen areas of the program were read at `a141b29d` (slice.2's code), and every finding was given to a second
-reviewer to refute: **87 findings: 0 critical, 0 high, 17 medium, 54 low and 16 informational**. On 2026-12-08,
-counted from the "Where it stands" column of `docs/audit/2026-12-05/README.md`: **39 fixed, 9 partly fixed, 6 done,
-10 planned, 16 put off, 4 to disclose, 2 not fixed, 1 refuted**. "Fixed" means that its author reported a test
-that failed before the change and passes after it, on the build VM, not that it ran on the platform the finding is
-about.
+Fifteen areas of the program were read at `a141b29d` (slice.2's code), each finding given to a second reviewer to
+refute: **87 findings: 0 critical, 0 high, 17 medium, 54 low and 16 informational**. On 2026-12-08, counted from
+the "Where it stands" column of `docs/audit/2026-12-05/README.md`: **39 fixed, 9 partly fixed, 6 done, 10 planned,
+16 put off, 4 to disclose, 2 not fixed, 1 refuted**. "Fixed" means its author reported a test that failed before
+the change and passes after it, on the build VM, not that it ran on the platform the finding is about.
 
 ### When one computer still runs slice.2
 
@@ -217,10 +225,9 @@ about.
 - A slice.2 viewer is told nothing when no one is connected to the host's Windows session.
 - A slice.2 process writing to the same home takes no lock and can fork the chain of `sessions.log`: update every
   Tornect on the machine.
-- A bridge that slice.2 remembered stays first, and direct connections off, until `tornect --bridges off
-  tor-check`.
-- To move a copy that slice.2's `tornect install` installed, run `tornect uninstall`, then `tornect install` from
-  the new folder; an install over slice.2's has not been run.
+- A bridge slice.2 remembered stays first, and direct connections off, until `tornect --bridges off tor-check`.
+- To move a copy slice.2's `tornect install` installed, run `tornect uninstall`, then `tornect install` from the
+  new folder; an install over slice.2's has not been run.
 - The upgrade check of 2026-12-05 kept a slice.2 home's Tornect ID and device ID with a debug build; it ran before
   the fixes were merged, so the release run repeats it with the release's binary.
 
@@ -402,7 +409,8 @@ merge of group linux-host-1; that group's lane ran its own suite on
   administrator session; a padded file name downloaded on a Windows viewer. Each is NOT RUN or NEEDS-DEVICE, with a
   row in `docs/VERIFICATION.md`.
 - The fixes of this work ran live on the build VM only where *What works live* says so; every other "VERIFIED" in
-  *What is new since slice.2* is VERIFIED (unit).
+  the full text of *What is new since slice.2* (`packaging/release/NOTES-v0.1.0-slice.3-changes.md`, linked in that
+  section) is VERIFIED (unit).
 
 ## Requirements
 

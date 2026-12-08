@@ -41,7 +41,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    (https://github.com/Mxrider007/Tornect/releases), the location invitations name (decision
    M1-73; `docs/PLAN.md` Part E, "Fake or altered invitations"). The xtask test
    `the_release_docs_name_the_download_location` checks the committed files; a notes file written
-   for a later release keeps the sentence.
+   for a later release keeps the sentence (a second file that the release page links, such as
+   `NOTES-v0.1.0-slice.3-changes.md`, need not; decision M1-141).
 9. No release blocker recorded in a milestone's hand-off note (`docs/notes/m<N>-state.md`, section
    *Blockers*) is open. For any commit at or after `a4af339f` (`INTERNET_DIRECT = true`: every
    default-configured session asks a public STUN server), that means the three of
@@ -94,14 +95,16 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `systemd-run --user --scope --quiet -- env CARGO_BUILD_JOBS=2 TMPDIR=$PWD/target/tmp cargo xtask verify`
 2. The artifacts, with the same wrapper: `cargo xtask dist` (both platforms; `--linux` or
    `--windows` for one). First, on the release commit,
-   `grep -rn '@@' packaging/release/README-release.md` and
-   `grep -rn '<!-- @@TODO-GROUPS@@' packaging/release/` must print nothing: dist zips
-   `README-release.md` exactly as committed and refuses no marker in it, and a `TODO-GROUPS`
-   comment left in the notes template marks a sentence that step 4a would publish unchecked. The
+   `grep -rn '@@' packaging/release/README-release.md`,
+   `grep -rn '<!-- @@TODO-GROUPS@@' packaging/release/` and
+   `grep -n '@@' packaging/release/NOTES-v0.1.0-slice.3-changes.md` must print nothing: dist zips
+   `README-release.md` exactly as committed and refuses no marker in it, a `TODO-GROUPS`
+   comment left in the notes template marks a sentence that step 4a would publish unchecked, and
+   the beta's second notes file is published as committed (step 4a). The
    xtask test `the_release_documents_hold_no_marker_a_release_would_ship` (in `xtask/src/dist.rs`, run by the gate) fails on an `@@` in
    `README-release.md`, on a `@@TODO-GROUPS@@` in `NOTES-v0.1.0-slice.3.md` and on an `@@` in
-   `NOTES-v0.1.0-slice.3-changes.md`, which is published as committed (step 4a); the grep stays the
-   check of the release commit, since dist itself refuses neither. dist
+   `NOTES-v0.1.0-slice.3-changes.md`, which is published as committed (step 4a); the greps stay the
+   check of the release commit, since dist itself refuses none of these. dist
    needs llvm-mingw 20260908 (`$LLVM_MINGW`, else
    `~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64`; its clang must be the pinned one),
    nasm, `zip`/`unzip`, binutils (`strip`, `readelf`, `objdump`), `gpg` + `gpgv`, cargo-deny with
@@ -246,8 +249,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    parts), `@@UPGRADE_CHECK@@`
    (`tests/live/upgrade-check.sh` with the published slice.2 binary against the release's),
    `@@INTEGRATION_REVIEW@@` (the security review of the merged whole: its date, range and
-   verdict), `@@NOT_REVIEWED_LATER@@` (the code commits after the notes' list that no review
-   read) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
+   verdict), `@@NOT_REVIEWED_LATER@@` (what no review read after `7bd8af2f` up to
+   the release commit, as the template comment says) and `@@RELEASE_SMOKE_RUN@@` (before publishing, "not yet run: it runs when this page is
    published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
    `gh release edit --notes-file`). The template of `v0.1.0-slice.3` and the zipped
    `README-release.md` hold no `<!-- @@TODO-GROUPS@@ … -->` comment any more (the documentation pass
@@ -260,7 +263,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    nothing. Step 6 publishes this file; the committed template keeps the markers.
    A release page holds at most 125,000 characters: that is GitHub's limit as other projects report
    the Releases API's answer (422, "body is too long (maximum is 125000 characters)"); this project
-   has not tried it. So `wc -m <notes.md>` must print fewer than 125,000 before step 6. For
+   has not tried it, and does not know how GitHub counts. So `LC_ALL=C.UTF-8 wc -m <notes.md>` (a
+   UTF-8 locale, so that `wc -m` counts characters) must print fewer than 125,000 before step 6,
+   and again before each `gh release edit --notes-file`. For
    `v0.1.0-slice.3` the template's body (from its first line that starts with `# `) is kept at or
    under 108,000 characters by the xtask test `the_beta_notes_fit_a_release_page`, and its section
    "What is new since slice.2" is a summary whose full text is the committed file
@@ -268,10 +273,16 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    (https://github.com/Mxrider007/Tornect/blob/v0.1.0-slice.3/packaging/release/NOTES-v0.1.0-slice.3-changes.md;
    decision M1-141). That file is part of the notes and follows their rules (items 3 and 4), holds
    no marker (`the_release_documents_hold_no_marker_a_release_would_ship` fails on an `@@` in it)
-   and is published as committed, at the
-   tag: bringing the notes up to a commit means the summary, in one sentence for each change a
-   tester meets, and the full text in that file, whose appendix lists the documentation-only
-   commits that *Security reviews*' paragraph "Not reviewed" refers to.
+   and is published as committed, at the tag. Because step 5 tags the commit that `BUILD-INFO.txt`
+   names, that file can change only before step 1: the documentation pass that brings the notes up
+   to the release commit puts each change a tester meets into the summary in one sentence and its
+   full text into that file, and adds the documentation-only commits to its appendix (the list
+   that *Security reviews*' paragraph "Not reviewed" refers to). This step changes only the copy of
+   the template, and the copy's summary says nothing that the file at the release commit does not
+   say. If this step finds the full text behind the release commit, stop: commit the correction
+   and run the release again from step 1. Documentation-only commits that the appendix does not
+   list (the one that brings it up to date among them) are named under `@@NOT_REVIEWED_LATER@@`,
+   as the template comment says.
 5. Tag the commit that `BUILD-INFO.txt` names, then push the tag:
    `git tag -a v<version>-slice.<N> <commit> -m "Tornect <version>, slice pre-release <N>"`.
 6. Publish (the owner, or someone the owner has approved to publish):
