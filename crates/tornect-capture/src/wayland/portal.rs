@@ -72,8 +72,11 @@ const MAX_TOKEN: usize = 256;
 /// succeeds (xdg-desktop-portal 1.21.1: `handle_select_devices` and
 /// `start_done` in `remote-desktop.c`), so a restore cut short would cost the
 /// grant. A restore without a dialog took 0.31 s on GNOME 50 (decision
-/// M1-48); a dialog the desktop shows instead (a revoked token) outlives the
-/// session by this much at most.
+/// M1-48). A start that has not answered within it is closed and forgets the
+/// token it presented, since no grant stands behind it any more; a dialog the
+/// desktop shows instead (the grant was revoked or lost) thus outlives the
+/// session by this much, plus the [`CLOSE_WAIT`] that closing the portal
+/// session may take, at most.
 const RESTORE_GRACE: Duration = Duration::from_secs(3);
 
 /// The D-Bus the portal is reached on.
@@ -1109,9 +1112,11 @@ fn settle_presented(file: &Path, presented: &str, token: Option<&str>) {
 // Each token is good for one start: the portal takes the grant it stands for
 // away when `SelectDevices` looks it up, and stores it again only when `Start`
 // succeeds, under the token that start returns (the same one, on
-// xdg-desktop-portal 1.21.1). A well-formed token the portal no longer knows
-// is ignored, and the dialog is shown instead; a start that is refused, not
-// answered in time, or closed before it succeeded forgets the token, since no
+// xdg-desktop-portal 1.21.1). A token the portal no longer knows is ignored,
+// and the dialog is shown instead; one that is not a UUID (only a file edited
+// by hand holds one) is refused at `SelectDevices` (`validate_restore_token`),
+// and every start fails until the file is removed. A `Start` that is refused,
+// not answered in time, or closed before it succeeded forgets the token, since no
 // grant stands behind it any more (only an answer this side could not read
 // leaves the file: the portal may have stored the grant again). A first run's
 // grant is kept only for a session still wanted (Security §10 Q3); a restored

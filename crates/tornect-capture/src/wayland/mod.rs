@@ -59,8 +59,17 @@ pub struct WaylandOptions {
     /// The D-Bus the portal is reached on.
     pub bus: Bus,
     /// Turns `true` when the session the source is for ends before the open
-    /// does: the portal session is closed, which takes its dialog down, and no
-    /// restore token is kept for it.
+    /// does. A session already over when the desktop would be asked presents
+    /// no restore token and leaves the token file as it is. Otherwise a
+    /// first-run open (no stored token) ends its wait at once: the portal
+    /// session is closed, which takes its dialog down, and no restore token is
+    /// kept for it (Security §10 Q3). A restored open (a stored token
+    /// presented, so the grant was given at the desktop earlier) is still
+    /// waited for up to 3 s, because the portal took the stored grant away
+    /// when it looked the token up and stores it again only when `Start`
+    /// succeeds: the token that start returns in time is kept (unless the
+    /// file was revoked or granted anew meanwhile), and a start that does not
+    /// answer is closed and its spent token forgotten (capture-input-ffi-1).
     pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
     /// The most pictures a second the stream asks the compositor for (its
     /// `maxFramerate`, held to 1 to 120), so that the PipeWire thread copies
