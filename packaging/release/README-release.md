@@ -245,9 +245,14 @@ say in your report which program you used.
     Windows account with a password: an account that signs in only with
     Windows Hello (a PIN, a face or a fingerprint), or a passwordless
     Microsoft account, has no password for that prompt, and Tornect refuses
-    the grant. If a readiness row is red, note which one, and its words,
-    before you press "Enable anyway — it will not work until fixed"; over
-    Remote Desktop the row "Console owner" warns. Write down the device's
+    the grant. If a readiness row is red, note which one, its words, and
+    the words of the tick under the rows before you tick it: the tick
+    begins "Enable anyway —" and its words say what the red rows do. A red
+    "Screen capture permission", "Input permission", "Lock state" or
+    "Console owner" row refuses unattended sessions while it stays red; any
+    other red row does not stop them, and with "Panic key: unavailable"
+    Ctrl+Alt+End may end none of them, while Stop and `tornect panic` do.
+    Over Remote Desktop the row "Console owner" warns. Write down the device's
     password and the emergency stop code, each shown once. On Linux, press
     **Connect with password** on the Windows computer's card on Home, or run
     `./tornect connect --unattended <ID>`. An unattended session has never
@@ -560,11 +565,15 @@ Tornect bind it: on Windows through a keyboard hook and, in the window and in
 `tornect host` alike, a system shortcut for the same keys (neither yet tried on
 Windows). While a window that runs as administrator is in front, the hook may
 not see the keys; the shortcut is expected then to end every session as Stop
-does (not confirmed on Windows), without suspending the device's unattended
-access, which `tornect panic` does while the session is still live; once the
-shortcut has ended it, `tornect panic` suspends nothing: to keep the device
-out, use `tornect unattended suspend <device>` or `tornect unattended off`
-(Suspend or Turn off in Settings › Security). If Ctrl+Alt+End ends nothing there, use
+does (not confirmed on Windows), and a press only the shortcut sees suspends
+no unattended access. `tornect panic` suspends a device only while its
+unattended session has not ended yet, so run it instead of the key while such
+a window is in front; once the shortcut has ended the session, keep the device
+out with `tornect unattended suspend <device>` or `tornect unattended off` (or,
+where Tornect's window is the host, Suspend on the device's row or Turn off in
+its Settings › Security: a window opened beside `tornect host` cannot change
+grants, so there the two commands are the way). Tornect's note after such an
+end says the same, at most once a minute. If Ctrl+Alt+End ends nothing there, use
 Stop or `tornect panic`. Keys the other computer holds down in a Control
 session may still keep the shortcut from firing there (not yet tried on
 Windows), and so may presses and releases of Ctrl or Alt that it sends over
@@ -583,8 +592,9 @@ Ctrl+Shift+Home for Ctrl+End and Ctrl+Home, or Win+Ctrl+F4, which closes a
 virtual desktop, for Ctrl+F4). Each of them ends every session. Pressed at the
 keyboard where the keyboard hook sees it, the chord itself, alone or with only
 the Windows key added (the hook does not count that key), is a press of the
-panic key: it also suspends the unattended access of a device whose unattended
-session it ends, and two such presses within 2 s turn unattended access off
+panic key: it ends sessions as `tornect panic` does, suspending the unattended
+access of each device whose unattended session it ends, and two such presses
+within 2 s turn unattended access off
 (*Unattended access*); every other press of these keys, and any the other
 computer sends, ends every session as Stop does and nothing more (read in the
 code; not yet tried on Windows). Programs that use these keys (Hyper-V's
@@ -917,11 +927,11 @@ keyboard watcher: on Windows a press that only the system shortcut sees
 (likely while a window that runs as administrator is in front) ends every
 session and nothing else, and on Linux the key works only where the desktop's
 global-shortcuts portal bound it, which GNOME did not on the build machine
-(*Using the window*). `tornect panic` ends every session and suspends the
-unattended access of each device whose unattended session it ended, until you
-resume it, but leaves unattended access on, and every other device's access
-with it. The README of `v0.1.0-slice.2` said that two runs of `tornect panic`
-within 2 s turn it off: they never did.
+(*Using the window*). `tornect panic` never turns it off, however often it
+runs (the README of `v0.1.0-slice.2` said that two runs within 2 s did): it
+ends every session and suspends the unattended access of each device whose
+unattended session it ended, until you resume it, but leaves unattended access
+on, and every other device's access with it.
 An unattended session between two machines over Tor has not yet been run, only
 tests.
 

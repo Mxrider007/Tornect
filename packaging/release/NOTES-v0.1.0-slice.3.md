@@ -8,12 +8,11 @@
      security review (on a snapshot of main at ff91ed42) and the trial runs of 2026-12-08 of the release tooling and of
      the upgrade check on the build VM (not the release's evidence), and then for groups followups-b4 and integration-2
      (merged by a8cf6428 and a9d37af9, without a conflict) and the last part of the integration security review (on a
-     snapshot of main at a9d37af9). Every fix group of the beta is in, except group integration-3. Pending when this was
-     written: group integration-3, which rewords three sentences of the program that the review's last part found
-     misleading (the help text of `tornect panic`, the unattended wizard's tick, the note for an end by the Windows hot key
-     alone), was in work, and the beta waits for it; the last documentation pass records it (its result, its reviews, the
-     final words, README-release.md's step 12 and the plan's §B.8.7.1); groups r2-host-cli-2 and linux-host-2 were not
-     started and come after the beta.
+     snapshot of main at a9d37af9), and then, in the last documentation pass, for group integration-3 (merged by
+     cb17c392, without a conflict), which rewords three sentences of the program that the review's last part found
+     misleading (the help and the answer of `tornect panic`, the unattended wizard's tick, the note for an end by the
+     Windows hot key alone). Every fix group of the beta is in, and nothing is pending for the beta; groups
+     r2-host-cli-2 and linux-host-2 were not started and come after it.
      Before publishing (each is a row of docs/VERIFICATION.md, docs/notes/m2-state.md or docs/notes/decisions.md):
      - the greps of docs/RELEASING.md step 2 print nothing on the release commit: no @@ in README-release.md, which
        the zips carry as committed, no TODO-GROUPS comment in this file, and no @@ in
@@ -34,14 +33,16 @@
        Windows lint (the merged hotkey.rs; corrected by 4c74489c, whose trial run 48104177602 succeeded), with the
        native Windows tests passing; the trial runs 48134192871 on a8cf6428 and 48135284754 on a9d37af9 (main with
        groups integration-1, followups-b4 and integration-2) succeeded, the Windows tests the three groups' authors named
-       among them (the ledger's row "The trial CI run on main with the last groups merged"); CI's push run of main at
-       a9d37af9 is not recorded here; if the release commit fails a job, the notes say so where @@CI_RUN@@ stands, and in
-       *Known limitations*;
+       among them (the ledger's row "The trial CI run on main with the last groups merged"); CI's push runs of main at
+       a9d37af9 (48143094200) and fb45c112 (48153600624) succeeded; the trial run on cb17c392 (main with group
+       integration-3) is the ledger's row of that name; if the release commit fails a job, the notes say so where
+       @@CI_RUN@@ stands, and in *Known limitations*;
      - the integration security review: its four parts (four themes on a snapshot of main at 41caaaf8, two at
        9a2aa8cb, two at ff91ed42, four at a9d37af9) are recorded in *Security reviews* and *Known limitations*; of its
-       six medium findings, the two in the code are closed by the merges 751f1e1f (group integration-1) and a9d37af9
-       (group integration-2), the one in the documents is corrected, and the three in the program's words wait for group
-       integration-3, which the last documentation pass records; the release run fills @@INTEGRATION_REVIEW@@ and
+       six medium findings none is open: the two in the code are closed by the merges 751f1e1f (group integration-1) and
+       a9d37af9 (group integration-2; the hot key not tried on Windows), the one in the documents is corrected, and the
+       three in the program's words are answered by group integration-3 (merged by cb17c392; read by that group's own
+       reviews only, the hot key's note never seen on Windows); the release run fills @@INTEGRATION_REVIEW@@ and
        @@NOT_REVIEWED_LATER@@ (below); add every later documentation-only commit, once merged, to the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md (the list that *Security reviews*' paragraph "Not reviewed"
        refers to), and name in that paragraph any that changes the plan or the decisions beside 685e8211, 4da8bb1e,
@@ -78,14 +79,13 @@
        dev VM", parts (1) to (4), with the release's Linux binary: the lines they ask for, or what did not run),
        @@UPGRADE_CHECK@@ (tests/live/upgrade-check.sh <slice.2's tornect> <this release's tornect>: PASS, SKIPPED and
        FAIL counts and the report's path),
-       @@INTEGRATION_REVIEW@@ (what the text before it does not hold of the integration review after its last part:
-       group integration-3's answer to the last part's three findings of medium severity, its merge and its reviews'
-       verdicts, and any review of that merge; or "none"),
-       @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit and the text before it does not
-       name: the code commits by hash,
-       a merge resolved by hand, and the documentation commits that change the plan or the decisions, group
-       integration-3's among them; or "none"; documentation-only commits that the appendix of
-       packaging/release/NOTES-v0.1.0-slice.3-changes.md does not list named as such),
+       @@INTEGRATION_REVIEW@@ (anything about the integration review or group integration-3 that the text before it
+       does not hold, such as a review of the merge cb17c392; or "none"),
+       @@NOT_REVIEWED_LATER@@ (what no review read up to the release commit and the text before it does not name: the
+       commits of the last documentation pass by hash, those that change the plan or the decisions named as such, the
+       orchestrator's ledger commit, and any later commit (code by hash, a merge resolved by hand); or "none";
+       documentation-only commits that the appendix of packaging/release/NOTES-v0.1.0-slice.3-changes.md does not
+       list named as such),
        @@RELEASE_SMOKE_RUN@@ (before publishing: "not yet run: it runs when this page is published"; after its run,
        its number and per job what it printed, put in with gh release edit --notes-file, as was done for slice.2);
        grep '@@' <notes.md> prints nothing before the copy is published;
@@ -186,6 +186,9 @@ Unmarked items have not necessarily run live: the full text gives each one's sta
   Shift, the Windows key or both, as a system hot key, held while Tornect hosts (with a `panic_key` of one modifier up
   to eight, such as Ctrl+Shift+End for Ctrl+End); a press only it sees ends sessions as Stop does and never suspends unattended
   access. The readiness row "Panic key" there is a yellow warning whenever the key is bound.
+- `tornect panic --help` and its answer, the Windows hot key's note and the unattended wizard's tick "Enable anyway"
+  now say what each does: `tornect panic` never turns unattended access off, and only four red readiness rows
+  refuse unattended sessions (the zipped README's step 12).
 - On Windows, `tornect doctor`'s `windows session:` line says whether this is the console or a Remote Desktop
   session.
 - On Linux, `tornect host` says at start that it asks the desktop to let Tornect watch the panic key; each answer
@@ -311,23 +314,11 @@ updates*), so its tests did not run there; the Windows lint passed; the native W
 added passed; macOS 2911 passed, 46 failed (the 44 failures known before and two timing tests in files that did
 not change), 11 ignored. Run 48044083470 on `7a81c31a` (with group followups-b3): **the native Windows tests passed**,
 2920 passed, 0 failed, 12 ignored, the keystore's contention test among them; the Windows lint passed; the Linux gate
-stopped at the advisory check again; macOS 2920 passed, 46 failed (the same 46), 11 ignored. Run 48051278786 on
-`ee887049` (with group tor and the serde_json update) succeeded: the Linux gate green (`verify: all gates green`,
-3168 passed, 0 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2943 passed, 0 failed,
-12 ignored); macOS 2945 passed, 44 failed, 11 ignored. `main` was pushed at `560f4666` on 2026-12-08, and run
-48057413884 of that push succeeded too: the Linux gate green (3168 passed, 0 failed, 26 ignored), the Windows lint and
-the native Windows tests passed (2943 passed, 0 failed, 12 ignored), macOS 2944 passed, 45 failed, 11 ignored; so
-`main` on GitHub is green on Windows again. The trial run 48061245383 on `41caaaf8` (with group r2-host-cli-1) was
-cancelled by the next run on that branch after its Linux gate (3192 passed, 0 failed, 26 ignored, `verify: all gates
-green`) and its Windows lint had passed. The trial run 48064099552 on `9a2aa8cb` (with group r2-ui too) succeeded: the
-Linux gate green (3209 passed, 0 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2983
-passed, 0 failed, 12 ignored); macOS 2983 passed, 47 failed, 11 ignored. `main` was pushed at `9a2aa8cb`, and run
-48075253815 of that push succeeded: the Linux gate green (3209 passed, 0 failed, 26 ignored; advisories ok against the
-database `35cac1c50546` of 2026-12-08 11:47:55 UTC), the Windows lint passed, the native Windows tests passed (2983
-passed, 0 failed, 12 ignored); macOS 2985 passed, 45 failed, 11 ignored. `main` was pushed again at `8715d8d9` (a
-documentation pass that added one xtask test), and run 48082158417 succeeded: the Linux gate green (3210 passed, 0
-failed, 26 ignored), the Windows lint passed, the native Windows tests passed (2984 passed, 0 failed, 12 ignored);
-macOS 2985 passed, 46 failed, 11 ignored. Group linux-host-1 is in none of these. The trial run 48093573633 on
+stopped at the advisory check again; macOS 2920 passed, 46 failed (the same 46), 11 ignored. Runs 48051278786 (`ee887049`, a trial), 48057413884 (`main` pushed at `560f4666`), 48064099552 (`9a2aa8cb`, a
+trial), 48075253815 and 48082158417 (`main` at `9a2aa8cb` and `8715d8d9`) succeeded: the Linux gate green (3168 to
+3210 passed), the Windows lint and the native Windows tests passed (2943 to 2984 passed), 0 failed in each; macOS
+failed 44 to 47; so `main` on GitHub is green on Windows again. The trial run 48061245383 on `41caaaf8` was cancelled
+by the next after its Linux gate and Windows lint had passed. Group linux-host-1 is in none of these. The trial run 48093573633 on
 `7bd8af2f` (`main` with that group) **failed**: clippy stopped the Linux gate and the Windows lint on the merged
 `crates/tornect-platform/src/hotkey.rs` (six times "unnecessary qualification", on five lines that only the merge
 made wrong), so the gate's
@@ -339,13 +330,17 @@ Windows 2990 passed, 0 failed, 12 ignored), and so did the runs of `main` at `75
 failed 45 or 46 tests in each. The trial runs 48134192871 on `a8cf6428` (with groups integration-1 and followups-b4)
 and 48135284754 on `a9d37af9` (with group integration-2 too) succeeded: the Linux gate green (3255 and 3268 passed, 0
 failed, 26 ignored), the Windows lint passed, the native Windows tests passed (3011 and 3024 passed, 0 failed, 12
-ignored), with the Windows tests the three groups named; macOS failed 45 and 46.
-CI's run of this release's commit:
+ignored), with the Windows tests the three groups named; macOS failed 45 and 46. So did CI's push runs of `main`
+48143094200 at `a9d37af9` and 48153600624 at `fb45c112` (with the documentation merge `dde443fd`): the Linux gate
+3268 and 3269 passed, native Windows 3024 and 3025, 0 failed; macOS failed 46 and 45.
+The trial run on `cb17c392` (`main` with group integration-3) and CI's run of this release's commit:
 @@CI_RUN@@
 
 **The gate.** `cargo xtask verify` passed on the build VM on `9a2aa8cb` (2026-12-08; 3209 passed, 0 failed, 26
-ignored) and on `a9d37af9` (2026-12-08), which holds every fix group of the beta but integration-3: 3268 passed, 0 failed, 26 ignored, `verify: all gates green` (`docs/VERIFICATION.md`). It did not run
-on any commit between them; each group's lane ran its own suite on its own head. On this release's commit:
+ignored) and on `a9d37af9` (2026-12-08; every fix group of the beta but integration-3): 3268 passed, 0 failed, 26
+ignored, `verify: all gates green` (`docs/VERIFICATION.md`). It ran on no commit between them, and on none after
+`a9d37af9` when these notes were written; each group's lane ran its own suite on its own head. On `cb17c392` (`main`
+with group integration-3) and on this release's commit:
 @@GATE_RESULT@@
 
 ## Not verified
@@ -367,7 +362,7 @@ on any commit between them; each group's lane ran its own suite on its own head.
 - **Anything on a Windows desktop** (Windows 10 or 11, at a person's screen), and any session between a Linux and a
   Windows machine. Everything this work changed for Windows has run at most as CI's tests on GitHub's Windows
   Server runner (*CI*, this release's run included), never on a Windows desktop: the start-up box, the Remote Desktop readings and the
-  viewer's line, the panic key's system hot key (also with keys a viewer holds), the square indicator, the log file and its lock (a lock held
+  viewer's line, the panic key's system hot key (also with keys a viewer holds) and its note, the square indicator, the log file and its lock (a lock held
   by another process, the purge through a junction), the keystore's lock (whose native test passed in CI run
   48044083470, *CI* above; two first starts on a Windows machine not run), `sessions.log.lock` through `LockFileEx`, the dual-stack socket's IPv4 source, Arti 0.49
   and `lyrebird.exe` 0.10.0, netdev 0.48.1's interface list, arboard 3.7.0, wgpu 30.0.2 on DX12, keyring-core 1.1.0
@@ -748,6 +743,13 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   reads the file as intact (note 3 of the review of finding B, partly fixed; reasoned by the reviewer, not run).
 - **unattended-auth-8 (put off):** the check that a copied state folder runs on another machine does nothing on
   Windows and macOS.
+- The wizard's tick "Enable anyway — …" describes the red rows as last read: its words can change under a tick
+  already given when the rows are read again, and of a red row that does not refuse sessions it says only that,
+  not what it costs later (a keystore that is not persistent makes the store fail closed after a restart) (lows of
+  group integration-3's reviews).
+- `tornect panic` answers that a device whose unattended session it ended "is suspended" a moment before that is
+  written (after the session's goodbye, which waits up to 1 s): wait a second before `tornect unattended status`
+  (a low of group integration-3's review).
 - **Where this home's unattended key file exists but cannot be read** (its permissions changed by a restore, a disk
   error), the host writes none of its own `sessions.log` lines until it can be read again: your attended pairings and
   sessions, refused pairings, Remove-device, router and services lines (untagged, they would make the log read as
@@ -839,9 +841,12 @@ By the identifiers of the security reviews and the audit that found them:
   to the computer's own screen is `tscon <session id> /dest:console` (as administrator); Microsoft's page for tscon
   does not describe this use, and says "You can't connect to the console session." This project has not tried it.
 - **premortem-windows-4 (partly fixed):** while a window that runs as administrator is in front, Ctrl+Alt+End may
-  only end the session as Stop does, through the system hot key; that suspends nothing, nor does a `tornect panic`
-  after it: keep the device out with `tornect unattended suspend <device>` or `off`. Whether the hot key fires then,
-  and for keys injected with `SendInput`, no source confirms (NEEDS-DEVICE(windows)). Until tried on Windows, a
+  only end the session as Stop does, through the system hot key; a press only that shortcut sees suspends no
+  unattended access. `tornect panic` suspends a device only while its unattended session has not ended yet, so run it
+  instead of the key while such a window is in front; once the shortcut has ended the session, keep the device out
+  with `tornect unattended suspend <device>` or `tornect unattended off` (or, where Tornect's window is the host, Suspend
+  on the device's row or Turn off in its Settings › Security). Whether the hot key fires while such a window is in
+  front, and for keys injected with `SendInput`, no source confirms (NEEDS-DEVICE(windows)). Until tried on Windows, a
   Control viewer may keep the hot key from firing (keys held, or Ctrl or Alt released over and over); Stop and
   `tornect panic` always end sessions. Use the dedicated End key, not the keypad's.
 - A second host on one Windows desktop gets no hot key if its chord is one the first holds (a low; not run).
@@ -1138,6 +1143,10 @@ groups ran the tests):
 - **Group integration-2** (`9a2aa8cb..b4c95ec3`, merged by `a9d37af9`): the review (static, `df703ac7`) found the code
   sound and blocked only on the documents, which described the old hot key; the second check found nothing blocking;
   the second reading (static) accepted the new texts, which decision M1-144, the ledger and the second file carry.
+- **Group integration-3** (`a9d37af9..931dab96`, merged by `cb17c392` without a conflict): the review (static,
+  `c11cccbc`) found no code defect and asked for changes for one omission in the documents (this page's copy of the
+  false remedy, corrected); the second check took each fix away and saw its tests fail; three follow-up commits; the
+  second reading closed it with nothing blocking, on condition that the documents take its three texts (they do).
 - **The integration security review** (2026-12-08, `integration-review.json`): the one review that read the fix
   groups together, theme by theme, for defects where separately reviewed groups meet, one security reviewer per
   theme and a second reader for each finding of medium severity or higher. Its first part read four themes on a
@@ -1154,7 +1163,9 @@ groups ran the tests):
   Windows host, the plan's §B.8.16 checklist (run clause by clause and finished) and the release documents' remaining
   lines. Nothing of medium severity in what the code does; three in the program's own words, each confirmed by its
   second reader (the help of `tornect panic`, the unattended wizard's tick, the hot key's note), answered by group
-  integration-3, in work when these notes were written: the beta waits for it; 14 lows. Of the 54 lows in all, those
+  integration-3, merged by `cb17c392`; 14 lows. Of the six of medium severity none is open: two closed in the code
+  (the hot key's not tried on Windows), one corrected in the documents, three in the program's words (read by that
+  group's own reviews only; the hot key's note never seen on Windows). Of the 54 lows in all, those
   a tester can meet are under *Known limitations*, and every one is in `docs/VERIFICATION.md`. @@INTEGRATION_REVIEW@@
 
 No review in this list found a critical issue, and one found a high one, in a change of group r2-host-cli-1 that its
@@ -1167,9 +1178,10 @@ found sound, and in its last part `bf7d9f44`, `7b451860`, `6154ce8d` (xtask's te
 `0bc9b117` (`tests/live/upgrade-check.py`), none in the zips: sound, but for one low. It read the hand-resolved merge
 `7bd8af2f` and `4c74489c`, the merges `751f1e1f`, `a8cf6428` and `a9d37af9`, the plan's and the decisions' commits
 since slice.2 up to `6dbfb840`, and decision M1-141 (`5a4c3a5b`, `9934d574`); every other code commit of that range
-was read by its own group's reviews. No review has read: the xtask test `f8409463`; a correction of the upgrade
-check's script, made after the review's last part; group integration-3's commits and merge, read only by that group's
-own reviews; and the documentation commits that change the plan or the decisions, `685e8211`, `4da8bb1e`, `84d854af`
+was read by its own group's reviews. No review has read: the xtask test `f8409463`; `fb45c112`, a correction of the
+upgrade check's script (`tests/live/upgrade-check.py`, not in the zips) made after the review's last part; group
+integration-3's commits `20f561eb`, `b33f470b`, `c11cccbc`, `96df5a90`, `ec6f4204` and `931dab96`, read only by that
+group's own reviews, and its automatic merge `cb17c392`; and the documentation commits that change the plan or the decisions, `685e8211`, `4da8bb1e`, `84d854af`
 and `21b940e6` (group integration-1, and corrections) and `5943d9f4`, `21fc2752`, `9dce2f7f` and `76a03cc5`
 (groups integration-2 and followups-b4, and corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records need no security review: the commits listed by hash, with what counts as such, in the appendix of
