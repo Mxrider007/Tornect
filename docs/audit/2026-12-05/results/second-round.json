@@ -8050,6 +8050,507 @@
     "Make the fresh-file-at-the-name test run on Windows too (cfg(windows), accepting that the create can fail with PermissionDenied when the deleted name is still delete-pending), so the name-age check at keystore.rs:236 is covered somewhere",
     "Before tagging, apply the author's doc_changes_needed (decisions.md M1-114 amendment, VERIFICATION.md row, audit README row) and correct the head hash recorded for this range to ff187349ea512028e9eef65915523d7b97feb968"
    ]
+  },
+  "fix:integration-3": {
+   "start": "a9d37af91046c7f8b282111e470da9a114e1015e",
+   "head": "c11cccbce0e5159f03788808d79560287bf7609c",
+   "outcomes": [
+    {
+     "id": "panic-help-claims-twice-turns-off",
+     "outcome": "fixed",
+     "commits": [
+      "20f561eb"
+     ],
+     "test": "New: apps/tornect tests::the_panic_help_says_what_the_command_does. It reads the `panic` subcommand's about and long about from `Cli::command()`. Neither may contain \"second press\", \"twice\", \"panic key\" or \"host-wide\". The about must equal the new short line, and the long about must hold the three new sentences. Before the fix it failed with: \"`second press` in: End every session now and, on a second press within 2 s, turn unattended access off host-wide (§B.8.7.4)\". Changed: unattended::tests::tornect_panic_says_what_it_did now checks the answer's new text exactly. Before the fix it failed with left: Some(\"Every handshake and session was ended; a device whose unattended session was ended is suspended until you resume it.\") against the new right.",
+     "notes": "`IpcOp::Panic` (apps/tornect/src/unattended.rs `dispatch`) only fires `kill(PANIC)`. The double press exists only in `host::PanicPresses`. `KillSwitch::kill` (tornect-signal fsm/host.rs) returns nothing, so the host cannot know whether it suspended a device. Hence PANIC_DONE says \"if any\" and adds no state. New help, short line (shown by `tornect --help`): \"End every session now; this does not turn unattended access off\". Long help (`tornect panic --help`) adds: \"Ends every handshake and session of the host running for this home, attended or unattended. A device whose unattended session this ends is suspended until you resume it (`tornect unattended resume <device>`). It does not turn unattended access off, however often it runs: `tornect unattended off` does.\" It says nothing of the panic key. New PANIC_DONE: \"Every handshake and session was ended; a device whose unattended session this ended, if any, is suspended until you resume it. This did not turn unattended access off: `tornect unattended off` does.\" `tornect panic` prints it after \"Sessions ended on the host for <home>. \". The store-less answer (\"every handshake and session was ended\") is unchanged. I wrote \"does not turn … off\" rather than \"stays on\" because the latter is false on a host whose access is already off."
+    },
+    {
+     "id": "hot-key-note-points-to-a-suspend-that-no-longer-applies",
+     "outcome": "fixed",
+     "commits": [
+      "b33f470b"
+     ],
+     "test": "New: panic_hot_key::tests::the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end. After the first sentence, any sentence that names `tornect panic` or the panic key must say they \"suspend only a device whose unattended session has not ended\". The note must not say \"also suspends\". It must name `tornect unattended suspend <device>`, `tornect unattended off` and the window's \"Suspend on its row or Turn off in the window's Settings, Security\". The test also checks that `tornect unattended suspend` and `off` exist in `Cli::command()`. Before the fix it failed with: \"offered as a remedy after the end: `tornect panic`, or the panic key alone with no such window in front, also suspends it.\" Rewritten: the_hot_keys_end_reaches_the_windows_recent_activity now runs a host with its store (`PanicPresses` with a guard from `unattended::test_context`) and one without. The store-less note must be HOT_KEY_END_NOTE_WITHOUT_STORE and must not contain \"unattended\", \"tornect panic\" or \"suspend\". Before the fix it failed with: \"`unattended` without a store: The panic key was seen only as its system shortcut … also suspends it.\" Kept and widened to both notes: the_hot_keys_note_names_a_viewer_with_control_as_a_cause and the_hot_keys_note_claims_no_end_it_cannot_know. Kept: the once-a-minute limit in an_end_by_the_hot_key_alone_says_so_once.",
+     "notes": "New HOT_KEY_END_NOTE, for a host with its store: \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: this shortcut suspends no unattended access. To keep a device out now, suspend it or turn unattended access off: `tornect unattended suspend <device>` or `tornect unattended off`, or Suspend on its row or Turn off in the window's Settings, Security. `tornect panic` and the panic key suspend only a device whose unattended session has not ended yet.\" New HOT_KEY_END_NOTE_WITHOUT_STORE, for a host whose `PanicPresses` has no guard: \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does.\" `end_only` now takes the note as a parameter, and `PanicPresses::hot_key_end` picks it by `guard.is_some()`. Nothing else changed: the kill, the once-a-minute limit, and the thread the note is written on. I checked each name against the code: UnattendedCmd::Suspend and Off; the guard's `suspend` and `master_off` are deny-direction with no re-auth; the Security page's row button is \"Suspend\" (security.rs ROW_OPS) and its master button is \"Turn off\" (TURN_OFF). The page is written \"Settings, Security\" because the program's own texts write it that way (main.rs, home.rs NOT_READY). \"has not ended yet\" was chosen over \"still live\" because a panic during the block window also suspends (fsm/host.rs, the `kill.fired()` checks before accept). The winlint ran after this item and was clean."
+    },
+    {
+     "id": "hot-key-note-contradicts-the-helpers-panic",
+     "outcome": "fixed",
+     "commits": [
+      "b33f470b"
+     ],
+     "test": "panic_hot_key::tests::an_end_by_the_hot_key_alone_says_so_once now requires \"this shortcut suspends no unattended access\" and forbids \"no unattended access was suspended\". Before the fix it failed with: \"an outcome it cannot know: The panic key was seen only as its system shortcut (...) which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\"",
+     "notes": "This is the low finding's wording part, as the brief asks: the clause is now a statement about the shortcut, not about the outcome. Its alternative (skip the note when a PANIC kill fired within the last second) needs new state and was not done. The opening clause \"The panic key was seen only as its system shortcut\" is unchanged. It speaks for the host process's own watch; in the helper case the elevated helper's hook saw the press through its own path."
+    },
+    {
+     "id": "enable-anyway-says-wont-work-for-non-gating-rows",
+     "outcome": "fixed",
+     "commits": [
+      "c11cccbc"
+     ],
+     "test": "Rewritten: wizard::tests::a_red_row_needs_enable_anyway. It finds the tick by role CheckBox and a label that starts \"Enable anyway\" (new harness helper `Window::tick`), runs five cases through the egui harness, and ticks the box and continues to the summary in each red case. The cases: no red row; a failed panic key alone (must say \"does not stop unattended sessions\" and the panic-key clause, never \"will not work\" or \"refused\"); a failed capture row (says refused); input, lock state, panic key and session log together (both kinds); an unknown panic key (\"may not end them\", never \"ends none\"). Before the fix it failed with: \"`Enable anyway — the red row \\\"Panic key\\\" does not stop unattended sessions` not in: Enable anyway — it will not work until fixed\". New: wizard::tests::the_tick_names_each_red_row_and_only_those (exact texts; a warning row is not named). New drift guards, which pass with or without the fix because they hold the list, not the text: wizard::tests::the_refusing_rows_are_the_gates (for each name in FIELD_NAMES, REFUSING_ROWS agrees with ReadinessSnapshot::host_not_ready_cause and with the tick's words) and tornect-signal unattended::tests::the_live_gate_refuses_on_the_rows_of_the_rule (the live `readiness_reject`, fed by a SharedReadiness, refuses with the rule's cause row by row, on exactly capture, input, lock_state and console_owner).",
+     "notes": "`enable_anyway(rows)` builds the tick from the rows `check` already shows. A row counts as red under the same test `check` uses: `readiness_line(..).0 == Tone::Danger`. `red`, and the Continue rule `!red || w.enable_anyway`, are byte-for-byte unchanged. The texts: refusing rows: \"Enable anyway — unattended sessions are refused while the row \\\"Screen capture permission\\\" is red\" (\"the rows … and … are red\" for several). Other rows: \"Enable anyway — the red row \\\"Session log intact\\\" does not stop unattended sessions\" (\"do not stop them\" after a refusing part, joined by \"; \"). A failed panic key adds \", and while the panic key is unavailable it ends none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)\". An Unknown panic key adds \", and the panic key may not end them (…)\". Checked against the code: the banner's \"Stop sharing\" and the indicator window's \"Stop\" both send Action::StopSharing (host-wide kill, BYE{USER}). The indicator's button is \"Stop\", not the \"End\" of the brief and of the plan's pill. \"the sharing bar\" follows the Security page's own STOP_LINE. A failed panic_key (NotTried/Unavailable, which includes a stopped watch) ends nothing, because on Windows the hot key is registered only on the hook's thread (M1-119 (3)). A failed admin_helper row says sessions at the administrator level start without it. The consent_indicator row never fails (it warns), and the background-start gate is separate from the rows. The words say \"while … is red\" and \"while … unavailable\", so they claim nothing beyond the reading. No core or gate code changed; only a test was added to tornect-signal."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/PLAN.md (and the verbatim copy TORNECT_PLAN.md at the repo root), §B.8.7.1 ⑥, line 1824",
+     "change": "Replace `red rows need \"Enable anyway — it will not work until fixed\";` with: `a red row needs the tick \"Enable anyway — …\", whose words say what the red rows do as last read (the gate rule of §B.8.14): a red capture, input, lock-state or console-owner row \"unattended sessions are refused while the row \"…\" is red\"; any other red row \"the red row \"…\" does not stop unattended sessions\"; a red panic key adds \", and while the panic key is unavailable it ends none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)\" (decision M1-1xx, group integration-3);`. This changes normative plan text, so it needs a decision row (next entry)."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Add a decision row (next free number): `| M1-1xx | 2026-12-08 | The program's words about ending sessions and unattended access (the integration review's last part: panic-help-claims-twice-turns-off, hot-key-note-points-to-a-suspend-that-no-longer-applies with hot-key-note-contradicts-the-helpers-panic, enable-anyway-says-wont-work-for-non-gating-rows; group integration-3; amends the tick wording of §B.8.7.1 ⑥) | (1) `tornect panic`'s help reads \"End every session now; this does not turn unattended access off\" and, in full, \"Ends every handshake and session of the host running for this home, attended or unattended. A device whose unattended session this ends is suspended until you resume it (`tornect unattended resume <device>`). It does not turn unattended access off, however often it runs: `tornect unattended off` does.\"; its answer reads \"Every handshake and session was ended; a device whose unattended session this ended, if any, is suspended until you resume it. This did not turn unattended access off: `tornect unattended off` does.\" (the kill switch does not tell whether it ended one). (2) The Windows hot key's note (see the M1-1xx of group integration-2, item (4)) now ends \"…which ends sessions only as Stop does: this shortcut suspends no unattended access. To keep a device out now, suspend it or turn unattended access off: `tornect unattended suspend <device>` or `tornect unattended off`, or Suspend on its row or Turn off in the window's Settings, Security. `tornect panic` and the panic key suspend only a device whose unattended session has not ended yet.\"; a host without its unattended store says only its first sentence, ending \"…which ends sessions only as Stop does.\" (3) The wizard's ⑥ tick says what the red rows do by the §B.8.14 gate (texts in §B.8.7.1 ⑥); the refusing rows are a list in the wizard held to `ReadinessSnapshot::host_not_ready_cause` and to the host's live gate by tests. `20f561eb`, `b33f470b`, `c11cccbc` (branch `fix/slice3-a`) | Each sentence told the person at the host something false: that a second `tornect panic` turns access off; that `tornect panic` or the key still suspends a device after the hot key's end, when nothing is armed by then; that nothing works until a red row is fixed, while only four rows refuse and \"Panic key: unavailable\" (the usual state on GNOME, M1-138) lets sessions start. Words only: nothing on the wire, on disk, or in what a panic path, the gate or Continue does | Making the panic-key row gate (against §B.8.14; it would keep unattended access off for good on GNOME); the hot key's end remembering the devices it ended so that a later panic suspends them; `IpcOp::Panic` counting as a press of the key (each needs a decision of its own) |`."
+    },
+    {
+     "file": "packaging/release/README-release.md, step 12 (lines 234-236)",
+     "change": "Replace `If a readiness row is red, note which one, and its words, before you press \"Enable anyway — it will not work until fixed\"; over Remote Desktop the row \"Console owner\" warns.` with: `If a readiness row is red, note which one, its words, and the words of the tick under the rows before you tick it: the tick begins \"Enable anyway —\" and says what the red rows do. A red \"Screen capture permission\", \"Input permission\", \"Lock state\" or \"Console owner\" row refuses unattended sessions while it stays red; any other red row does not stop them, and with \"Panic key: unavailable\" Ctrl+Alt+End ends none of them (Stop or `tornect panic` does). Over Remote Desktop the row \"Console owner\" warns.`"
+    },
+    {
+     "file": "packaging/release/README-release.md, the panic key paragraph (lines 537-540)",
+     "change": "Replace `without suspending the device's unattended access, which `tornect panic` does. If Ctrl+Alt+End ends nothing there, use Stop or `tornect panic`.` with: `without suspending the device's unattended access. `tornect panic` suspends a device only while its unattended session has not ended yet: once the shortcut has ended it, keep the device out with `tornect unattended suspend <device>` or `tornect unattended off` (or Suspend or Turn off in Settings › Security), as Tornect's note then says. If Ctrl+Alt+End ends nothing there, use Stop or `tornect panic`.`"
+    },
+    {
+     "file": "packaging/release/README-release.md, line 859 (already on the correction list of panic-twice-claimed-for-cli; repeated so that it matches the program's new help)",
+     "change": "Replace `` `tornect panic` pressed twice within 2 s turns it off too. `` with `` `tornect panic` never turns it off, however often it runs. ``. Also add `apps/tornect/src/main.rs` (the clap help) to that correction list's grep targets, and add \"second press\" as a search term."
+    },
+    {
+     "file": "docs/VERIFICATION.md, row 'The panic key's suspend' (line 969)",
+     "change": "Replace the quoted answer `` `tornect panic` answers \"Every handshake and session was ended; a device whose unattended session was ended is suspended until you resume it.\" `` with `` `tornect panic` answers \"Every handshake and session was ended; a device whose unattended session this ended, if any, is suspended until you resume it. This did not turn unattended access off: `tornect unattended off` does.\" (the kill switch does not tell whether it ended one; `20f561eb`) ``."
+    },
+    {
+     "file": "docs/VERIFICATION.md, row 'The wizard's readiness step' (line 1100)",
+     "change": "Replace the row with: `| The wizard's readiness step (§B.8.7.1 ⑥): the rows as the window host last read them, with the static advisory; a red row needs the tick \"Enable anyway — …\" before the summary (Continue does nothing until it is ticked), and with no red row nothing is asked. The tick says what the red rows do by the gate of §B.8.14 (integration review, enable-anyway-says-wont-work-for-non-gating-rows, `c11cccbc`): a red capture, input, lock-state or console-owner row \"unattended sessions are refused while the row \"…\" is red\"; any other red row \"the red row \"…\" does not stop unattended sessions\" (\"them\" after a refusing part); a red panic key adds \", and while the panic key is unavailable it ends none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)\" (\"the panic key may not end them\" for an unknown key). The wizard's refusing rows are held to `ReadinessSnapshot::host_not_ready_cause`, and that rule to the host's live gate, row by row | VERIFIED (unit, egui harness) | `pages::settings::wizard::tests::{a_red_row_needs_enable_anyway, the_tick_names_each_red_row_and_only_those, the_refusing_rows_are_the_gates}`; tornect-signal `unattended::tests::the_live_gate_refuses_on_the_rows_of_the_rule` |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md (new row, next to the §B.8.7.4 rows)",
+     "change": "Add: `| `tornect panic`'s help (§B.8.7.4; integration review, panic-help-claims-twice-turns-off, `20f561eb`): `tornect --help` lists it as \"End every session now; this does not turn unattended access off\"; `tornect panic --help` adds \"Ends every handshake and session of the host running for this home, attended or unattended. A device whose unattended session this ends is suspended until you resume it (`tornect unattended resume <device>`). It does not turn unattended access off, however often it runs: `tornect unattended off` does.\" Before, it said that a second press within 2 s turned unattended access off host-wide, which `tornect panic` never did | VERIFIED (unit) | `tests::the_panic_help_says_what_the_command_does` (apps/tornect) |`"
+    },
+    {
+     "file": "group integration-2's decision record M1-1xx, item (4) (pending in target/tmp/doc-changes/integration-2.md line 8; in docs/notes/decisions.md once applied)",
+     "change": "Replace the quoted note `\"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\"` with `\"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does: this shortcut suspends no unattended access. To keep a device out now, suspend it or turn unattended access off: `tornect unattended suspend <device>` or `tornect unattended off`, or Suspend on its row or Turn off in the window's Settings, Security. `tornect panic` and the panic key suspend only a device whose unattended session has not ended yet.\" On a host without its unattended store it reads only \"The panic key was seen only as its system shortcut (for one, pressed here while a window that runs as administrator was in front or with other keys held, or sent by a viewer with control), which ends sessions only as Stop does.\" (group integration-3, `b33f470b`)`."
+    },
+    {
+     "file": "group integration-2's VERIFICATION row (pending in target/tmp/doc-changes/integration-2.md line 33)",
+     "change": "In its test list `panic_hot_key::tests::{…}`, add `the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end`. Add `b33f470b` to its commits. After its step (6) expectation (\"…shows \\\"The panic key was seen only as its system shortcut …\\\" once…\"), add: `; the note names `tornect unattended suspend <device>` and `tornect unattended off`; running `tornect panic` afterwards answers \"… a device whose unattended session this ended, if any, is suspended …\" and `tornect unattended status` still shows the grant Active (nothing was live to suspend)`."
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3*.md (release notes)",
+     "change": "Under the slice's changes, add one line per sentence: \"`tornect panic --help` no longer says that a second run within 2 s turns unattended access off (it never did); it says `tornect unattended off` does, and the command's answer says a device is suspended only 'if any' unattended session was ended.\"; \"On Windows, the note after an end by the panic key's system shortcut alone now names what still keeps a device out (`tornect unattended suspend <device>`, `tornect unattended off`, or Suspend / Turn off in Settings › Security) instead of `tornect panic`, which no longer reaches a session that has ended; a host without its unattended store no longer mentions unattended access there.\"; \"The unattended wizard's 'Enable anyway' tick now says what the red rows do: a red capture, input, lock-state or console-owner row refuses unattended sessions, any other red row does not stop them, and with 'Panic key: unavailable' the key ends none of them while Stop and `tornect panic` do.\""
+    }
+   ],
+   "behaviour_changes": "Only words change; nothing on the wire, in the stores or in sessions.log, and no peer sees anything different. (1) `tornect --help` lists panic as \"End every session now; this does not turn unattended access off\", and `tornect panic --help` has the new long help. (2) `tornect panic`'s answer now reads \"Sessions ended on the host for <home>. Every handshake and session was ended; a device whose unattended session this ended, if any, is suspended until you resume it. This did not turn unattended access off: `tornect unattended off` does.\" A host without its store answers as before. (3) Windows only, after an end by the system hot key alone, at most once a minute as before: the note in the host's terminal (stderr), the log file's WARN line and the window's recent activity now reads as quoted in the outcomes. A host without its unattended store writes only the first sentence. The note is still written on the same thread and at the same moment. (4) The grant wizard's step ⑥ tick now reads \"Enable anyway — …\" with words that depend on which rows are red (texts in the outcomes). When it appears and what Continue requires are unchanged.",
+   "checks": [
+    {
+     "command": "git status --porcelain (at start, in /home/mx/Tornect/target/wt/lane-a)",
+     "result": "empty: clean tree at a9d37af9, nothing restored"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- the_panic_help_says_what_the_command_does tornect_panic_says_what_it_did (before the fix)",
+     "result": "test result: FAILED. 0 passed; 2 failed (\"`second press` in: End every session now and, on a second press within 2 s, …\"; left: Some(\"Every handshake and session was ended; a device whose unattended session was ended is suspended until you resume it.\"))"
+    },
+    {
+     "command": "same filter, after the fix",
+     "result": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1016 filtered out"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- panic_hot_key:: (before the fix)",
+     "result": "test result: FAILED. 4 passed; 3 failed (an_end_by_the_hot_key_alone_says_so_once, the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end, the_hot_keys_end_reaches_the_windows_recent_activity)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- panic_hot_key:: panic_key (after the fix)",
+     "result": "test result: ok. 11 passed; 0 failed (app); the platform, session and signal panic-key tests also ok"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- a_red_row_needs_enable_anyway (before the fix)",
+     "result": "test result: FAILED. 0 passed; 1 failed: `Enable anyway — the red row \"Panic key\" does not stop unattended sessions` not in: Enable anyway — it will not work until fixed"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- settings::wizard:: the_live_gate_refuses_on_the_rows_of_the_rule (after the fix and fmt)",
+     "result": "test result: ok. 48 passed; 0 failed (wizard); test result: ok. 1 passed; 0 failed (tornect-signal)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- ui::pages::",
+     "result": "test result: ok. 263 passed; 0 failed; 0 ignored; 0 measured; 758 filtered out; finished in 223.19s"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check (before each commit; the last after `cg fmt --all` on item 3's own files)",
+     "result": "exit 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings (before each commit)",
+     "result": "exit 0 each time (item 3 first failed with clippy::type_complexity in its test; fixed with a `type Case` alias), last: Finished `dev` profile [optimized] target(s) in 47.15s"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/locked git commit … (three commits, hook runs fmt + clippy)",
+     "result": "20f561eb, b33f470b, c11cccbc; author Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (after item 2, and at the end on c11cccbc)",
+     "result": "exit 0 both times; Finished `dev` profile [optimized] target(s) in 44.44s"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on c11cccbc; log /home/mx/Tornect/target/tmp/logs/integration-3-full.log) + /home/mx/Tornect/target/tools/sumtests",
+     "result": "3273 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); main at a9d37af9 had 3268, and this lane adds 5 tests"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "exit 0; Generated /home/mx/Tornect/target/wt-target/lane-a/doc/tornect/index.html and 11 other files"
+    }
+   ],
+   "open_items": [
+    "Low finding hot-key-note-blocks-panic-acting-thread: left as the brief says. The note is still written to stderr and tracing on the panic key's acting thread, and press() still takes Instant::now() at delivery. Recorded for a later group.",
+    "The note's opening clause \"The panic key was seen only as its system shortcut\" speaks for the host process's own watch. In an administrator-level session the elevated helper's own hook may also have seen the same press and made a real panic. The clause about what the shortcut suspends is now right; the opening clause was not reworded (out of the brief).",
+    "The tick and the notes name `tornect panic` and `tornect unattended suspend|off`. These reach the host only through its control channel. A host whose channel did not bind (it prints \"no control channel …\") answers them with a loud error, not silently. The existing STOP_LINE and readiness texts share this corner.",
+    "The plan's indicator pill says \"[End]\", and the brief said \"the sharing indicator's End\", but the code's indicator window (\"Tornect: sharing\") has a \"Stop\" button (ui/indicator.rs, ui/view.rs). The tick names it \"Stop … the sharing indicator\". §B.8.7.3's pill wording against the code is an older mismatch, not touched.",
+    "NEEDS-DEVICE(windows): the hot key's note appears only on Windows, where the system hot key is registered. Its new text was tested in-process on Linux only. The device step is in doc_changes_needed (integration-2's VERIFICATION row).",
+    "The §B.8.7.1 ⑥ plan text and its decision row, README step 12, README lines 537-540 and 859, and VERIFICATION rows 969 and 1100: changes listed in doc_changes_needed for the documentation pass. None were edited here."
+   ]
+  },
+  "review:integration-3": {
+   "verdict": "CHANGES REQUESTED: one blocking documentation omission, no code defect. In 20f561eb, b33f470b and c11cccbc the code closes all three medium findings (panic-help-claims-twice-turns-off, hot-key-note-points-to-a-suspend-that-no-longer-applies, enable-anyway-says-wont-work-for-non-gating-rows) and the low hot-key-note-contradicts-the-helpers-panic. I read every new sentence against the code paths that make it true. (1) `IpcOp::Panic` is only kill(PANIC) (apps/tornect/src/unattended.rs:430-449). The double press exists only in `PanicPresses::press` (host.rs:296-326). Resume clears `Suspended{Panic}` (core guard.rs:1560-1584). (2) `suspend_after_panic` runs only on the ending session's own path (fsm/host.rs:695-699, 1653-1664, 1725-1738, 1896). After the hot key's BYE{USER} end, nothing can reach that grant. `tornect unattended suspend` and `off` are deny-direction with no re-auth (guard.rs:1264, 1096). The Security page labels are \"Suspend\" (security.rs:139) and \"Turn off\" (security.rs:55). The guard is None exactly when the host has no store (host.rs:192-196, 334-341), and there is one host per process (backend.rs:3040). (3) Only `readiness_line(..) == Danger` counts as red (security.rs:828-841), and for the four refusing rows that means Fail. The live gate `readiness_reject` (signal unattended.rs:715-731, used at 1147) reads the same SharedReadiness that feeds the window (host.rs:952, app unattended.rs:86-97), so the refusing set REFUSING_ROWS (wizard.rs:319) matches the gate exactly. The Continue rule (wizard.rs:2006-2028), the kill paths, the once-a-minute limit and the wire are byte-for-byte unchanged. No Cargo file and no unsafe code are in the range. Nothing new is reachable remotely, and no new line names anyone. Each new test fails on its old text, except the two drift guards, which by design guard the list rather than the words. What stays open: the group's doc_changes_needed leaves out the release notes' copy of the exact false remedy that finding 1 removed from the program. That must be added before the beta's notes are published. Checklist: 1 Consent gating PASS: the wizard's Continue rule is unchanged (wizard.rs:2022) and so is the gate (signal unattended.rs:1147-1152); 2 Envelope N/A: nothing on the wire changed; 3 Pairing N/A; 4 Unattended §B.8 PASS: the grant checks, lockouts, logging and indicator are untouched, and the kill still fires first (host.rs:298, panic_hot_key.rs:70); 5 Key material PASS: none of the new texts holds a secret, and no key code changed; 6 Transport N/A; 7 Unsafe N/A: no unsafe in the diff (`git diff a9d37af9..c11cccbc | grep -c unsafe` = 0); 8 Abuse/UX PASS with lows: the indicator, panic key and sessions.log paths are unchanged, and a viewer can still trigger the note at most once a minute (panic_hot_key.rs:74); 9 Fuzz N/A: no parser or auth message changed (none run, static review); 10 Dependencies PASS: only .rs files changed (`git diff --stat`), cargo deny not run; 11 §B.8.16: SessionAccept/charge/OPAQUE/client/strict-alternation/store/fallback N/A (untouched); mutation guard PASS (the remedies the program now names are deny-direction with no dialog; resume is access-increasing at guard.rs:1561); indicator/panic PASS (the hot key is still never a press and suspends no grant, per M1-119; panic_hot_key.rs:70 kill(USER)); logs PASS (nothing new reaches sessions.log). Not read: the egui harness internals (`Window::click`), fsm/tests.rs, audit1/audit2.json and results/integration.json (grepped only), the integration-2 and run3a/run3b doc-change files apart from their grep hits, the Windows helper beyond its hook entry. Nothing was built or run. The snapshot worktree has been removed.",
+   "blocking": [
+    {
+     "title": "(medium) doc_changes_needed misses the release notes' copy of the false remedy: 'use `tornect panic` to also suspend the device's unattended access'",
+     "file": "/home/mx/Tornect/target/wt/review-integration-3/packaging/release/NOTES-v0.1.0-slice.3.md (lines 796-797, the premortem-windows-4 bullet; snapshot path, same file on fix/slice3-a), and the group's doc_changes_needed list",
+     "detail": "b33f470b corrects the program: `tornect panic` and the panic key suspend only a device whose unattended session has not ended yet, because suspend_after_panic is checked once, at that session's own end (crates/tornect-signal/src/fsm/host.rs:695-699, 1896). The author's doc_changes_needed corrects the README's copy of the old advice (README-release.md:537-540), but not the release notes' copy, which the beta publishes. The notes still read: 'while a window that runs as administrator is in front, Ctrl+Alt+End may only end the session as Stop does, through the system hot key; use `tornect panic` to also suspend the device's unattended access.' Scenario, the same as finding 1 but through the published page. (1) A Windows owner on an administrator account runs a host with an unattended Control grant. (2) A viewer opens elevated Task Manager. The owner presses Ctrl+Alt+End, and only the system hot key sees it, so the session ends with BYE{USER} and the grant stays Active. (3) The owner follows the release notes and runs `tornect panic` 'to also suspend'. No session is armed by then, so nothing is suspended (unattended.rs:430-449). (4) The notes told them the device is suspended. They leave, and the device reconnects with its password after its 0-30 s block window. The program's own words are now correct: the note says 'suspend only a device whose unattended session has not ended yet', and PANIC_DONE says 'if any'. So the published notes contradict the binary on exactly the point finding 1 rated medium. No list covers it. integration-2.md line 60 only appends to this bullet. run3b's low 'notes-bullets-integration-2-made-false…' names lines 799-803 and gives no replacement text. run3a's pending correction covers only NOTES-v0.1.0-slice.3-changes.md:42 ('; `tornect panic` does'). The brief made listing 'each sentence of those documents that must change with them' this group's job.",
+     "fix": "Add an entry to doc_changes_needed that gives the exact text. For NOTES-v0.1.0-slice.3.md:796-797, replace 'use `tornect panic` to also suspend the device's unattended access.' with: 'a press only that shortcut sees suspends no unattended access. `tornect panic` suspends a device only while its unattended session has not ended yet, so run it instead of the key; once the shortcut has ended the session, keep the device out with `tornect unattended suspend <device>` or `tornect unattended off` (or Suspend or Turn off in Settings › Security), as Tornect's note then says.' Put 'also suspend' and 'to also suspend' among the documentation pass's grep terms, next to 'second press' and 'pressed twice'. Also check that run3a's replacement for NOTES-v0.1.0-slice.3-changes.md:42 is applied with the words 'of an unattended session it ended'. No code change is needed."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "(low) Tick: 'while the panic key is unavailable it ends none of them' is false for an administrator-level session on Windows",
+     "detail": "enable_anyway (apps/tornect/src/ui/pages/settings/wizard.rs:330-388) adds this clause whenever panic_key is red. The proposed README step-12 text says the same ('Ctrl+Alt+End ends none of them'). The elevated helper of an administrator-level unattended session runs its own Ctrl+Alt+End hook (crates/tornect-platform/src/win_helper.rs:604-664). That hook ends sessions through LinkEnd::Panic → kill(PANIC) (apps/tornect/src/admin_helper.rs:514), whatever the host's KeyState: for example after a WM_QUIT stopped the host's hook thread (hotkey.rs:302-328). The error runs toward claiming less protection than there is, so it does not mislead about access. Suggested wording: 'it may end none of them', or add '(an administrator-level session's helper still watches Ctrl+Alt+End)'. The other non-refusing rows have a related, harmless imprecision: 'does not stop unattended sessions' describes only the gate. A failed Tor self-connect may mean no peer reaches the host, and a non-persistent keystore makes the store fail closed after a restart. Both err toward the owner expecting access that may not come."
+    },
+    {
+     "title": "(low) The hot key's note names the window's Settings, Security on a terminal host too, where the window cannot change grants",
+     "detail": "PanicPresses::hot_key_end (apps/tornect/src/host.rs:334-341) picks the note only by whether the guard is present. For `tornect host`, a window opened for the same home does not take the host role (backend.rs:2970-2985). Its Security page then shows NO_GUARD, 'Unattended access cannot be changed from this window right now.' (security.rs:35-36, 242-246). So 'or Suspend on its row or Turn off in the window's Settings, Security' does not work there. The CLI remedies named first do work, and the window refuses explicitly, so nobody is left believing a device is out. Fix later: choose the note by WINDOW_HOST as well (host.rs:396), or drop the window clause on the terminal host."
+    },
+    {
+     "title": "(low) The tick's words can change under a tick already given",
+     "detail": "check() keeps w.enable_anyway true while some row stays red (wizard.rs:2006-2011). The label is now computed from the current rows (wizard.rs:2008). After the 10-minute re-probe or a ManagerWatch refresh, an owner who ticked 'the red row \"Panic key\" does not stop unattended sessions' may now see a ticked box that says something else. Before this change the label was constant, so in effect this is not new. Clearing the tick when the set of red rows changes would change behaviour, so it is out of this group's scope and needs a decision."
+    },
+    {
+     "title": "(low) Two pending correction lists give README-release.md:859 different texts",
+     "detail": "run3a's correction (target/tmp/doc-changes/integration-review-run3a.md:56-61, the second reader's wording, 'to take') and this group's entry ('`tornect panic` never turns it off, however often it runs.') replace the same sentence differently. The documentation pass must apply one merged text. Suggested: run3a's text followed by this group's clause."
+    },
+    {
+     "title": "(low, pre-existing) PANIC_DONE says 'is suspended' before the suspension has happened",
+     "detail": "The IPC answer is returned right after kill(PANIC) (unattended.rs:436-441). Each session's suspend_after_panic runs after its goodbye, up to 1 s later (fsm/host.rs:598, 1896). A failed store write there is only a tracing warning (signal unattended.rs:822-828). A `tornect unattended status` run at once may still show Active. 'If any' softens this. The VERIFICATION recipe should wait at least 1 s before reading status."
+    },
+    {
+     "title": "(very low) Test fixture and comment hygiene in panic_hot_key.rs",
+     "detail": "The tests' Host::new builds PanicPresses with no guard but pins end_only(.., HOT_KEY_END_NOTE), the with-store text (panic_hot_key.rs:167-174). an_end_by_the_hot_key_alone_says_so_once therefore checks the with-store note on a store-less fixture, unlike production. The module doc (panic_hot_key.rs:8-10, pre-existing) can be read as saying a BYE{USER} end suspends grants ('after which each unattended session's grant suspends itself'). Neither is user-facing."
+    }
+   ],
+   "requested_checks": [
+    "Build c11cccbc and paste the real output of `tornect --help` (panic line) and `tornect panic --help`. Confirm the short line has no trailing period, the long help's three sentences render as written, and no 'second press', 'twice' or 'host-wide' remains.",
+    "Mutation runs for the drift guards: add \"panic_key\" to REFUSING_ROWS, then `wizard::tests::the_refusing_rows_are_the_gates` must fail. Remove the lock_state branch from `readiness_reject`, then `unattended::tests::the_live_gate_refuses_on_the_rows_of_the_rule` (tornect-signal) must fail. Put back the old HOT_KEY_END_NOTE last sentence, then `the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end` must fail. Make hot_key_end ignore the guard, then `the_hot_keys_end_reaches_the_windows_recent_activity` must fail.",
+    "egui visual check of wizard step 6 with all 14 rows failing, at the window's minimum size: the tick label must wrap inside the wizard, stay fully readable, and leave Continue visible and reachable.",
+    "NEEDS-DEVICE(windows), window host and `start /wait tornect.exe host`: TM-61 step 3 (elevated Task Manager in front, owner presses Ctrl+Alt+End). The note shows the new text once. `tornect unattended suspend <device>` then shows Suspended (local) in `tornect unattended status`. On another grant, `tornect panic` after the hot key's end answers the 'if any' text and status still shows that grant Active (wait at least 1 s before reading).",
+    "NEEDS-DEVICE(windows): with `tornect host` running, open the window for the same home and confirm that Settings, Security shows 'Unattended access cannot be changed from this window right now.' (low finding on the note's window clause).",
+    "NEEDS-DEVICE(windows): with an administrator-level unattended session live, stop the host's panic-key-hook thread (post WM_QUIT) so the row reads 'Panic key: unavailable', then press Ctrl+Alt+End with an elevated window in front. Record whether the helper's hook still ends the session (low finding on 'ends none of them').",
+    "Documentation pass, before the tag: grep README.md, packaging/release/*.md, docs/PLAN.md, TORNECT_PLAN.md, docs/VERIFICATION.md and docs/notes/decisions.md for 'also suspend', 'to also suspend', 'it will not work until fixed', 'second press', 'pressed twice within 2 s', 'no unattended access was suspended' and 'a device whose unattended session was ended'. Each hit must match the binary at c11cccbc.",
+    "`cargo deny check` on c11cccbc (no Cargo file changed in the range; confirm it is still clean)."
+   ]
+  },
+  "refute:integration-3": {
+   "verdict": "I found nothing blocking in group integration-3 (a9d37af9..c11cccbc on fix/slice3-a), so I could not refute either claim. I removed each of the three fixes while keeping the tests, and every covering test failed in the assertion that states its finding. The covering tests passed three runs out of three on HEAD. I re-ran the whole workspace suite on c11cccbc: 3273 passed, 0 failed, 26 ignored, which matches the author's figure. The Windows lint, the doc step (RUSTDOCFLAGS=\"-D warnings\"), fmt --check and clippy -D warnings all exited 0. My throw-away hostile tests (every readiness row red, a panic key that only warns, a refusing row that only warns, and the help as clap actually prints it for --help, -h and `help panic`) found no defect, and I deleted them. When I finished, the tree was clean at c11cccbce0e5159f03788808d79560287bf7609c.",
+   "commits": [
+    {
+     "commit": "20f561eb",
+     "tests": "apps/tornect tests::the_panic_help_says_what_the_command_does (new), unattended::tests::tornect_panic_says_what_it_did (changed). Nothing else quotes the old help or the old PANIC_DONE (grep for PANIC_DONE finds only unattended.rs:440, the use, and :765, the definition).",
+     "passes_with_fix": "3 of 3 runs: test result: ok. 57 passed; 0 failed (app binary, with the hot-key and wizard filters together) and 1 passed (tornect-signal). Log: /home/mx/Tornect/target/tmp/logs/integration-3-qa-head3.log",
+     "fails_without_fix": "yes",
+     "evidence": "With the old doc comment and old PANIC_DONE put back by hand: panicked at apps/tornect/src/main.rs:2276:17: \"`second press` in: End every session now and, on a second press within 2 s, turn unattended access off host-wide (§B.8.7.4)\". Also panicked at apps/tornect/src/unattended.rs:5470:9: left: Some(\"Every handshake and session was ended; a device whose unattended session was ended is suspended until you resume it.\") against the new right. Log: /home/mx/Tornect/target/tmp/logs/integration-3-qa-unfixed.log",
+     "notes": "Hostile check, rendered through clap's own output rather than get_about. `tornect --help` lists \"panic End every session now; this does not turn unattended access off\". `tornect panic --help` shows the three long sentences, and `-h` and `help panic` contain neither \"second press\" nor \"twice\". The `unattended resume|suspend|off` subcommands the help and the note name exist (usage `resume <DEVICE>`, `suspend <DEVICE>`, `off`). No defect."
+    },
+    {
+     "commit": "b33f470b",
+     "tests": "panic_hot_key::tests::{an_end_by_the_hot_key_alone_says_so_once, the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end (new), the_hot_keys_end_reaches_the_windows_recent_activity (rewritten for both hosts), the_hot_keys_note_names_a_viewer_with_control_as_a_cause, the_hot_keys_note_claims_no_end_it_cannot_know}",
+     "passes_with_fix": "3 of 3 runs green (same runs as above)",
+     "fails_without_fix": "yes",
+     "evidence": "Old HOT_KEY_END_NOTE put back, and host.rs forced to the store note: panicked at panic_hot_key.rs:245:9 \"an outcome it cannot know: … no unattended access was suspended. `tornect panic`, or the panic key alone …\". panic_hot_key.rs:312:17 \"offered as a remedy after the end: `tornect panic`, or the panic key alone with no such window in front, also suspends it.\". the_hot_keys_end_reaches_the_windows_recent_activity: left is the old note, right is HOT_KEY_END_NOTE_WITHOUT_STORE. Separate mutation, only host.rs's pick by guard taken away and the new note kept: the_hot_keys_end_reaches_the_windows_recent_activity panicked at panic_hot_key.rs:293:17 (the store-less host got the store note). Logs: integration-3-qa-unfixed.log and integration-3-qa-partial.log under /home/mx/Tornect/target/tmp/logs/",
+     "notes": "Each half of the commit (the text and the store/no-store choice) is caught by its own failing assertion. The two kept tests (viewer-with-control cause, claims no end) pass with or without the fix, as expected: they pin text that did not change."
+    },
+    {
+     "commit": "c11cccbc",
+     "tests": "ui::pages::settings::wizard::tests::{a_red_row_needs_enable_anyway (rewritten, egui harness), the_tick_names_each_red_row_and_only_those (new), the_refusing_rows_are_the_gates (new drift guard)}; tornect-signal unattended::tests::the_live_gate_refuses_on_the_rows_of_the_rule (new drift guard)",
+     "passes_with_fix": "3 of 3 runs green: 57 app tests and 1 tornect-signal test each run",
+     "fails_without_fix": "yes",
+     "evidence": "`enable_anyway` stubbed to return the old text \"Enable anyway — it will not work until fixed\": a_red_row_needs_enable_anyway panicked at wizard.rs:2957:17 \"`Enable anyway — the red row \\\"Panic key\\\" does not stop unattended sessions` not in: Enable anyway — it will not work until fixed\". the_tick_names_each_red_row_and_only_those failed at wizard.rs:3034:9 (left is the old text). Wiring only (`check()` given the old constant, `enable_anyway` kept): a_red_row_needs_enable_anyway fails with the same message. Drift: REFUSING_ROWS with \"panic_key\" in place of \"console_owner\" makes the_refusing_rows_are_the_gates fail at wizard.rs:3016:13 \"console_owner left: true right: false\" and the_tick_names… fail at 3044:9. The live gate's console_owner branch disabled in tornect-signal readiness_reject makes the_live_gate_refuses_on_the_rows_of_the_rule fail at unattended.rs:1762:13 \"console_owner left: None right: Some(4)\".",
+     "notes": "The author says the drift guards pass with or without the fix. That is true of the fix itself, and I showed that both guards fail on a list or gate that drifts, so they are not empty. Hostile check: with all 14 rows red the tick reads correctly and can still be ticked to reach the Summary in the egui harness. A panic key that only warns is not named. A capture row that is Unknown and a console-owner row that warns produce no \"refused\" claim. Gate cross-check: a refusing row whose probe is Unknown or Warn is not red (readiness_line gives it Neutral or Warn), and the gate refuses only on Fail, so the two agree."
+    }
+   ],
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "The tick for a red \"Start at sign-in\" row says it \"does not stop unattended sessions\" but not what is missing",
+     "detail": "enable_anyway([autostart Fail]) prints \"Enable anyway — the red row \\\"Start at sign-in\\\" does not stop unattended sessions\". That is true of the running host. After a restart, though, no host runs, so no unattended session can start until someone starts Tornect. The brief asked that a non-refusing row say what is missing; the author's wording claims only what the gate does. It is not false, so this is not blocking. A clause such as \", but after a restart Tornect does not start by itself\" for autostart would make it whole. (auto_login never fails: platform readiness gives Ok, Warn or Unknown. tor_self_connect is never set, so it stays Unknown.)"
+    },
+    {
+     "title": "The hot key's note offers the window's Settings, Security also on a terminal host (not verified)",
+     "detail": "HOT_KEY_END_NOTE names the CLI first (`tornect unattended suspend <device>` or `tornect unattended off`), then \"or Suspend on its row or Turn off in the window's Settings, Security\". On a terminal host (`tornect host`) there is no window of its own. I did not check whether a window opened beside it (hosted_elsewhere) can reach the Security page's Suspend and Turn off. The CLI route works on both kinds of host, so the note still names a working remedy. Note to the Windows device check: try the window route there."
+    },
+    {
+     "title": "The note's last sentence is an upper bound, not a promise",
+     "detail": "\"`tornect panic` and the panic key suspend only a device whose unattended session has not ended yet\" is true. The fsm/host.rs comment on suspend_after_panic confirms it: a panic that fires before a session's own end check still suspends that session's device. On Windows behind an administrator window, the key reaches only the system shortcut, so even a live session is not suspended. The sentence does not claim otherwise. No action needed; recorded for the security reviewer's reading."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-a && git status --porcelain && git rev-parse HEAD (at start)",
+     "result": "porcelain empty; c11cccbce0e5159f03788808d79560287bf7609c"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- the_panic_help_says_what_the_command_does tornect_panic_says_what_it_did panic_hot_key:: settings::wizard:: the_live_gate_refuses_on_the_rows_of_the_rule (3 times on HEAD; /home/mx/Tornect/target/tmp/logs/integration-3-qa-head3.log)",
+     "result": "each run: test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 964 filtered out (app) and test result: ok. 1 passed; 0 failed (tornect-signal)"
+    },
+    {
+     "command": "same filter with --no-fail-fast, all three fixes removed (old help, old PANIC_DONE, old HOT_KEY_END_NOTE, host.rs forced to the store note, enable_anyway stubbed to the old text); /home/mx/Tornect/target/tmp/logs/integration-3-qa-unfixed.log",
+     "result": "test result: FAILED. 49 passed; 8 failed: an_end_by_the_hot_key_alone_says_so_once, the_hot_keys_note_offers_no_panic_as_a_remedy_after_the_end, the_hot_keys_end_reaches_the_windows_recent_activity, the_panic_help_says_what_the_command_does, tornect_panic_says_what_it_did, a_red_row_needs_enable_anyway, the_refusing_rows_are_the_gates, the_tick_names_each_red_row_and_only_those. Each failed in its finding's assertion."
+    },
+    {
+     "command": "partial mutations: host.rs guard choice removed; check() shows the old text; REFUSING_ROWS drifted; live gate's console_owner disabled (/home/mx/Tornect/target/tmp/logs/integration-3-qa-partial.log)",
+     "result": "app: test result: FAILED. 51 passed; 4 failed (the_hot_keys_end_reaches_the_windows_recent_activity, a_red_row_needs_enable_anyway, the_refusing_rows_are_the_gates, the_tick_names_each_red_row_and_only_those); tornect-signal: test result: FAILED. 0 passed; 1 failed (the_live_gate_refuses_on_the_rows_of_the_rule: console_owner left: None right: Some(4))"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- qa_hostile --nocapture (throw-away tests in main.rs and wizard.rs, deleted afterwards; /home/mx/Tornect/target/tmp/logs/integration-3-qa-hostile.log)",
+     "result": "test result: ok. 3 passed; 0 failed. No defect found."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on c11cccbc; /home/mx/Tornect/target/tmp/logs/integration-3-qa-winlint.log)",
+     "result": "Finished `dev` profile [optimized] target(s) in 42.25s; exit=0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (/home/mx/Tornect/target/tmp/logs/integration-3-qa-doc.log)",
+     "result": "Generated /home/mx/Tornect/target/wt-target/lane-a/doc/tornect/index.html and 11 other files; exit=0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check; /home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings",
+     "result": "fmt exit 0; clippy: Finished `dev` profile [optimized] target(s) in 44.93s, exit 0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on c11cccbc, background; /home/mx/Tornect/target/tmp/logs/integration-3-qa-full.log) + /home/mx/Tornect/target/tools/sumtests",
+     "result": "exit=0; 3273 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets); app binary: test result: ok. 1021 passed; 0 failed; finished in 256.66s"
+    },
+    {
+     "command": "git status --porcelain && git rev-parse HEAD (at end)",
+     "result": "porcelain empty; c11cccbce0e5159f03788808d79560287bf7609c"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:integration-3": {
+   "start": "c11cccbce0e5159f03788808d79560287bf7609c",
+   "head": "931dab9666e1d0b94177131bb903adf87c9abe03",
+   "outcomes": [
+    {
+     "id": "(medium) doc_changes_needed misses the release notes' copy of the false remedy: 'use `tornect panic` to also suspend the device's unattended access'",
+     "outcome": "fixed",
+     "commits": [],
+     "test": "None. This is a documentation-only correction. packaging/release/ belongs to the documentation pass, not this lane. A test in the tree that searches the notes for 'to also suspend' would fail until that pass runs, and the gate would go red, so the fix is the exact text in doc_changes_needed (entries 1 to 4).",
+     "notes": "The finding holds. I checked it against the code as it is now. The hot key's end calls kill(bye::USER) (panic_hot_key.rs, end_only). suspend_after_panic in crates/tornect-signal/src/fsm/host.rs runs once, at the session's own end. IpcOp::Panic in apps/tornect/src/unattended.rs only calls kill(PANIC). So once the shortcut has ended a session, `tornect panic` suspends nothing, and NOTES-v0.1.0-slice.3.md:797 says the opposite. I took the reviewer's replacement text with two changes. (1) The window clause now reads 'where the window is the host', because of the fix in commit 96df5a90: a window opened beside `tornect host` cannot change grants. (2) I dropped 'as Tornect's note then says'. The note is written at most once a minute, so a viewer's chord in the previous minute leaves the owner's own end with no note. 'also suspend' is added to the documentation pass's search terms (entry 2). Run3a's replacement for NOTES-v0.1.0-slice.3-changes.md:42 is given with the words 'of an unattended session it ended', plus one sentence on what still works once the shortcut has ended a session (entry 3). I also give the README's copy (README-release.md:537-540) the same words (entry 4), so the two documents agree."
+    },
+    {
+     "id": "(low) Tick: 'while the panic key is unavailable it ends none of them' is false for an administrator-level session on Windows",
+     "outcome": "fixed",
+     "commits": [
+      "ec6f4204990a4ba747b79f703c7b6e1351c0ba14"
+     ],
+     "test": "wizard::tests::a_red_row_needs_enable_anyway. The red panic key's case now expects the new words and never 'it ends none'. Before the fix it failed with: \"`while the panic key is unavailable it may end none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)` not in: Enable anyway — the red row \\\"Panic key\\\" does not stop unattended sessions, and while the panic key is unavailable it ends none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)\"",
+     "notes": "Confirmed. watch_panic_chord in crates/tornect-platform/src/win_helper.rs is the helper's own Ctrl+Alt+End hook, and helper_cmd.rs refuses to run the helper without it. In apps/tornect/src/admin_helper.rs, LinkEnd::Panic calls kill(PANIC). Neither depends on the host's KeyState. The tick now says 'it may end none of them'. That is true on every system and still claims nothing more for an Unknown key ('the panic key may not end them'). I left the reviewer's side remark about the other non-refusing rows alone. tor_self_connect is never set, so it stays Unknown, which is neutral, never red. The keystore row's after-restart consequence errs toward the owner expecting access that may not come, and saying it would need per-row consequence texts, a choice beyond this group."
+    },
+    {
+     "id": "(low) The hot key's note names the window's Settings, Security on a terminal host too, where the window cannot change grants",
+     "outcome": "fixed",
+     "commits": [
+      "96df5a9006588bf062ddaac1d8c1bd539aff0c9f"
+     ],
+     "test": "panic_hot_key::tests::a_terminal_hosts_note_names_no_window_remedy (new). Before the fix, with hot_key_end taking the flag but not using it, it failed with: \"assertion `left == right` failed: `Settings`, window host false: The panic key was seen only as its system shortcut (...) or Suspend on its row or Turn off in the window's Settings, Security. (...) left: true right: false\". The remedy, cause and no-end tests now also cover the terminal host's note.",
+     "notes": "Confirmed. A window that does not hold the host role has model.manager None, so security.rs::section shows NO_GUARD ('Unattended access cannot be changed from this window right now.'). host_role sets WINDOW_HOST before start_control_channel. PanicPresses::hot_key_end(window_host) now picks the note: HOT_KEY_END_NOTE for the window host with its store (unchanged), the new HOT_KEY_END_NOTE_TERMINAL_HOST for a terminal host with its store (the same words without the window clause), and HOT_KEY_END_NOTE_WITHOUT_STORE otherwise. start_panic_key passes WINDOW_HOST. The note is still written on the same thread at most once a minute. This also closes the QA reader's note on the same point."
+    },
+    {
+     "id": "(low) The tick's words can change under a tick already given",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Left alone, as the reviewer says. Clearing w.enable_anyway when the set of red rows changes (wizard.rs, check) changes what Continue does. The brief forbids that ('a diff that touches ... the wizard's Continue rule ... will be sent back'), and it needs a decision. The label has followed the current rows since commit c11cccbc. Before that it was constant, so the case is not new in effect."
+    },
+    {
+     "id": "(low) Two pending correction lists give README-release.md:859 different texts",
+     "outcome": "fixed",
+     "commits": [],
+     "test": "None (documentation only).",
+     "notes": "One merged text is in doc_changes_needed (entry 5): run3a's clauses (the panic key twice, where bound and seen by the keyboard watcher; `tornect panic` suspends the grant of a device whose unattended session it ended and leaves access on), this group's clause ('never turns it off, however often it runs'), and the Windows qualifier that a press only the system shortcut sees never counts. The sentence before it in the README already names `tornect unattended off`, so run3a's opening sentence is not repeated."
+    },
+    {
+     "id": "(low, pre-existing) PANIC_DONE says 'is suspended' before the suspension has happened",
+     "outcome": "partly",
+     "commits": [],
+     "test": "None (documentation only).",
+     "notes": "The VERIFICATION recipe now waits at least 1 s before it reads `tornect unattended status`, and its quote of PANIC_DONE is the current text (entry 8). I left PANIC_DONE itself unchanged. Making it exact would mean either having the IPC answer wait for each session's end (a behaviour change) or new wording about the timing. This group is limited to words and their tests, and 'if any' already makes the answer conditional. Recorded in open_items."
+    },
+    {
+     "id": "(very low) Test fixture and comment hygiene in panic_hot_key.rs",
+     "outcome": "fixed",
+     "commits": [
+      "931dab9666e1d0b94177131bb903adf87c9abe03"
+     ],
+     "test": "The change is to a test fixture and a module comment, so no behaviour can fail without it. an_end_by_the_hot_key_alone_says_so_once now checks the once-a-minute limit on HOT_KEY_END_NOTE_WITHOUT_STORE, the note production writes for that store-less fixture, and checks 'this shortcut suspends no unattended access' (never 'no unattended access was suspended') on both notes of a host with its store.",
+     "notes": "The module doc now says that the hot key's end (BYE USER) suspends no grant, and that only an end with the panic's reason makes each unattended session it ended suspend its own grant."
+    },
+    {
+     "id": "QA: The tick for a red \"Start at sign-in\" row says it \"does not stop unattended sessions\" but not what is missing",
+     "outcome": "refuted",
+     "commits": [],
+     "test": "none",
+     "notes": "This row is never red in the program. readiness_probe in crates/tornect-platform/src/autostart.rs returns only Probe::Ok or Probe::Warn, never Fail, for every AutostartState and error. readiness_line in apps/tornect/src/ui/pages/settings/security.rs maps Warn to Tone::Warn, not Tone::Danger, and enable_anyway names only Danger rows. So the tick never names 'Start at sign-in'. The case comes from a synthetic Fail in wizard.rs's tests."
+    },
+    {
+     "id": "QA: The hot key's note offers the window's Settings, Security also on a terminal host (not verified)",
+     "outcome": "fixed",
+     "commits": [
+      "96df5a9006588bf062ddaac1d8c1bd539aff0c9f"
+     ],
+     "test": "panic_hot_key::tests::a_terminal_hosts_note_names_no_window_remedy (see the security review's finding on the same point)",
+     "notes": "Checked. A window opened beside a terminal host (hosted_elsewhere) cannot reach Suspend or Turn off: its Security page shows NO_GUARD. The terminal host's note no longer offers that route. The Windows device step for both hosts is in doc_changes_needed (entry 9)."
+    },
+    {
+     "id": "QA: The note's last sentence is an upper bound, not a promise",
+     "outcome": "refuted",
+     "commits": [],
+     "test": "none",
+     "notes": "No action needed; I agree with the QA reader. 'suspend only a device whose unattended session has not ended yet' is an upper bound and stays true, including on Windows behind an administrator window, where a press seen only by the shortcut suspends nothing. Nothing in the code was changed for it."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "(1, the blocking finding) Known limitations, Windows, the bullet '**premortem-windows-4 (partly fixed):**' (lines 796-798). Replace \"use `tornect panic` to also suspend the device's unattended access.\" with: \"a press only that shortcut sees suspends no unattended access. `tornect panic` suspends a device only while its unattended session has not ended yet, so run it instead of the key while such a window is in front; once the shortcut has ended the session, keep the device out with `tornect unattended suspend <device>` or `tornect unattended off` (or, where the window is the host, Suspend on the device's row or Turn off in its Settings › Security).\" The rest of the bullet ('Whether the hot key fires then, ...') stays."
+    },
+    {
+     "file": "(the documentation pass's search terms)",
+     "change": "(2) Add 'also suspend' (it also matches 'to also suspend' and 'also suspends') to the pass's search terms, next to 'second press' and 'pressed twice'. Search README.md, packaging/release/*.md, docs/PLAN.md, docs/VERIFICATION.md, docs/notes/decisions.md and the pending lists in target/tmp/doc-changes/. On this lane's tree (c11cccbc..931dab96) the hits are: NOTES-v0.1.0-slice.3.md:797 (entry 1); the pending decision row M1-1xx (4) in target/tmp/doc-changes/integration-2.md line 8 (entry 6); and docs/VERIFICATION.md:891, 'the gate also suspends the grant', about a Block, which is right and stays."
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3-changes.md",
+     "change": "(3) Line 42, the row '**Windows: the panic key's system hot key.**'. Replace \"it never suspends a grant or turns unattended access off; `tornect panic` does.\" with: \"it never suspends a grant or turns unattended access off; a press the keyboard hook sees does both (twice within 2 s for turning it off), `tornect panic` ends sessions and suspends the grant of an unattended session it ended, and `tornect unattended off` turns access off. Once the hot key alone has ended a session, neither the key nor `tornect panic` suspends that device: `tornect unattended suspend <device>` or `tornect unattended off` keeps it out.\" The first sentence is run3a's replacement, kept with the words 'of an unattended session it ended'; the second is new."
+    },
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "(4) Lines 537-539, the paragraph '**While your screen is shared**'. Replace \"without suspending the device's unattended access, which `tornect panic` does.\" with: \"and a press only the shortcut sees suspends no unattended access. `tornect panic` suspends a device only while its unattended session has not ended yet, so run it instead of the key while such a window is in front; once the shortcut has ended the session, keep the device out with `tornect unattended suspend <device>` or `tornect unattended off` (or, where the window is the host, Suspend on the device's row or Turn off in its Settings › Security).\" The next sentence, 'If Ctrl+Alt+End ends nothing there, use Stop or `tornect panic`.', stays. This supersedes this group's first entry for these lines if that entry differs: a terminal host's window cannot change grants (commit 96df5a90)."
+    },
+    {
+     "file": "packaging/release/README-release.md",
+     "change": "(5) Line 859, one merged text for the two pending lists (run3a's and this group's first). Replace \"`tornect panic` pressed twice within 2 s turns it off too.\" with: \"`tornect panic` never turns it off, however often it runs: it ends every session and suspends the grant of a device whose unattended session it ended, but leaves unattended access on. The panic key pressed twice within 2 s turns it off too, where the key is bound and the press is seen by the keyboard watcher (see the readiness row \\\"Panic key\\\"; on Windows a press only the system shortcut sees never counts).\" The sentence before it already names `tornect unattended off` (or Turn off in Settings › Security), so run3a's opening sentence is not repeated."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "(6) The pending row M1-1xx of group integration-2 (target/tmp/doc-changes/integration-2.md line 8), point (4). Replace the quoted note, from \"which ends sessions only as Stop does: no unattended access was suspended. `tornect panic`, or the panic key alone with no such window in front, also suspends it.\" to its end, with: \"which ends sessions only as Stop does: this shortcut suspends no unattended access. To keep a device out now, suspend it or turn unattended access off: `tornect unattended suspend <device>` or `tornect unattended off`, or Suspend on its row or Turn off in the window's Settings, Security. `tornect panic` and the panic key suspend only a device whose unattended session has not ended yet.\" (the window host's note). Then add: \"`tornect host` says the same without ', or Suspend on its row or Turn off in the window's Settings, Security' (a window opened beside a terminal host cannot change grants), and a host without its unattended store says only the first sentence, ending 'which ends sessions only as Stop does.' (group integration-3: `b33f470b`, `96df5a90`).\""
+    },
+    {
+     "file": "docs/PLAN.md, packaging/release/README-release.md, docs/VERIFICATION.md (this group's first entries for the tick)",
+     "change": "(7) Wherever this group's first list writes the tick of a red Panic key as 'while the panic key is unavailable it ends none of them', write 'while the panic key is unavailable it may end none of them'. Wherever the proposed README step-12 text says 'Ctrl+Alt+End ends none of them', write 'Ctrl+Alt+End may end none of them'. Reason: on Windows the helper of an administrator-level session watches Ctrl+Alt+End itself and ends every session with the panic's reason (commit ec6f4204). The full tick for a red Panic key alone now reads: 'Enable anyway — the red row \"Panic key\" does not stop unattended sessions, and while the panic key is unavailable it may end none of them (Stop in the sharing bar or the sharing indicator, or tornect panic in a terminal, still does)'. For an unknown key it reads '... and the panic key may not end them (...)', unchanged. The texts for refusing rows are unchanged."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "(8) Line 969, the row 'The panic key's suspend (§B.8.7.4, Part C row 9a)'. (a) Replace the quoted answer \"Every handshake and session was ended; a device whose unattended session was ended is suspended until you resume it.\" with \"Every handshake and session was ended; a device whose unattended session this ended, if any, is suspended until you resume it. This did not turn unattended access off: `tornect unattended off` does.\" (skip if this group's first list already did). (b) In its Device recipe, replace \"press the panic key once: the session ends at once (under 100 ms), `tornect unattended status` shows the grant suspended by the panic key\" with \"press the panic key once: the session ends at once (under 100 ms); a second or more later (the grant is suspended once that session's goodbye is over, up to 1 s after the kill; `tornect panic`'s answer comes before that), `tornect unattended status` shows the grant suspended by the panic key\"."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "(9) Add to the row this group adds (integration-3): \"After the reviews: the hot key's note on `tornect host` no longer names the window's Settings, Security, which a window beside a terminal host cannot use (`96df5a90`, test `panic_hot_key::tests::a_terminal_hosts_note_names_no_window_remedy`); the tick of a red Panic key says the key 'may end none of them' (`ec6f4204`, test `wizard::tests::a_red_row_needs_enable_anyway`); the store-less test fixture writes the store-less note (`931dab96`). Each test failed with its fix taken out.\" In the row of premortem-windows-4 and platform-windows-elevation-2 (line 2557), after recipe step (3) add: \"(3b) Right after the end in (3), read the note (the console of `start /wait tornect.exe host`; Recent activity in the window host). The window host's note names Suspend on its row or Turn off in the window's Settings, Security; the terminal host's names only `tornect unattended suspend <device>` and `tornect unattended off`. `tornect unattended status` still shows the device Active; `tornect panic` run then leaves it Active; `tornect unattended suspend <device>` suspends it (NEEDS-DEVICE(windows)).\""
+    }
+   ],
+   "behaviour_changes": "Words only. (1) On Windows, after the system hot key alone ends every session, the note in the terminal and the log of a terminal host (`tornect host`) with its unattended store no longer names the window's Settings, Security, which a window beside a terminal host cannot use. It reads the same as the window host's note but without ', or Suspend on its row or Turn off in the window's Settings, Security'. The window host's note and the store-less note are unchanged. (2) In the grant wizard's step 6, the 'Enable anyway' tick with a red Panic key row now says 'while the panic key is unavailable it may end none of them' instead of 'it ends none of them'. Nothing on the wire, on disk or in sessions.log changes, and what the panic paths, the gate and Continue do is unchanged.",
+   "checks": [
+    {
+     "command": "git status --porcelain (at start)",
+     "result": "clean; START=c11cccbce0e5159f03788808d79560287bf7609c; no earlier agent's work to restore"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- panic_hot_key:: (new test before the fix)",
+     "result": "FAILED as intended: a_terminal_hosts_note_names_no_window_remedy, \"assertion `left == right` failed: `Settings`, window host false: ... left: true right: false\"; test result: FAILED. 7 passed; 1 failed"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- panic_hot_key:: host::tests::panic (after the fix)",
+     "result": "test result: ok. 9 passed; 0 failed; 0 ignored"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- wizard::tests::a_red_row_needs_enable_anyway (before the fix)",
+     "result": "FAILED as intended: \"`while the panic key is unavailable it may end none of them (...)` not in: Enable anyway — the red row \\\"Panic key\\\" does not stop unattended sessions, and while the panic key is unavailable it ends none of them (...)\""
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- wizard:: security:: (after the fix)",
+     "result": "49 passed, 0 failed, 0 ignored (a_red_row_needs_enable_anyway, the_refusing_rows_are_the_gates, the_tick_names_each_red_row_and_only_those ok)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- panic_hot_key:: (after the fixture change)",
+     "result": "test result: ok. 8 passed; 0 failed"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings (before each of the 3 commits)",
+     "result": "exit 0 each time; last: Finished `dev` profile [optimized] target(s) in 31.90s"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check",
+     "result": "exit 0 (after one rustfmt line-wrap fix in the new test)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on 931dab96, log /home/mx/Tornect/target/tmp/logs/integration-3-full.log)",
+     "result": "exit=0; sumtests: 3274 passed, 0 failed, 26 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint",
+     "result": "exit 0; Finished `dev` profile [optimized] target(s) in 30.98s"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "exit 0; Generated /home/mx/Tornect/target/wt-target/lane-a/doc/tornect/index.html and 11 other files"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>' (after the first commit)",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "The tick's words can change under a tick already given: the label follows the current rows while w.enable_anyway stays true. Clearing the tick when the set of red rows changes is a change to the Continue rule and needs a decision.",
+    "PANIC_DONE says a device 'is suspended' up to 1 s before suspend_after_panic runs, and a failed store write there is only a tracing warning. The code wording was left as it is; only the VERIFICATION recipe waits now. Making it exact needs a decision: wait for the sessions' ends in the IPC answer, or reword.",
+    "The tick's other non-refusing rows say only that they do not stop sessions, not their later consequences (a non-persistent keystore makes the store fail closed after a restart). Per-row consequence texts would need a decision.",
+    "Windows device check (NEEDS-DEVICE(windows)): the hot key's note on the window host and on `tornect host`, and that Suspend and Turn off in the window host's Settings › Security work right after a hot-key end (doc entry 9).",
+    "Not this round's, still pending for the documentation pass: the low summary-hot-key-line-drops-its-limit from the review notes (NOTES-v0.1.0-slice.3.md:180-181, the summary of the Windows hot key)."
+   ]
+  },
+  "recheck:integration-3": {
+   "verdict": "CLOSED, nothing blocking. The one blocking finding, that the release notes' copy of \"use `tornect panic` to also suspend\" is false, is closed in the way the finding itself asked for. The previous reviewer wrote \"Add an entry to doc_changes_needed that gives the exact text ... No code change is needed.\" Entries 1, 3 and 4 give that text for NOTES-v0.1.0-slice.3.md:796-798, NOTES-v0.1.0-slice.3-changes.md:42 (with \"of an unattended session it ended\") and README-release.md:537-540. Entry 2 adds \"also suspend\" to the search terms. I checked each replacement against the code at 931dab96. `IpcOp::Panic` only calls `kill(PANIC)` (apps/tornect/src/unattended.rs:430-441). `suspend_after_panic` runs once, after the session's goodbye (crates/tornect-signal/src/fsm/host.rs:1883-1896), and checks `panicked_since_arm` (host.rs:553). The new texts are true: `tornect panic` suspends only a device whose unattended session has not ended yet. Entry 6 quotes HOT_KEY_END_NOTE exactly (panic_hot_key.rs:37-42), and entry 8(a) quotes PANIC_DONE exactly (unattended.rs:765-767). The released files still hold the old text (NOTES-v0.1.0-slice.3.md:797, README-release.md:539, changes.md:42), so the finding is closed only once the documentation pass applies these entries; see the requested checks.\n\nThe three code commits are words and tests only, and I could not refute any of them.\n- 96df5a90: `hot_key_end(window_host)` is set from WINDOW_HOST (host.rs:384). The window sets that flag before it starts the control channel (ui/backend.rs:2164 comes before :2348), and the terminal host never sets it. In the window, `manager` is Some exactly when ctx is Ok, which is when the guard is Some (backend.rs ~2309). So the window note is never shown where Settings › Security shows NO_GUARD. A mistake in the flag could only drop a remedy from the note, never add a wrong one. The new test `a_terminal_hosts_note_names_no_window_remedy` fails without the fix: the old note contains \"Settings\" and the test expects it only when window_host is true.\n- ec6f4204: the claim is confirmed. The administrator helper's own hook runs through `watch_panic_chord` (helper_cmd.rs:91), and `LinkEnd::Panic` calls `kill(PANIC)` (admin_helper.rs:514). \"May end none\" is true on every system. The test's KEY_DEAD constant and its \"it ends none\" exclusion fail without the fix.\n- 931dab96: test fixture and module doc only. The fixture now writes the note that production writes there.\n\nNothing new: no new log line a peer can cause, no name in a log, no wire, disk or sessions.log change, no race beyond the existing one-time read of a process-wide flag, and no change to Continue or the gate.\n\nChecklist: items 1-7, 9 and 10 are N/A (no change to consent, envelope, pairing, transport, unsafe code, fuzz targets or dependencies). Item 8 PASS: the panic paths are unchanged (host.rs:380-384 changes only the note). Item 11 (§B.8.16) PASS / N/A: no change to the PAKE, grants, keystore or mutation guard, and the program's words about suspension now match `suspend_after_panic`.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "(low) Entry 2's list of search hits misses two pending lists that still carry the false remedy word for word",
+     "detail": "The author says the only pending-list hit for 'also suspend' is integration-2.md line 8. Two more files still hold the exact sentence the blocker was about, 'use `tornect panic` to also suspend the device's unattended access': /home/mx/Tornect/target/tmp/doc-changes/release-notes-pending.md:255-256 (the 'Known limits' item, with its sources noted) and /home/mx/Tornect/target/tmp/doc-changes/r2-windows.md:93. Both seem to have been applied already, since NOTES-v0.1.0-slice.3.md:796-798 is their result. Scenario: the documentation pass applies integration-3 entry 1, and then someone rebuilds or re-checks the notes from release-notes-pending.md. The medium finding's false sentence comes back into the published page. Fix: mark both items as superseded by integration-3 entry 1, or have the documentation pass treat them as applied and not to be repeated. Add both files to the pass's search for 'also suspend'. The hit at docs/audit/2026-12-05/next/second-machine/integration-2.md:61 is an archived brief, so it stays."
+    },
+    {
+     "title": "(low) Entry 3 keeps run3a's 'a press the keyboard hook sees does both' without the qualifier that `tornect panic` gets",
+     "detail": "The new text for NOTES-v0.1.0-slice.3-changes.md:42 qualifies `tornect panic` with 'suspends the grant of an unattended session it ended'. The key press gets no such qualifier: 'does both' says it suspends a grant. In the code both paths are the same `kill(PANIC)`, and a hook press after a Stop or a hot-key end suspends nothing. Entry 3's second sentence covers the dangerous case, a hot-key end ('neither the key nor `tornect panic` suspends that device'). A Stop click followed by the key is not covered. Suggested words: 'a press the keyboard hook sees ends sessions as `tornect panic` does, suspending the grant of each unattended session it ended, and two such presses within 2 s turn unattended access off'."
+    },
+    {
+     "title": "(very low) Entry 1 leaves 'Whether the hot key fires then' after a sentence about something else",
+     "detail": "After entry 1 is applied, the bullet's next sentence, 'Whether the hot key fires then, and for keys injected with `SendInput`, no source confirms', follows a clause about what to do 'once the shortcut has ended the session'. 'then' was meant as 'while a window that runs as administrator is in front'. Suggested: 'Whether the hot key fires while such a window is in front, and for keys injected with `SendInput`, ...'."
+    },
+    {
+     "title": "(very low) Entry 8(b)'s 'up to 1 s after the kill' covers only the goodbye's timeout",
+     "detail": "GOODBYE is 1 s (crates/tornect-signal/src/fsm/host.rs:598). That bounds only the bye itself. Before it, the session first returns from `established(...)` and media teardown runs, and the goodbye limit does not bound that time. The recipe's 'a second or more later' is safe. The words 'up to 1 s after the kill' may be too short on a slow device. Suggested: 'a moment after the session's end (after its goodbye, which waits up to 1 s)'."
+    },
+    {
+     "title": "(informational) The PANIC_DONE timing and the tick that changes after it is given remain open, as the author says",
+     "detail": "I agree with the not-fixed answer: clearing w.enable_anyway would change the Continue rule and needs a decision. I also agree with the partly-fixed answer: PANIC_DONE says 'if any', and the recipe now waits. Neither got worse in this range."
+    }
+   ],
+   "requested_checks": [
+    "Confirm the documentation pass applies integration-3's doc_changes_needed entries 1, 3 and 4 word for word to NOTES-v0.1.0-slice.3.md:796-798, NOTES-v0.1.0-slice.3-changes.md:42 and README-release.md:537-540. At 931dab96 all three still hold the old remedy. The blocking finding is closed only once these are in the published files, before the beta is built.",
+    "Confirm the entries are saved under /home/mx/Tornect/target/tmp/doc-changes/ (no integration-3.md exists there yet). Entries 4 and 7 refer to 'this group's first list', which must also be on disk for the pass to reconcile them.",
+    "After the pass, run grep -rn 'also suspend' over README.md, packaging/release/, docs/PLAN.md, docs/VERIFICATION.md, docs/notes/decisions.md and /home/mx/Tornect/target/tmp/doc-changes/. Expected hits: only docs/VERIFICATION.md:891 (Block), plus the pending lists release-notes-pending.md:255 and r2-windows.md:93 if they are marked superseded.",
+    "NEEDS-DEVICE(windows), as entry 9 says: after a press only the hot key sees, the window host's note names Suspend on its row and Turn off in Settings › Security, and `tornect host`'s note names only the CLI. `tornect panic` run afterwards leaves the device Active, and `tornect unattended suspend <device>` suspends it."
+   ]
   }
  }
 }
