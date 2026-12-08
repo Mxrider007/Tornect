@@ -788,6 +788,11 @@ impl LlvmMingw {
             Some(dir) => PathBuf::from(dir),
             None => home_dir()?.join(".local").join("opt").join(LLVM_MINGW_DIR),
         };
+        Self::at(root)
+    }
+
+    /// [`LlvmMingw::find`] once the directory is known.
+    fn at(root: PathBuf) -> anyhow::Result<Self> {
         let clang = root.join("bin").join("x86_64-w64-mingw32-clang");
         ensure!(
             clang.is_file(),
@@ -795,6 +800,7 @@ impl LlvmMingw {
              (docs/research/slice.md §1)",
             root.display()
         );
+        no_rust_tools(&root.join("bin"))?;
         let version = capture(Command::new(&clang).arg("--version"))?;
         let first = version.lines().next().unwrap_or_default().trim();
         ensure!(
@@ -824,6 +830,44 @@ impl LlvmMingw {
             linked,
         })
     }
+
+    /// `PATH` for the Windows build: llvm-mingw's `bin` first, then `path`
+    /// (this process's), checked again here because the build starts long
+    /// after [`LlvmMingw::find`] (see [`RUST_TOOLS`]).
+    fn build_path(&self, path: &std::ffi::OsStr) -> anyhow::Result<std::ffi::OsString> {
+        let bin = self.root.join("bin");
+        no_rust_tools(&bin)?;
+        let dirs = std::iter::once(bin).chain(std::env::split_paths(path));
+        Ok(std::env::join_paths(dirs)?)
+    }
+}
+
+/// What a cargo build looks up on `PATH` to compile Rust: `rustc` and
+/// `rustdoc` (cargo runs the first one on `PATH`, or the toolchain's own when
+/// that first one is rustup's proxy) and `cargo`. The Windows build puts
+/// llvm-mingw's `bin` before the `PATH` on which [`crate::toolchain::check`]
+/// and [`Tools::probe`] found rustc, so one of these there would compile
+/// `tornect.exe` unprobed and unrecorded (security review of
+/// release-tooling-2). The pinned release ships none of them.
+const RUST_TOOLS: [&str; 3] = ["cargo", "rustc", "rustdoc"];
+
+/// Refuses an llvm-mingw `bin` directory that holds one of [`RUST_TOOLS`]
+/// (a link to one too).
+fn no_rust_tools(bin: &Path) -> anyhow::Result<()> {
+    let found: Vec<&str> = RUST_TOOLS
+        .into_iter()
+        .filter(|tool| bin.join(tool).symlink_metadata().is_ok())
+        .collect();
+    ensure!(
+        found.is_empty(),
+        "{} holds {}: the Windows build puts that directory first on PATH, so cargo would compile \
+         tornect.exe with it instead of the toolchain dist checked. llvm-mingw \
+         {LLVM_MINGW_RELEASE} ships no Rust tools: remove them, or set LLVM_MINGW to an \
+         unmodified copy",
+        bin.display(),
+        found.join(", ")
+    );
+    Ok(())
 }
 
 fn home_dir() -> anyhow::Result<PathBuf> {
@@ -1118,8 +1162,7 @@ fn build(root: &Path, out: &Path, platform: Platform, tools: &Tools) -> anyhow::
             .as_ref()
             .context("llvm-mingw was probed for a Windows build")?;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(mingw.root.join("bin")).chain(std::env::split_paths(&path));
-        cmd.env("PATH", std::env::join_paths(dirs)?);
+        cmd.env("PATH", mingw.build_path(&path)?);
     }
     // JSON messages on stdout (diagnostics stay rendered on stderr): the AVX-512 check below reads
     // what this very build compiled, fresh units included.
@@ -2547,6 +2590,38 @@ tornect v0.1.0 (/w/apps/tornect) (*)
     fn release_preflight_child() {
         if crate::tests::is_pin_child("dist::tests::release_preflight_child") {
             crate::tests::child_result(release_preflight(&crate::workspace_root().unwrap()));
+        }
+    }
+
+    /// Security review of release-tooling-2: the Windows build puts llvm-mingw's
+    /// `bin` first on PATH, ahead of the rustc the toolchain check probed, so a
+    /// Rust tool there is refused when dist finds llvm-mingw and again when it
+    /// builds the PATH of the Windows build.
+    #[test]
+    fn llvm_mingw_bin_may_hold_no_rust_tool() {
+        let tree = TempTree::new("mingw-bin");
+        let bin = tree.0.join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("x86_64-w64-mingw32-clang"), "").unwrap();
+        let mingw = LlvmMingw {
+            root: tree.0.clone(),
+            strip: String::new(),
+            linked: Vec::new(),
+        };
+        let path = std::env::join_paths(["/usr/local/bin", "/usr/bin"]).unwrap();
+        let built = mingw.build_path(&path).unwrap();
+        assert_eq!(
+            std::env::split_paths(&built).collect::<Vec<_>>(),
+            [bin.clone(), "/usr/local/bin".into(), "/usr/bin".into()]
+        );
+        for tool in RUST_TOOLS {
+            fs::write(bin.join(tool), "").unwrap();
+            let found = LlvmMingw::at(tree.0.clone()).err().unwrap();
+            let again = mingw.build_path(&path).unwrap_err();
+            for err in [format!("{found:#}"), format!("{again:#}")] {
+                assert!(err.contains(&format!("holds {tool}: ")), "{tool}: {err}");
+            }
+            fs::remove_file(bin.join(tool)).unwrap();
         }
     }
 
