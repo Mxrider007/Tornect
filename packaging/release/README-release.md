@@ -658,8 +658,9 @@ other computer, checks who it is and carries the question, and the two
 computers exchange their addresses over Tor only after the accept. When no
 direct path is ready within 8 seconds, the session goes over Tor as before.
 A `config.toml` written by `v0.1.0-slice.2` holds `punch_timeout_ms = 4000`;
-this version reads exactly 4000 as the new 8 s default and saves 8000. To
-keep a short window on purpose, set another value (for example 3999).
+this version reads exactly 4000 as the new 8 s default, and writes 8000
+the next time it saves its settings. To keep a short window on purpose, set
+another value (for example 3999).
 `tornect connect` prints which way the picture went: `ROUTE direct lan` or
 `ROUTE direct internet` (each with `ipv6` after it over IPv6), or `ROUTE tor
 <reason>`; `tornect host` prints `SESSION ROUTE <session> lan`, `direct` or
