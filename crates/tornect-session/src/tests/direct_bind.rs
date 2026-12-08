@@ -1228,7 +1228,7 @@ async fn a_refused_direct_viewer_opens_nothing_on_the_host() {
 /// Revision 1 blocker 1 (the direct design §4, §12.1), at the viewer's API
 /// only: a direct `MediaViewer::bind` given a wait longer than the host's
 /// source open (a 5 s dialog the user takes time to answer) binds. That the
-/// caller passes its bind wait here, never the 4 s punch window, is
+/// caller passes its bind wait here, never the punch window, is
 /// `choose_path`'s to show (step A17).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_five_second_open_on_the_direct_path_still_binds() {

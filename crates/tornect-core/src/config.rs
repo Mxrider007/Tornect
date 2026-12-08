@@ -41,6 +41,13 @@ pub const PUNCH_TIMEOUT_MIN_MS: u32 = 1000;
 /// host still listens while the viewer tries.
 pub const PUNCH_TIMEOUT_MAX_MS: u32 = 10_000;
 
+/// The default `[network] punch_timeout_ms` up to v0.1.0-slice.2 (decision
+/// M1-79, finding premortem-e2e-10): that version saved it with every other
+/// key, and no settings page sets it, so a file holding exactly this value
+/// is read as today's default ([`Network::migrate_defaults`]). A 4 s window
+/// chosen on purpose is written as any other value (3999, 4001).
+pub const OLD_DEFAULT_PUNCH_TIMEOUT_MS: u32 = 4000;
+
 /// The least `[network] direct_port`: peers refuse a direct candidate on a
 /// lower port (`tornect_net::addr::MIN_REMOTE_PORT`).
 pub const MIN_DIRECT_PORT: u16 = 1024;
@@ -345,8 +352,10 @@ pub struct Network {
     /// connections" is its opposite.
     pub paranoid: bool,
     /// How long the viewer tries the direct path, from the host's accept,
-    /// before relaying the session's media through Tor (`docs/PLAN.md` §B.2:
-    /// 4 s; decision M1-79): [`PUNCH_TIMEOUT_MIN_MS`] to
+    /// before relaying the session's media through Tor (decision M1-79: 8 s
+    /// by default since v0.1.0-slice.3, finding premortem-e2e-10; the plan's
+    /// §B.2 said 4 s, which two Tor one-way trips and the host's gathering
+    /// can use up on a slow circuit): [`PUNCH_TIMEOUT_MIN_MS`] to
     /// [`PUNCH_TIMEOUT_MAX_MS`], under the 20 s the host keeps listening.
     pub punch_timeout_ms: u32,
     /// Fixed UDP port for direct connections (`None` = ephemeral), at least
@@ -533,7 +542,7 @@ impl Default for Network {
             pcp: true,
             lan_only: false,
             paranoid: false,
-            punch_timeout_ms: 4000,
+            punch_timeout_ms: 8000,
             direct_port: None,
             direct_with_bridges: false,
         }
@@ -542,21 +551,27 @@ impl Default for Network {
 
 impl Network {
     /// Replaces a `stun_servers` list equal to [`OLD_DEFAULT_STUN`] (the
-    /// earlier default, never edited) with [`DEFAULT_STUN`]; any other list
-    /// is the user's and stays as it is (design §5.4 "Migration"). Called by
-    /// [`Config::load`]; the next [`Config::save`] writes the new list.
-    /// Returns whether the list changed.
+    /// earlier default, never edited) with [`DEFAULT_STUN`], and a
+    /// `punch_timeout_ms` equal to [`OLD_DEFAULT_PUNCH_TIMEOUT_MS`] with
+    /// today's default (decision M1-79); any other value is the user's and
+    /// stays as it is (design §5.4 "Migration"). Called by [`Config::load`];
+    /// the next [`Config::save`] writes the new values. Returns whether
+    /// anything changed.
     pub fn migrate_defaults(&mut self) -> bool {
-        let old = self.stun_servers.len() == OLD_DEFAULT_STUN.len()
+        let old_stun = self.stun_servers.len() == OLD_DEFAULT_STUN.len()
             && self
                 .stun_servers
                 .iter()
                 .zip(OLD_DEFAULT_STUN)
                 .all(|(s, o)| s == o);
-        if old {
+        if old_stun {
             self.stun_servers = DEFAULT_STUN.map(str::to_owned).to_vec();
         }
-        old
+        let old_punch = self.punch_timeout_ms == OLD_DEFAULT_PUNCH_TIMEOUT_MS;
+        if old_punch {
+            self.punch_timeout_ms = Self::default().punch_timeout_ms;
+        }
+        old_stun || old_punch
     }
 }
 
@@ -1561,7 +1576,11 @@ panic_key = "Ctrl+Alt+End"
             let got = cfg.validate();
             assert_eq!(got.is_ok(), ok, "{port:?}: {got:?}");
         }
-        assert_eq!(Config::default().network.punch_timeout_ms, 4000);
+        assert_eq!(
+            Config::default().network.punch_timeout_ms,
+            8000,
+            "finding premortem-e2e-10"
+        );
         assert!(Config::default().network.direct_port.is_none());
         let text = "[network]\npunch_timeout_ms = 500\n";
         let cfg: Config = toml::from_str(text).unwrap();
@@ -1661,6 +1680,53 @@ panic_key = "Ctrl+Alt+End"
             cfg.network.stun_servers = list.clone();
             cfg.save(&path).unwrap();
             assert_eq!(Config::load(&path).unwrap().network.stun_servers, list);
+        }
+    }
+
+    /// Finding premortem-e2e-10, decision M1-79: v0.1.0-slice.2 saved its
+    /// 4 s default with every other key (its first-run name, its direct-path
+    /// notice, any settings change, `tornect config init`), and no page sets
+    /// the key. Such a file loads with today's 8 s, and the next save
+    /// writes it; any other value is the user's and stays.
+    #[test]
+    fn a_slice2_file_with_the_old_punch_default_gets_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut old = Config::default();
+        old.network.punch_timeout_ms = OLD_DEFAULT_PUNCH_TIMEOUT_MS;
+        let text = toml::to_string_pretty(&old).unwrap();
+        assert!(text.contains("punch_timeout_ms = 4000"), "{text}");
+        std::fs::write(&path, &text).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(
+            loaded.network.punch_timeout_ms, 8000,
+            "a slice.2 file keeps the 4 s window it never chose"
+        );
+        assert_eq!(loaded, Config::default());
+        loaded.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("punch_timeout_ms = 8000"), "{saved}");
+
+        let mut network = old.network.clone();
+        assert!(network.migrate_defaults());
+        assert!(!network.migrate_defaults(), "today's default stays");
+        assert_eq!(network, Network::default());
+
+        let text = "[network]\npunch_timeout_ms = 4000\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Config::load(&path).unwrap().network.punch_timeout_ms, 8000);
+        for ms in [PUNCH_TIMEOUT_MIN_MS, 3999, 4001, 5000, PUNCH_TIMEOUT_MAX_MS] {
+            std::fs::write(&path, format!("[network]\npunch_timeout_ms = {ms}\n")).unwrap();
+            assert_eq!(
+                Config::load(&path).unwrap().network.punch_timeout_ms,
+                ms,
+                "the user's value"
+            );
+            let mut network = Network {
+                punch_timeout_ms: ms,
+                ..Network::default()
+            };
+            assert!(!network.migrate_defaults(), "{ms}");
         }
     }
 

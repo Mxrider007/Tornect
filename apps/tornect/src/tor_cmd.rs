@@ -370,8 +370,10 @@ async fn run_host(
     let router = direct.router.clone();
     let prompter = Prompter::stdin();
     if prompter.is_none() {
-        eprintln!("{}", crate::host::NO_TERMINAL_LINE);
+        let missing = crate::prompt::this_terminal_missing().unwrap_or("stdin is not a terminal");
+        eprintln!("{}", crate::host::no_terminal_line(missing));
     }
+    let asks = prompter.is_some();
     let control = ControlChannel::default();
     // An administrator session's input goes through its administrator
     // helper (§B.8.7.5), started between the answer and the accept.
@@ -482,8 +484,9 @@ async fn run_host(
     );
     let status = spawn_status_reporter(listener.status());
     // Pairing refused for everyone while attempts nobody could answer spent
-    // the budget (finding A): a line when it begins, at most one a minute.
-    let starved = crate::host::watch_starved(Arc::clone(&deps.policy), |line| {
+    // the budget (finding A): a line when it begins, at most one a minute;
+    // never on a host that cannot ask, whose start said why.
+    let starved = crate::host::watch_starved_if_asking(asks, Arc::clone(&deps.policy), |line| {
         if let Some(line) = line {
             crate::host::note(format_args!("{line}"));
         }
@@ -576,7 +579,9 @@ async fn run_host(
     }
     audit.flush();
     status.abort();
-    starved.abort();
+    if let Some(starved) = &starved {
+        starved.abort();
+    }
     // The `BYE`s just written still have to leave through Tor: the listener
     // closes its circuits only after a bounded drain (`SHUTDOWN_DRAIN`).
     listener.shutdown().await;
@@ -2764,7 +2769,12 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
             pair_reject::TIMEOUT => {
                 "Nobody answered the pairing request on the host in time.".into()
             }
-            pair_reject::BUSY => "The host is in a session; try again when it has ended.".into(),
+            // Findings app-cli-host-1, app-ui-consent-2: also the answer for
+            // a pairing card taken down before anyone answered it.
+            pair_reject::BUSY => "The host could not ask about this pairing now: it is in a \
+                                  session, or the request was taken down there before anyone \
+                                  answered. Try again later."
+                .into(),
             // Review note 1 of the first fix round: each says what it is.
             pair_reject::IN_FLIGHT => {
                 "An earlier pairing attempt of this device is still open on the host (its request \
@@ -2779,7 +2789,7 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
             }
             pair_reject::BANNED => {
                 "The host's user refused this device's pairing requests too often; the host \
-                 refuses this device for an hour or more."
+                 refuses this device for an hour or more. Ask the person there: they can lift it."
                     .into()
             }
             _ => "".into(),
@@ -2787,9 +2797,14 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
         HandshakeError::SessionRejected { reject } => match reject.reason {
             reject::DENIED => "The host's user refused the session.".into(),
             reject::POPUP_TIMEOUT => "Nobody answered on the host in time.".into(),
-            reject::BUSY => {
-                "The host is busy (in a session, or asked too often); try again later.".into()
-            }
+            // Finding premortem-e2e-7: this device's own earlier attended
+            // session no longer makes the host busy (its new request
+            // replaces it); whose session does is not said, as it can be
+            // this device's own unattended one.
+            reject::BUSY => "The host is busy: another session is live or starting there, the \
+                             request was taken down there before anyone answered, or it was \
+                             asked too often; try again later."
+                .into(),
             _ => "".into(),
         },
         HandshakeError::PairingLost => {
@@ -2857,9 +2872,55 @@ mod tests {
         );
         assert!(limited.contains("few minutes"), "{limited}");
         assert!(banned.contains("an hour"), "{banned}");
+        // Finding premortem-e2e-6: the owner can lift it
+        // (`tornect devices --clear-refusals`).
+        assert!(banned.contains("they can lift it"), "{banned}");
         for said in [&in_flight, &limited, &banned] {
             assert!(!said.contains('`'), "{said}");
         }
+    }
+
+    /// Finding premortem-e2e-7 and its review: `BUSY` for a session says
+    /// what it can be without naming whose session holds the host, since it
+    /// can be this device's own (its unattended session, a session of it
+    /// being started, one that did not end in time when replaced), as well
+    /// as a request taken down there (Stop, the panic key) or too many
+    /// requests.
+    #[test]
+    fn a_busy_session_refusal_says_what_it_can_be() {
+        let busy = format!(
+            "{:#}",
+            explain_handshake(HandshakeError::SessionRejected {
+                reject: Box::new(messages::SessionReject::new(reject::BUSY)),
+            })
+        );
+        assert!(
+            busy.contains("another session")
+                && busy.contains("taken down")
+                && busy.contains("asked too often"),
+            "{busy}"
+        );
+        assert!(!busy.contains("another device"), "{busy}");
+        assert!(!busy.contains("  "), "one space between words: {busy:?}");
+    }
+
+    /// Findings app-cli-host-1, app-ui-consent-2: a pairing answered `BUSY`
+    /// may be one whose card was taken down before anyone answered, so the
+    /// text does not claim that the host is in a session.
+    #[test]
+    fn a_busy_pairing_refusal_names_a_withdrawn_request() {
+        let busy = format!(
+            "{:#}",
+            explain_handshake(HandshakeError::PairRejected {
+                reason: pair_reject::BUSY,
+                detail: None,
+            })
+        );
+        assert!(
+            busy.contains("in a session") && busy.contains("taken down"),
+            "{busy}"
+        );
+        assert!(!busy.contains("  "), "{busy:?}");
     }
 
     /// Design `invite` §2.5: `connect`, `ping` and `admin` take the host's ID
@@ -5511,13 +5572,13 @@ mod tests {
 
     /// The step A19 caller obligation (a): the stop is wired for the whole
     /// path phase. A host that announced `dir1` and never answers is cut
-    /// short by the stop at 1 s, well inside the 4 s punch window; a host
+    /// short by the stop at 1 s, well inside the 8 s punch window; a host
     /// that stops reading stalls the viewer's `CANDIDATES` write past the
-    /// window, and the stop still ends it when it comes (6 s). Each time
+    /// window, and the stop still ends it when it comes (10 s). Each time
     /// the onion stream was being opened beside the try.
     #[tokio::test(start_paused = true)]
     async fn a_stop_ends_the_path_phase_whatever_the_host_does() {
-        for (stalled, at) in [(false, 1), (true, 6)] {
+        for (stalled, at) in [(false, 1), (true, 10)] {
             let (mut session, frozen, _host) =
                 raw_direct(&[feats::DIR1], messages::transport::ANY).await;
             frozen.store(stalled, Ordering::SeqCst);
@@ -5576,7 +5637,7 @@ mod tests {
     /// The step A19 caller obligations (b) and the bind wait: the direct
     /// bind is raced against the stop, and it waits the media bind wait,
     /// never the punch window. The host's source waits on a dialog nobody
-    /// answers; 5 s after the host was asked (past the 4 s punch window,
+    /// answers; 9 s after the host was asked (past the 8 s punch window,
     /// where a bind given the punch window would have timed out) the stop
     /// comes and the bind ends at once as the user's. The caller's `BYE`
     /// then ends the session and the host's open is cancelled: nothing was
@@ -5603,7 +5664,7 @@ mod tests {
         let (stop, stopped) = watch::channel(false);
         let stopper = tokio::spawn(async move {
             let _ = asked.wait_for(|asked| *asked).await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(9)).await;
             let _ = stop.send(true);
             Instant::now()
         });

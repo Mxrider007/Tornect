@@ -227,7 +227,12 @@ impl Popups {
     pub fn answer_session(&self, id: u64, decision: SessionDecision) -> bool {
         match self.take(id) {
             Some(Answer::Session(tx)) => {
-                if decision != SessionDecision::Deny {
+                if matches!(
+                    decision,
+                    SessionDecision::AllowOnce
+                        | SessionDecision::AllowOnceViewOnly
+                        | SessionDecision::AllowOnceAdmin
+                ) {
                     self.shared.update(|m| m.accepted = Some(Instant::now()));
                 }
                 tx.send(decision).is_ok()
@@ -530,13 +535,16 @@ impl Consent for GuiConsent {
                     let derived = tokio::task::spawn_blocking(move || {
                         words.pairing_sheet_unless(&flag, &device, &name, pinned)
                     });
+                    // Neither a withdrawal nor a failed derivation is the
+                    // owner's answer (finding app-ui-consent-2): never
+                    // counted toward the temp-ban.
                     tokio::select! {
                         biased;
-                        () = &mut withdrawn => return PairDecision::Reject,
+                        () = &mut withdrawn => return PairDecision::Withdrawn,
                         derived = derived => match derived {
                             Ok(Some(seen)) => Some(seen),
-                            // No words, no alarm verdict: refuse.
-                            Ok(None) | Err(_) => return PairDecision::Reject,
+                            // No words, no alarm verdict: nothing is asked.
+                            Ok(None) | Err(_) => return PairDecision::NotAsked,
                         },
                     }
                 }
@@ -562,11 +570,12 @@ impl Consent for GuiConsent {
                 }
                 m.popups.push(Popup { id, kind, deadline });
             });
-            // A withdrawal wins over an answer given at the same moment.
+            // A withdrawal wins over an answer given at the same moment. A
+            // sheet taken away without an answer was answered by nobody.
             tokio::select! {
                 biased;
-                () = withdrawn => PairDecision::Reject,
-                answer = rx => answer.unwrap_or(PairDecision::Reject),
+                () = withdrawn => PairDecision::Withdrawn,
+                answer = rx => answer.unwrap_or(PairDecision::NotAsked),
             }
         })
     }
@@ -675,7 +684,7 @@ impl GuiConsent {
                     });
                     tokio::select! {
                         biased;
-                        () = &mut withdrawn => return SessionDecision::Deny,
+                        () = &mut withdrawn => return SessionDecision::Withdrawn,
                         derived = derived => derived.ok(),
                     }
                 }
@@ -691,7 +700,7 @@ impl GuiConsent {
                     let counted = tokio::task::spawn_blocking(move || count());
                     tokio::select! {
                         biased;
-                        () = &mut withdrawn => return SessionDecision::Deny,
+                        () = &mut withdrawn => return SessionDecision::Withdrawn,
                         counted = counted => counted.ok(),
                     }
                 }
@@ -719,10 +728,12 @@ impl GuiConsent {
                 }
                 m.popups.push(Popup { id, kind, deadline });
             });
+            // A withdrawn sheet, or one taken away without an answer, is no
+            // refusal by the owner (finding app-ui-consent-2).
             tokio::select! {
                 biased;
-                () = withdrawn => SessionDecision::Deny,
-                answer = rx => answer.unwrap_or(SessionDecision::Deny),
+                () = withdrawn => SessionDecision::Withdrawn,
+                answer = rx => answer.unwrap_or(SessionDecision::NotAsked),
             }
         })
     }
@@ -947,7 +958,9 @@ mod tests {
     }
 
     /// The B1-3 residual: a kill while the popup is open withdraws it at once,
-    /// as a refusal, instead of leaving it up until someone answers.
+    /// instead of leaving it up until someone answers; withdrawn, it is no
+    /// refusal by the owner (finding app-ui-consent-2), a pairing card's
+    /// included.
     #[tokio::test]
     async fn a_kill_withdraws_an_open_popup() {
         let popups = popups();
@@ -961,7 +974,15 @@ mod tests {
             _ = &mut asking => panic!("answered before the kill"),
             _ = shown(&popups, 1) => kill.kill(bye::USER),
         }
-        assert_eq!(asking.await, SessionDecision::Deny);
+        assert_eq!(asking.await, SessionDecision::Withdrawn);
+        let pairing = pairing_peer();
+        let pair = consent.pairing(&pairing, "654 321");
+        tokio::pin!(pair);
+        tokio::select! {
+            _ = &mut pair => panic!("answered before the kill"),
+            _ = shown(&popups, 1) => kill.kill(bye::USER),
+        }
+        assert_eq!(pair.await, PairDecision::Withdrawn);
         assert!(popups.shared().read(|m| m.popups.is_empty()));
     }
 
@@ -1004,8 +1025,8 @@ mod tests {
             _ = &mut pair => panic!("answered early"),
             _ = shown(&popups, 2) => started_tx.send_modify(|n| *n += 1),
         }
-        assert_eq!(session.await, SessionDecision::Deny);
-        assert_eq!(pair.await, PairDecision::Reject);
+        assert_eq!(session.await, SessionDecision::Withdrawn);
+        assert_eq!(pair.await, PairDecision::Withdrawn);
         assert!(popups.shared().read(|m| m.popups.is_empty()));
     }
 
@@ -1026,7 +1047,7 @@ mod tests {
         let (peer, summary) = (peer(), summary());
         assert_eq!(
             consent.session(&peer, &summary).await,
-            SessionDecision::Deny
+            SessionDecision::Withdrawn
         );
         assert!(popups.shared().read(|m| m.popups.is_empty()));
     }

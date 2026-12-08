@@ -2,10 +2,12 @@
 //! §B.2) until the GUI exists: the host's pairing and session questions, and
 //! the client's SAS confirmation.
 //!
-//! Only a terminal can answer. When stdin is not one (a service, a pipe, a
-//! script), nobody is there to compare a code or to consent, so the host denies
-//! every request ([`tornect_signal::pairing::AutoDeny`]) and the client
-//! confirms no pairing — "yes" never comes from a script.
+//! Only a terminal can answer. When stdin or stderr is not one (a service, a
+//! pipe, a script, a log file), nobody is there to compare a code or to
+//! consent, so the host allows nothing and answers every request as one
+//! nobody could answer ([`tornect_signal::pairing::AutoDeny`]; never as a
+//! person's refusal, finding app-cli-host-1), and the client confirms no
+//! pairing — "yes" never comes from a script.
 
 use std::io::IsTerminal as _;
 use std::sync::Arc;
@@ -76,7 +78,31 @@ pub struct Prompter {
 /// Whether the terminal asks the questions: only when both its input and
 /// the stream the questions go to (stderr) are a terminal.
 fn asks_here(stdin_is_terminal: bool, stderr_is_terminal: bool) -> bool {
-    stdin_is_terminal && stderr_is_terminal
+    not_a_terminal(stdin_is_terminal, stderr_is_terminal).is_none()
+}
+
+/// Which stream keeps the terminal from asking (finding app-cli-host-1):
+/// `None` when both stdin and stderr are a terminal.
+pub(crate) fn not_a_terminal(
+    stdin_is_terminal: bool,
+    stderr_is_terminal: bool,
+) -> Option<&'static str> {
+    match (stdin_is_terminal, stderr_is_terminal) {
+        (true, true) => None,
+        (false, true) => Some("stdin is not a terminal"),
+        (true, false) => Some(
+            "stderr is not a terminal (it goes to a file or a pipe, where the questions would go)",
+        ),
+        (false, false) => Some("neither stdin nor stderr is a terminal"),
+    }
+}
+
+/// [`not_a_terminal`] for this process's own stdin and stderr.
+pub(crate) fn this_terminal_missing() -> Option<&'static str> {
+    not_a_terminal(
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+    )
 }
 
 enum Source {
@@ -113,22 +139,39 @@ impl Prompter {
     /// another. A block window goes before them all ([`Prompter::priority`]):
     /// while one holds the terminal, the open question's wait ends with
     /// `None` and a question queued behind it is not shown (`None` too),
-    /// which every question answers as a closed terminal does, a refusal.
+    /// which every question answers as a closed terminal does: nobody could
+    /// answer it.
     pub async fn ask(&self, question: &str) -> Option<String> {
-        self.ask_then(question, None).await
+        self.ask_then(question, None, None).await
     }
 
     /// [`Prompter::ask`], and when the wait is dropped before an answer
     /// (the request's time ran out, or it went away), `closed` is printed
     /// before the terminal is let go, so before the next question shows
-    /// (audit B22).
-    pub async fn ask_about(&self, question: &str, closed: &str) -> Option<String> {
-        self.ask_then(question, Some(closed)).await
+    /// (audit B22). A question whose turn comes less than [`ARM_AFTER`]
+    /// before `until` (the request's own time) is not shown at all (`None`):
+    /// no answer could count, and requests that queued together would
+    /// otherwise flash past at once when their time runs out.
+    pub async fn ask_about(
+        &self,
+        question: &str,
+        closed: &str,
+        until: tokio::time::Instant,
+    ) -> Option<String> {
+        self.ask_then(question, Some(closed), Some(until)).await
     }
 
-    async fn ask_then(&self, question: &str, closed: Option<&str>) -> Option<String> {
+    async fn ask_then(
+        &self,
+        question: &str,
+        closed: Option<&str>,
+        until: Option<tokio::time::Instant>,
+    ) -> Option<String> {
         let mut lines = self.lines.lock().await;
         if self.block_window_open() {
+            return None;
+        }
+        if until.is_some_and(|until| tokio::time::Instant::now() + ARM_AFTER >= until) {
             return None;
         }
         if lines.is_none() {
@@ -368,9 +411,19 @@ impl CliConsent {
     }
 }
 
+/// When a question asked now runs out: the host's popup time
+/// (`timeouts::POPUP`), which the FSM applies.
+fn popup_ends() -> tokio::time::Instant {
+    tokio::time::Instant::now() + tornect_signal::fsm::timeouts::POPUP
+}
+
+/// A question the terminal could not put, or whose input ended, was
+/// answered by nobody (findings app-cli-host-1 and the re-check of the
+/// follow-ups): never a person's refusal, so it counts toward no temp-ban.
 impl Consent for CliConsent {
     fn pairing<'a>(&'a self, peer: &'a PairingPeer, sas: &'a str) -> BoxFuture<'a, PairDecision> {
         Box::pin(async move {
+            let until = popup_ends();
             let seen = match &self.words {
                 None => None,
                 Some(words) => {
@@ -387,8 +440,8 @@ impl Consent for CliConsent {
                     .await
                     {
                         Ok(Some(seen)) => Some(seen),
-                        // No words, no alarm verdict: refuse.
-                        Ok(None) | Err(_) => return PairDecision::Reject,
+                        // No words, no alarm verdict: nothing is asked.
+                        Ok(None) | Err(_) => return PairDecision::NotAsked,
                     }
                 }
             };
@@ -399,12 +452,13 @@ impl Consent for CliConsent {
                 .ask_about(
                     &pairing_question(peer, sas, seen.as_ref()),
                     &closed_line(who),
+                    until,
                 )
                 .await
             {
                 Some(answer) if typed => parse_typed(&answer, sas),
                 Some(answer) => parse_pairing(&answer),
-                None => PairDecision::Reject,
+                None => PairDecision::NotAsked,
             }
         })
     }
@@ -420,11 +474,12 @@ impl Consent for CliConsent {
                 .ask_about(
                     &session_question(peer, self.transport.get()),
                     &closed_line(&peer.label),
+                    popup_ends(),
                 )
                 .await
             {
                 Some(answer) => parse_session(&answer),
-                None => SessionDecision::Deny,
+                None => SessionDecision::NotAsked,
             }
         })
     }
@@ -441,11 +496,12 @@ impl Consent for CliConsent {
                 .ask_about(
                     &session_question_at(peer, levels, self.transport.get()),
                     &closed_line(&peer.label),
+                    popup_ends(),
                 )
                 .await
             {
                 Some(answer) => parse_session_at(&answer, levels.offered()),
-                None => SessionDecision::Deny,
+                None => SessionDecision::NotAsked,
             }
         })
     }
@@ -455,20 +511,21 @@ impl Consent for CliConsent {
         peer: &'a TrustedPeer,
         _: &'a SessionRequestSummary,
         levels: &'a Availability,
-        _: Duration,
+        left: Duration,
     ) -> BoxFuture<'a, SessionDecision> {
         Box::pin(async move {
+            let until = tokio::time::Instant::now() + left;
             let question = format!(
                 "\n{}{}",
                 SENTENCE_ADMIN_NOT_GIVEN, ": the other answers are still open.",
             ) + &session_question_at(peer, levels, self.transport.get());
             match self
                 .prompter
-                .ask_about(&question, &closed_line(&peer.label))
+                .ask_about(&question, &closed_line(&peer.label), until)
                 .await
             {
                 Some(answer) => parse_session_at(&answer, levels.offered()),
-                None => SessionDecision::Deny,
+                None => SessionDecision::NotAsked,
             }
         })
     }
@@ -812,6 +869,11 @@ mod tests {
         assert_eq!(prompter.ask("second?").await, None);
     }
 
+    /// A time far enough away that [`Prompter::ask_about`] shows its question.
+    fn far() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(3600)
+    }
+
     /// B22: device A's session question runs out of time while the person
     /// is typing `a` for it, and B's question, queued behind, shows at once.
     /// The line that comes with the Enter, 10 ms after B's question, is not
@@ -826,7 +888,7 @@ mod tests {
             tokio::spawn(async move {
                 tokio::time::timeout(
                     Duration::from_secs(60),
-                    prompter.ask_about("SESSION REQUEST: \"A\"", &closed_line("A")),
+                    prompter.ask_about("SESSION REQUEST: \"A\"", &closed_line("A"), far()),
                 )
                 .await
             })
@@ -836,7 +898,7 @@ mod tests {
             let prompter = Arc::clone(&prompter);
             tokio::spawn(async move {
                 prompter
-                    .ask_about("SESSION REQUEST: \"B\"", &closed_line("B"))
+                    .ask_about("SESSION REQUEST: \"B\"", &closed_line("B"), far())
                     .await
             })
         };
@@ -866,13 +928,13 @@ mod tests {
         let (prompter, tx) = Prompter::scripted();
         let asking = {
             let prompter = Arc::clone(&prompter);
-            tokio::spawn(async move { prompter.ask_about("q?", "closed").await })
+            tokio::spawn(async move { prompter.ask_about("q?", "closed", far()).await })
         };
         tokio::time::sleep(ARM_AFTER).await;
         tx.send("no".to_owned()).await.unwrap();
         assert_eq!(asking.await.unwrap().as_deref(), Some("no"));
         drop(tx);
-        assert_eq!(prompter.ask_about("again?", "closed").await, None);
+        assert_eq!(prompter.ask_about("again?", "closed", far()).await, None);
         assert_eq!(prompter.shown(), ["q?", "again?"]);
     }
 
@@ -943,9 +1005,10 @@ mod tests {
         }
     }
 
-    /// The consent seam maps answers to decisions, and a closed terminal denies.
+    /// The consent seam maps answers to decisions, and a closed terminal
+    /// answers as nobody (finding app-cli-host-1): no person refused.
     #[tokio::test]
-    async fn consent_denies_when_the_terminal_is_gone() {
+    async fn consent_says_nobody_answered_when_the_terminal_is_gone() {
         let (prompter, tx) = Prompter::scripted();
         let consent = CliConsent::new(prompter, TransportKnob::fixed(TransportPolicy::Any));
         let peer = TrustedPeer {
@@ -958,7 +1021,7 @@ mod tests {
         drop(tx);
         assert_eq!(
             consent.session(&peer, &summary).await,
-            SessionDecision::Deny
+            SessionDecision::NotAsked
         );
     }
 
@@ -1008,6 +1071,92 @@ mod tests {
         assert_eq!(shown[3], TOO_SOON);
     }
 
+    /// The re-check of the follow-ups (finding app-cli-host-1): the terminal
+    /// shows one question at a time, so of eight pairing requests held open
+    /// at once one is shown and seven queue behind it; all eight run out
+    /// their 60 s together. None of them was answered by a person, so while
+    /// a stranger holds every slot again the host's state says pairing is
+    /// being refused, counting them.
+    #[tokio::test(start_paused = true)]
+    async fn questions_held_to_their_time_out_are_counted_as_nobodys() {
+        use tornect_core::trusted::{KnownHosts, TrustedDevices};
+        use tornect_signal::HandshakeError;
+        use tornect_signal::fsm::client::{
+            self, ClientConfig, ClientDeps, Intent, ScriptedClientUi,
+        };
+        use tornect_signal::fsm::host::{HostConfig, HostDeps, serve_host};
+        use tornect_signal::messages::pair_reject;
+        use tornect_signal::pairing::{KnownHostStore, MAX_PAIRING_IN_FLIGHT, TrustedDeviceStore};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = Arc::new(tornect_core::HostIdentity::from_seed(&[0x11; 32]));
+        let trusted = Arc::new(TrustedDeviceStore::with(
+            tmp.path().join("trusted-devices.toml"),
+            TrustedDevices::default(),
+        ));
+        let (prompter, _typed) = Prompter::scripted();
+        let mut deps = HostDeps::headless(identity.clone(), trusted);
+        deps.consent = Arc::new(CliConsent::new(
+            Arc::clone(&prompter),
+            TransportKnob::fixed(TransportPolicy::Any),
+        ));
+        let policy = Arc::clone(&deps.policy);
+        let cfg = HostConfig::new("Desk", [9; 32]);
+        let wave = |first: u8| {
+            (0..MAX_PAIRING_IN_FLIGHT)
+                .map(|i| {
+                    let seed = first + u8::try_from(i).unwrap();
+                    let (client_end, host_end) = tokio::io::duplex(64 * 1024);
+                    let (cfg, deps) = (cfg.clone(), deps.clone());
+                    tokio::spawn(async move {
+                        let _ = serve_host(host_end, &cfg, &deps).await;
+                    });
+                    let known = Arc::new(KnownHostStore::with(
+                        tmp.path().join(format!("known-hosts-{seed}.toml")),
+                        KnownHosts::default(),
+                    ));
+                    let mut client_deps = ClientDeps::headless(known);
+                    client_deps.ui = Arc::new(ScriptedClientUi::new(true));
+                    let device = tornect_core::DeviceIdentity::from_seed(&[seed; 32]);
+                    let ccfg = ClientConfig::new(identity.id(), "Stranger");
+                    tokio::spawn(async move {
+                        client::connect(client_end, &ccfg, &device, &client_deps, Intent::PairOnly)
+                            .await
+                            .err()
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        for asking in wave(0x40) {
+            let refused = asking.await.unwrap();
+            assert!(
+                matches!(
+                    refused,
+                    Some(HandshakeError::PairRejected {
+                        reason: pair_reject::TIMEOUT,
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        let shown = prompter.shown();
+        let questions = shown.iter().filter(|l| l.contains("asks to pair")).count();
+        assert_eq!(questions, 1, "{shown:?}");
+
+        let held = wave(0x60);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(policy.in_flight(), MAX_PAIRING_IN_FLIGHT);
+        assert_eq!(
+            policy.starved(),
+            Some(u32::try_from(MAX_PAIRING_IN_FLIGHT).unwrap()),
+            "pairing is being refused, and nobody could answer"
+        );
+        for asking in held {
+            asking.abort();
+        }
+    }
+
     /// The terminal asks only when both stdin and stderr are a terminal:
     /// with stderr redirected to a file or a log, nothing is asked there.
     #[test]
@@ -1016,6 +1165,30 @@ mod tests {
         assert!(!asks_here(true, false), "stderr redirected");
         assert!(!asks_here(false, true), "stdin redirected");
         assert!(!asks_here(false, false));
+    }
+
+    /// Finding app-cli-host-1: the line a host that cannot ask prints at
+    /// start names the stream that is not a terminal, and says that nobody
+    /// is asked rather than that requests are refused by someone.
+    #[test]
+    fn the_no_terminal_line_names_the_stream() {
+        assert_eq!(not_a_terminal(true, true), None);
+        let stderr = crate::host::no_terminal_line(not_a_terminal(true, false).unwrap());
+        assert!(
+            stderr.starts_with("warning: stderr is not a terminal"),
+            "{stderr}"
+        );
+        let stdin = crate::host::no_terminal_line(not_a_terminal(false, true).unwrap());
+        assert!(
+            stdin.starts_with("warning: stdin is not a terminal"),
+            "{stdin}"
+        );
+        let both = crate::host::no_terminal_line(not_a_terminal(false, false).unwrap());
+        assert!(both.contains("neither stdin nor stderr"), "{both}");
+        for line in [&stderr, &stdin, &both] {
+            assert!(line.contains("nobody here can be asked"), "{line}");
+            assert!(line.contains("is not refused later"), "{line}");
+        }
     }
 
     /// The terminal's session question on a host of a given row (§B.2.1):

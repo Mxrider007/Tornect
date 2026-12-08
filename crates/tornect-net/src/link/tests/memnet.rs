@@ -120,8 +120,9 @@ async fn a_pair_on_one_segment_connects_on_paused_time() {
 const GRACE: Duration = crate::checklist::GRACE_MIN;
 
 /// 20 % loss on the segment (design §12.3): over eight seeds every pair
-/// still connects before the viewer's 4 s fallback deadline, and 256 KiB
-/// cross intact.
+/// still connects within 4 s (v0.1.0-slice.2's default punch window; the
+/// default is 8 s since finding premortem-e2e-10), and 256 KiB cross
+/// intact.
 #[tokio::test(start_paused = true)]
 async fn twenty_percent_loss_still_connects() {
     let lossy = LinkSpec {

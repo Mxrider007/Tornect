@@ -1146,6 +1146,12 @@ mod tests {
             "handshakes_refused",
             "established",
             "vpn_mode",
+            "stun_no_name",
+            // The viewer's punch timing in it (finding premortem-e2e-10).
+            "tor_trip_ms",
+            "host_candidates_ms",
+            "srflx_in",
+            "late_candidates",
         ];
         // `(file, message)`: messages with `{…}`, each read: a monitor's
         // number and count, a refused bind's length, a fixed notice.

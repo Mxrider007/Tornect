@@ -422,6 +422,11 @@ pub struct PathCounts {
     /// The side was in VPN mode: global remotes go only through a tunnel,
     /// or nowhere (finding net-direct-4).
     pub vpn_mode: bool,
+    /// STUN servers this side skipped because their name gave no address:
+    /// the lookup failed or was slow, or the cache lacked it (finding
+    /// premortem-e2e-8). A fallback with this above zero and no
+    /// server-reflexive candidate is a DNS failure, not a NAT one.
+    pub stun_no_name: u64,
 }
 
 /// Who performed a local change (§B.8.9 `created_by`, §B.8.13 `by`).

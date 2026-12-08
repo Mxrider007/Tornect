@@ -800,6 +800,286 @@ async fn the_live_session_tracker_drives_busy_and_the_guard_view() {
     assert_eq!(host.consent.sas_shown().len(), 2, "the popup is back");
 }
 
+/// A [`LiveSessions`] that also notes the order of its starts and ends.
+#[derive(Default)]
+struct Ordered {
+    live: LiveSessions,
+    order: Mutex<Vec<String>>,
+}
+
+impl SessionSink for Ordered {
+    fn on_start(&self, session: &LiveSession<'_>) {
+        self.live.on_start(session);
+        self.order
+            .lock()
+            .unwrap()
+            .push(format!("start {}", session.session_id));
+    }
+
+    fn on_end(&self, session_id: &str, end: Option<&SessionEnd>) {
+        self.order
+            .lock()
+            .unwrap()
+            .push(format!("end {session_id} {end:?}"));
+        self.live.on_end(session_id, end);
+    }
+}
+
+impl SessionActivity for Ordered {
+    fn session_live(&self) -> bool {
+        self.live.session_live()
+    }
+
+    fn try_reserve(&self) -> bool {
+        self.live.try_reserve()
+    }
+
+    fn release(&self) {
+        self.live.release();
+    }
+
+    fn live_only_of(&self, device: &DeviceId) -> bool {
+        self.live.live_only_of(device)
+    }
+}
+
+/// The session questions of `inner`, each noted as `asked` in `order` when
+/// it is put to the person.
+struct AskedInOrder {
+    inner: Arc<ScriptedConsent>,
+    order: Arc<Ordered>,
+}
+
+impl crate::pairing::Consent for AskedInOrder {
+    fn pairing<'a>(
+        &'a self,
+        peer: &'a crate::pairing::PairingPeer,
+        sas: &'a str,
+    ) -> BoxFuture<'a, PairDecision> {
+        self.inner.pairing(peer, sas)
+    }
+
+    fn session<'a>(
+        &'a self,
+        peer: &'a crate::pairing::TrustedPeer,
+        req: &'a crate::pairing::SessionRequestSummary,
+    ) -> BoxFuture<'a, SessionDecision> {
+        self.order.order.lock().unwrap().push("asked".to_owned());
+        self.inner.session(peer, req)
+    }
+}
+
+/// Finding premortem-e2e-7: a viewer whose network vanished leaves its
+/// session live on the host until the idle timeout; its own device asking
+/// again (a fresh, signed `SESSION_REQUEST`) ends that session first, with
+/// `BYE{REPLACED}` and its end recorded as on any end, and only then is the
+/// person asked about the new one: nothing is accepted without the answer.
+/// Another device asking meanwhile is still answered `BUSY`, and its request
+/// ends nobody's session.
+#[tokio::test(start_paused = true)]
+async fn a_devices_new_request_replaces_its_own_vanished_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_b = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    host.deps.consent = Arc::new(AskedInOrder {
+        inner: host.consent.clone(),
+        order: sink.clone(),
+    });
+    let a = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    let b = client_side(tmp_b.path(), host.identity.id(), [0x33; 32]);
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    host.trusted.pin(b.identity.id(), "Phone").unwrap();
+    b.known
+        .pin(host.identity.id(), "Desk of Bob", host_device_pk())
+        .unwrap();
+
+    let (mut old, old_task) = known_host_session(&host, &a).await;
+    old.send_tor_fallback(None).await.unwrap();
+    old.ping().await.unwrap();
+    let old_id = old.session_token().session_id();
+    assert_eq!(sink.live.count(), 1);
+
+    // Another device: BUSY, and the session goes on.
+    let (x, y) = pipe();
+    let other = spawn_host(x, &host);
+    let err = connect(y, &b.cfg, &b.identity, &b.deps, Intent::Session)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::BUSY),
+        "{err}"
+    );
+    let _ = other.await;
+    assert_eq!(sink.live.count(), 1, "another device ends nobody's session");
+    assert!(!old_task.is_finished());
+
+    // The viewer vanishes (it reads and writes nothing more), then its
+    // device asks again: the old session is replaced, the person is asked.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let asked = host.consent.session_popups();
+    let (new, new_task) = known_host_session(&host, &a).await;
+    assert_eq!(
+        host.consent.session_popups(),
+        asked + 1,
+        "the person was asked"
+    );
+    let new_id = new.session_token().session_id();
+    match old_task.await.unwrap().unwrap() {
+        HostOutcome::Session { end, .. } => {
+            assert_eq!(end, SessionEnd::Killed(bye::REPLACED));
+        }
+        other => panic!("{other:?}"),
+    }
+    let order = sink.order.lock().unwrap().clone();
+    let end_old = order
+        .iter()
+        .position(|l| l.starts_with(&format!("end {old_id}")))
+        .expect("the old session ended");
+    let start_new = order
+        .iter()
+        .position(|l| *l == format!("start {new_id}"))
+        .expect("the new session started");
+    // Review of group r2-host-cli-1: the person is asked only once the old
+    // session's end (its media, indicator and services told to stop) ran.
+    let asked_new = order
+        .iter()
+        .rposition(|l| l == "asked")
+        .expect("the person was asked");
+    assert!(end_old < asked_new && asked_new < start_new, "{order:?}");
+    assert_eq!(sink.live.snapshot()[0].session_id, new_id);
+    match old.next_event(Duration::from_secs(5)).await {
+        Ok(Some(SessionEvent::Bye { reason, .. })) => assert_eq!(reason, bye::REPLACED),
+        other => panic!("{other:?}"),
+    }
+    drop(new);
+    let _ = new_task.await;
+}
+
+/// Finding premortem-e2e-7: the new request of the live session's own
+/// device is still the person's to answer: refused, it starts nothing, and
+/// the old session (replaced before the question) does not come back.
+#[tokio::test(start_paused = true)]
+async fn a_replacing_request_is_still_asked_and_can_be_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = host_side(tmp.path(), HOST_SEED);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    let a = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    host.consent
+        .push_pairing(PairScript::Decide(PairDecision::Accept { label: None }));
+    let (mut old, old_task) = known_host_session(&host, &a).await;
+    old.send_tor_fallback(None).await.unwrap();
+    old.ping().await.unwrap();
+
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::Deny));
+    let (x, y) = pipe();
+    let task = spawn_host(x, &host);
+    let err = connect(y, &a.cfg, &a.identity, &a.deps, Intent::Session)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::DENIED),
+        "{err}"
+    );
+    let _ = task.await;
+    assert!(matches!(
+        old_task.await.unwrap().unwrap(),
+        HostOutcome::Session {
+            end: SessionEnd::Killed(bye::REPLACED),
+            ..
+        }
+    ));
+    assert_eq!(sink.live.count(), 0, "nothing live");
+}
+
+/// Review of group r2-host-cli-1 (§B.8.6.4, §B.3, threat T11): a session
+/// request signed by the device key alone (attended) never ends that
+/// device's live unattended session, which its grant's second factor let
+/// in. A copy of the key without the password would otherwise end the
+/// owner's session at will, and give the person here a question that reads
+/// as its owner reconnecting. The request is answered `BUSY`, nobody is
+/// asked, and the session goes on; nor does a replacement of the device
+/// reach it (it is armed for attended sessions only).
+#[tokio::test]
+async fn an_attended_request_never_ends_the_devices_unattended_session() {
+    const PW: &str = "quiet verdant otter lantern zephyr";
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, client) = unattended_pair(tmp.path(), PW);
+    let sink = Arc::new(Ordered::default());
+    host.deps.sessions = sink.clone();
+    host.deps.activity = sink.clone();
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let ClientOutcome::Session(mut session) = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        unattended_intent(PW, messages::mode::CONTROL, false),
+    )
+    .await
+    .unwrap() else {
+        panic!("no session")
+    };
+    assert!(session.unattended());
+    session.send_tor_fallback(None).await.unwrap();
+    session.ping().await.unwrap();
+    assert_eq!(sink.live.count(), 1);
+
+    // The same device, attended: the person would allow it.
+    host.consent
+        .push_session(SessionScript::Decide(SessionDecision::AllowOnce));
+    let asked = host.consent.session_popups();
+    let (x, y) = pipe();
+    let attended = spawn_host(x, &host);
+    let err = connect(
+        y,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::BUSY),
+        "{err}"
+    );
+    let _ = attended.await;
+    assert_eq!(host.consent.session_popups(), asked, "nobody was asked");
+    session.ping().await.unwrap();
+    assert!(!task.is_finished(), "the unattended session goes on");
+    assert_eq!(sink.live.count(), 1);
+
+    // A replacement of the device does not reach it either.
+    host.deps.kill.replace_device(&client.identity.id());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    session.ping().await.unwrap();
+    assert!(
+        !task.is_finished(),
+        "a replacement ends no unattended session"
+    );
+
+    session.bye(bye::USER).await.unwrap();
+    match task.await.unwrap().unwrap() {
+        HostOutcome::Session {
+            end, unattended, ..
+        } => {
+            assert!(unattended);
+            assert_eq!(end, SessionEnd::PeerBye(bye::USER));
+        }
+        other => panic!("{other:?}"),
+    }
+    let order = sink.order.lock().unwrap().clone();
+    assert_eq!(order.len(), 2, "one start, one end: {order:?}");
+}
+
 #[tokio::test]
 async fn pair_only_then_known_host_session_and_denials() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3528,6 +3808,60 @@ async fn stranger_attempt(host: &HostSide, seed: [u8; 32]) -> u16 {
     body.reason
 }
 
+/// Finding premortem-e2e-6: the host's person is told at WARN when a
+/// device's pairing requests start being refused for a time (after their own
+/// third refusal), and then at most once an hour per device while that
+/// device keeps asking; every other refused attempt stays at DEBUG. The
+/// device is named by the redacted `peer` field alone.
+#[tokio::test(start_paused = true)]
+async fn a_ban_is_told_once_and_then_once_an_hour() {
+    use super::host::{BAN_BEGAN, BAN_STILL};
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _log, _audit) = host_with_log(tmp.path(), 20);
+    let capture = capture_logs();
+    let warned = |what: &str| {
+        capture
+            .lines
+            .text()
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains(what))
+            .count()
+    };
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Reject));
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::DENIED
+        );
+    }
+    assert_eq!(warned(BAN_BEGAN), 1, "{}", capture.lines.text());
+    for _ in 0..3 {
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::BANNED
+        );
+    }
+    assert_eq!(
+        warned(BAN_STILL),
+        0,
+        "told when it began, an hour ago is not yet"
+    );
+    tokio::time::sleep(crate::pairing::BAN_NOTE_EVERY).await;
+    for _ in 0..3 {
+        assert_eq!(
+            stranger_attempt(&host, [0x64; 32]).await,
+            pair_reject::BANNED
+        );
+    }
+    let text = capture.lines.text();
+    assert_eq!(warned(BAN_STILL), 1, "{text}");
+    assert_eq!(warned(BAN_BEGAN), 1, "{text}");
+    for line in text.lines().filter(|l| l.contains("WARN")) {
+        assert!(line.contains("peer="), "{line}");
+    }
+}
+
 /// signal-protocol-2, core-storage-1: once the host-wide pairing bucket is
 /// empty, a stranger who signs every attempt with a fresh key costs the log
 /// one aggregated line per reason and window, not one line per key (which
@@ -3884,6 +4218,122 @@ fn host_with_log(tmp: &std::path::Path, burst: u32) -> (HostSide, Arc<SessionLog
     (host, log, audit)
 }
 
+/// Finding app-cli-host-1: a host that cannot ask (no terminal: the
+/// headless consent) answers no pairing as a person's refusal. Each attempt
+/// of an unpinned key is answered `TIMEOUT` (its client says nobody
+/// answered), none counts toward the temp-ban, and `sessions.log` says that
+/// nobody was asked; the attempts count as unanswered for the host's person.
+/// Its session requests are answered `POPUP_TIMEOUT`, never `DENIED`.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_ask_refuses_as_nobody_and_bans_no_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, log, audit) = host_with_log(tmp.path(), 20);
+    host.deps.consent = Arc::new(crate::pairing::AutoDeny);
+    let stranger = DeviceIdentity::from_seed(&[0x61; 32]).id();
+    for attempt in 0..3 {
+        let reason = stranger_attempt(&host, [0x61; 32]).await;
+        assert_eq!(reason, pair_reject::TIMEOUT, "attempt {attempt}");
+    }
+    assert_eq!(host.trusted.banned_until(&stranger), None);
+    assert!(host.trusted.snapshot().bans.is_empty(), "nothing counted");
+    assert_eq!(host.deps.policy.in_flight(), 0);
+
+    // A paired device's session request: nobody refused it either.
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    host.trusted
+        .pin(client.identity.id(), "Laptop of Ana")
+        .unwrap();
+    client
+        .known
+        .pin(host.identity.id(), "Desk of Bob", host_device_pk())
+        .unwrap();
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let err = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::POPUP_TIMEOUT),
+        "{err}"
+    );
+    let _ = task.await;
+
+    audit.flush();
+    let records = log.read_all().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.detail.as_deref() == Some("DENIED")),
+        "nobody refused: {records:?}"
+    );
+    let not_asked: Vec<_> = records
+        .iter()
+        .filter(|r| r.detail.as_deref() == Some(NOT_ASKED))
+        .map(|r| r.event)
+        .collect();
+    assert_eq!(
+        not_asked,
+        [
+            LogEvent::PairRejected,
+            LogEvent::PairRejected,
+            LogEvent::PairRejected,
+            LogEvent::SessionDenied
+        ],
+        "{records:?}"
+    );
+    assert_eq!(abandoned_lines(&log), [], "asked, not abandoned");
+}
+
+/// Finding app-ui-consent-2: a pairing card withdrawn before an answer (a
+/// kill, another session going live) is no refusal either: `BUSY` to the
+/// requester, no temp-ban however often, a `WITHDRAWN` line. A person's
+/// refusal stays what it was: `DENIED`, counted.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_card_bans_no_one_and_a_refusal_still_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    let stranger = DeviceIdentity::from_seed(&[0x62; 32]).id();
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Withdrawn));
+        assert_eq!(stranger_attempt(&host, [0x62; 32]).await, pair_reject::BUSY);
+    }
+    assert_eq!(host.trusted.banned_until(&stranger), None);
+    assert!(host.trusted.snapshot().bans.is_empty());
+
+    let refused = DeviceIdentity::from_seed(&[0x63; 32]).id();
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Reject));
+        assert_eq!(
+            stranger_attempt(&host, [0x63; 32]).await,
+            pair_reject::DENIED
+        );
+    }
+    assert!(
+        host.trusted.banned_until(&refused).is_some(),
+        "a person said no"
+    );
+
+    audit.flush();
+    let records = log.read_all().unwrap();
+    let details = |d: &str| {
+        records
+            .iter()
+            .filter(|r| r.detail.as_deref() == Some(d))
+            .count()
+    };
+    assert_eq!(details(WITHDRAWN), 3, "{records:?}");
+    assert_eq!(details("DENIED"), 3, "{records:?}");
+    assert_eq!(details(NOT_ASKED), 0, "{records:?}");
+}
+
 /// Finding A of the review of the first fix round: since signal-protocol-1 a
 /// key this host does not pin takes its pairing admission at `HELLO`. Fresh
 /// keys that drop their streams after `HELLO_ACK` used to empty the
@@ -4007,10 +4457,11 @@ async fn every_admission_that_ends_before_its_request_is_counted() {
 /// its own lines (`pair_requested`, then the answer, or `REQUESTER_LEFT`
 /// when its stream dies at the popup) and is never counted as abandoned,
 /// whether it completes or not. Where the host's person is told that pairing
-/// is being refused ([`PairingPolicy::starved`]), the pairings the owner
-/// answered, or whose card's time ran out, are not counted; the one whose
-/// requester left before anyone answered is (the security review of the
-/// follow-ups).
+/// is being refused ([`PairingPolicy::starved`]), the pairings a person
+/// answered are not counted; the one whose requester left before anyone
+/// answered is (the security review of the follow-ups), and so is the one
+/// whose card's time ran out, since on the terminal a card can run out
+/// without ever having come up (the re-check of the follow-ups).
 #[tokio::test(start_paused = true)]
 async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4081,9 +4532,9 @@ async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
             .any(|r| r.detail.as_deref() == Some(REQUESTER_LEFT)),
         "{records:?}"
     );
-    // The four emptied the budget; only the requester that left before
-    // anyone answered is counted.
-    assert_eq!(host.deps.policy.starved(), Some(1));
+    // The four emptied the budget; the card whose time ran out and the
+    // requester that left before anyone answered are counted.
+    assert_eq!(host.deps.policy.starved(), Some(2));
 }
 
 /// Finding A, its part (b) as the security review of the follow-ups found
@@ -4307,7 +4758,9 @@ async fn a_saved_devices_refused_re_pair_names_the_device() {
 /// daily log file keeps every INFO line. Its refusal is on `sessions.log`'s
 /// aggregated `BANNED` line already, so it is logged at DEBUG; so is a
 /// requester that leaves its card, whose `REQUESTER_LEFT` line is there too.
-/// Neither is written to the file once per attempt.
+/// Neither is written to the file once per attempt: the host's person is
+/// told of a ban at WARN once an hour per device at most (finding
+/// premortem-e2e-6), here at the first refused attempt.
 #[tokio::test]
 async fn what_a_stranger_repeats_is_logged_below_info() {
     const BANNED_SEED: [u8; 32] = [0x66; 32];
@@ -4343,11 +4796,14 @@ async fn what_a_stranger_repeats_is_logged_below_info() {
         .lines()
         .filter(|l| l.contains("temp-banned") || l.contains("requester left"))
         .collect();
-    assert_eq!(repeated.len(), 4, "{logs}");
+    assert_eq!(repeated.len(), 3, "{logs}");
     assert!(
         repeated.iter().all(|l| l.contains("DEBUG")),
         "{repeated:#?}"
     );
+    let told: Vec<&str> = logs.lines().filter(|l| l.contains("WARN")).collect();
+    assert_eq!(told.len(), 1, "{logs}");
+    assert!(told[0].contains(host::BAN_STILL), "{told:#?}");
 }
 
 /// Review note 8: a device removed between its `HELLO` and its

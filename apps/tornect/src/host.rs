@@ -911,12 +911,21 @@ impl HostWiring {
     }
 }
 
-/// What `tornect host` says at start when stdin is not a terminal (a pipe, a
-/// script, or the systemd user unit that `tornect service install` of earlier
-/// versions registered; today's start at login is the window, §B.1.1).
-pub(crate) const NO_TERMINAL_LINE: &str = "warning: stdin is not a terminal, so this host answers \
-     pings only: every pairing, session and unattended request is refused, because nothing here \
-     can ask you or show you a session (run `tornect host` in a terminal to answer them)";
+/// What `tornect host` says at start when it cannot ask (a pipe, a script, a
+/// log file for stderr, or the systemd user unit that `tornect service
+/// install` of earlier versions registered; today's start at login is the
+/// window, §B.1.1): `missing` names the stream that is not a terminal
+/// ([`crate::prompt::not_a_terminal`]; finding app-cli-host-1). Nobody is
+/// asked, so no request is refused as a person's answer: a requester is
+/// told that nobody answered, and nothing counts toward a temporary ban.
+pub(crate) fn no_terminal_line(missing: &str) -> String {
+    format!(
+        "warning: {missing}, so this host answers pings only: nobody here can be asked, so every \
+         pairing and session request is refused as unanswered (the other device is told that \
+         nobody answered, and is not refused later because of it), and unattended access is off. Run \
+         `tornect host` in a terminal, with stdin and stderr both on it, to answer them."
+    )
+}
 
 /// Wire `tornect host`, the command-line host, whose terminal (`prompter`)
 /// answers the popups, shows every session and runs the block window with
@@ -2050,6 +2059,19 @@ pub(crate) fn watch_starved(
     })
 }
 
+/// [`watch_starved`] for a host whose person can be asked (`asks`); `None`
+/// for one that cannot (`tornect host` without a terminal, whose consent is
+/// [`AutoDeny`]): every attempt there ends unanswered, its start said why
+/// ([`no_terminal_line`]), and the advice of [`starved_line`] to restart just
+/// before pairing would be wrong there (review of group r2-host-cli-1).
+pub(crate) fn watch_starved_if_asking(
+    asks: bool,
+    policy: Arc<PairingPolicy>,
+    say: impl Fn(Option<String>) + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    asks.then(|| watch_starved(policy, say))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -2181,6 +2203,38 @@ mod tests {
             ]
         );
         task.abort();
+    }
+
+    /// Review of group r2-host-cli-1: a host that cannot ask (no terminal)
+    /// is never told that pairing is being refused, whose advice (restart
+    /// before pairing) is wrong there; a host that can ask is, as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_cannot_ask_is_not_told_that_pairing_is_refused() {
+        for asks in [false, true] {
+            let policy = Arc::new(PairingPolicy::new(tornect_signal::pairing::PairingLimits {
+                host_burst: 1,
+                host_refill: Duration::from_secs(3600),
+                ..tornect_signal::pairing::PairingLimits::default()
+            }));
+            drop(policy.admit([1; 32]).unwrap());
+            policy.note_unanswered();
+            let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&said);
+            let task = watch_starved_if_asking(asks, Arc::clone(&policy), move |line| {
+                sink.lock().unwrap().push(line);
+            });
+            tokio::time::sleep(STARVED_POLL * 3).await;
+            let expected = if asks {
+                vec![Some(starved_line(1))]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*said.lock().unwrap(), expected, "asks={asks}");
+            assert_eq!(task.is_some(), asks);
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
     }
 
     /// The monitors design §2: the host's `SHARING VIEW` line names the
