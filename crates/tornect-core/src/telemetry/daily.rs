@@ -313,10 +313,12 @@ fn full_line(now: OffsetDateTime, cap: u64) -> Vec<u8> {
 /// Empty the daily file at `path` in place, under its lock, so that a writer
 /// that has it open (this process's or another's) goes on appending to it
 /// from its new end. Only a regular file is emptied ([`open_regular`]): a
-/// link in its place is refused, and on Unix so is one swapped in between
-/// that check and the open, before anything is emptied. On Windows a link
-/// swapped in in that instant is followed and what it points to is emptied;
-/// only the account that owns the folder can put one there.
+/// symbolic link or junction in its place is refused, and on Unix so is one
+/// swapped in between that check and the open, before anything is emptied.
+/// On Windows one swapped in in that instant is followed and what it points
+/// to is emptied, and on every system a hard link to another file, which is
+/// a regular file itself, is emptied with that file; only the account that
+/// owns the folder can put either there.
 pub(super) fn empty(path: &Path) -> io::Result<()> {
     std::fs::symlink_metadata(path)?;
     let file = open_regular(path, |path| OpenOptions::new().write(true).open(path))?;
