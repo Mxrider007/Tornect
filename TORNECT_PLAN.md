@@ -732,8 +732,9 @@ services*).** Chat, clipboard text and files travel on the session's third onion
 beside `MEDIA_PORT = 4001`, which the viewer opens on the signaling stream's isolation group (the rendezvous circuit
 media uses) after `BindOk`, and only when the host's signed `HELLO_ACK.feats` holds `svc1`: an older host destroys
 the circuit on an unknown port. Signaling, media and services use three of a circuit's four streams
-(`MAX_STREAMS_PER_CIRCUIT = 4`; the listener serves 4000, 4001 and 4002 and destroys the circuit on any other port),
-so one is left. Not the media stream: a 16 KiB file chunk queued before a `Video` frame would delay it by its whole
+(`MAX_STREAMS_PER_CIRCUIT = 4`; the listener serves 4000, 4001 and 4002 and destroys the circuit on any other port,
+and on the `BEGIN` beyond 2 signaling streams or beyond 8 streams on those ports over the circuit's whole life;
+only an open signaling stream keeps a circuit from its 30 s idle teardown; decision M1-125), so one is left. Not the media stream: a 16 KiB file chunk queued before a `Video` frame would delay it by its whole
 send time, the media stream's 64-byte client cap would have to rise to 16 KiB, and clipboard and file bodies would
 be parsed in the media loop; Arti schedules a circuit's ready streams round-robin, one relay message at a time, so a
 transfer never sits in front of a picture. **Framing:** the media envelope (`u32` BE length `1 ..= 65 536`, `u8`
