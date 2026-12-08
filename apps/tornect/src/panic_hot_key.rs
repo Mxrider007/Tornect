@@ -137,7 +137,9 @@ mod tests {
         fn new() -> Self {
             let kill = KillSwitch::new();
             let presses = Arc::new(PanicPresses::new(kill.clone(), None));
-            let (said, end_notes) = tokio::sync::broadcast::channel(4);
+            // Room for every note a run could make, so that a note said too
+            // often fails as "said twice", not as a lagging receiver.
+            let (said, end_notes) = tokio::sync::broadcast::channel(64);
             Self {
                 notes: presses.notes(),
                 pressed: presses.pressed(),
