@@ -152,12 +152,16 @@
 //! 2 × 170 s = 430 s once it is up, and its slot, which it takes before the
 //! rendezvous handshake ([`RENDEZVOUS_TIMEOUT`], 30 s, a wait a stranger
 //! that names a slow rendezvous point can fill), for at most 460 s, under 8
-//! minutes, whatever its peer does, where before it held it for the host's
-//! whole life (the test
+//! minutes, when each `BEGIN` is answered at once, where before it held it
+//! for the host's whole life (the test
 //! `a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most`
-//! plays that stranger). The idle deadline is checked between `BEGIN`s, not
-//! while one is answered; each answer goes out through the circuit
-//! reactor's control channel and is bounded by [`ACCEPT_TIMEOUT`] besides.
+//! plays that stranger, with answers that take no time). The idle deadline
+//! is checked between `BEGIN`s, not while one is answered, and each answer
+//! goes out through the circuit reactor's control channel and is bounded by
+//! [`ACCEPT_TIMEOUT`] (10 s): if a peer could make both signaling answers
+//! that slow, the figures would be 3 × 30 s + 2 × (10 s + 170 s) = 450 s for
+//! the circuit and 480 s for the slot. Whether a peer can stall that answer
+//! is not shown (decision M1-125 (4)).
 //! A peer whose pairing or session the owner accepted is no stranger, and
 //! its session keeps its circuit for as long as the session lasts. Promoting authenticated streams out of the
 //! unauthenticated budget and the per-device temp-ban list remain the
