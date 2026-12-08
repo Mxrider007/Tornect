@@ -254,7 +254,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    published"; after `.github/workflows/release-smoke.yml` has run, its result, put in with
    `gh release edit --notes-file`). The template of `v0.1.0-slice.3` and the zipped
    `README-release.md` hold no `<!-- @@TODO-GROUPS@@ … -->` comment any more (the documentation pass
-   of 2026-12-08 removed the last; the groups still in work then are not in the beta); a comment of
+   of 2026-12-08 removed the last; the groups merged after it were written in by later passes without
+   such comments); a comment of
    that kind put back, or one in a later template, is found by step 2's grep, and for these two
    files by the xtask test `the_release_documents_hold_no_marker_a_release_would_ship`. Bring the
    body up to this commit (what works, the evidence and the known limitations) from the zipped

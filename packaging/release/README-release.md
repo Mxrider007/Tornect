@@ -222,8 +222,9 @@ say in your report which program you used.
     (*Chat, clipboard and files*), so try the clipboard with Windows sharing.
 11. **Stop, the panic key, View only.** End a session with Stop on the banner
     or on the "Tornect: sharing" window; then with the panic key,
-    Ctrl+Alt+End, pressed on the sharing computer's own keyboard (not inside
-    a Remote Desktop window, where it belongs to Remote Desktop); then with
+    Ctrl+Alt+End, pressed on the sharing computer's own keyboard with the
+    dedicated End key, not the keypad's (not inside a Remote Desktop window,
+    where it belongs to Remote Desktop); then with
     `./tornect panic` from a second terminal (`start /wait tornect.exe panic`
     in a second console on Windows). On GNOME the panic key may be
     unavailable (*Using the window*). Then answer a session with View only:
@@ -236,7 +237,11 @@ say in your report which program you used.
     `./tornect unattended on` prints what to install). On
     Windows: Settings › Security › Unattended access, **Turn on for a
     device…**, pick the Linux computer and a preset, and confirm with your
-    Windows password in Windows' prompt (*Unattended access*). This needs a
+    Windows password in Windows' prompt: twice while unattended access is
+    still off, once for the grant and once to turn unattended access on,
+    which shows the emergency stop code (*Unattended access*). If the second
+    prompt is cancelled, the grant is made but unattended access stays off:
+    press **Turn on** in Settings › Security (a third prompt). This needs a
     Windows account with a password: an account that signs in only with
     Windows Hello (a PIN, a face or a fingerprint), or a passwordless
     Microsoft account, has no password for that prompt, and Tornect refuses
@@ -283,8 +288,11 @@ say in your report which program you used.
 | `README-release.md` | this guide |
 
 Keep `pt/` next to the program (on Windows, `lyrebird.exe` beside
-`tornect.exe`). Tornect needs lyrebird only when Tor is blocked where you are,
-and it runs that copy only if its SHA-256 is the one compiled into Tornect.
+`tornect.exe`). Tornect needs lyrebird only when Tor is blocked where you are.
+It checks that copy's SHA-256 against the one compiled into Tornect when it
+looks for lyrebird before Tor starts, not again when Tor starts or restarts
+lyrebird later: keep the unpacked folder where only you can write, on Windows
+above all.
 
 ## Check the download first
 
@@ -554,9 +562,22 @@ Windows). While a window that runs as administrator is in front, the hook may
 not see the keys; the shortcut is expected then to end every session as Stop
 does (not confirmed on Windows), without suspending the device's unattended
 access, which `tornect panic` does. If Ctrl+Alt+End ends nothing there, use
-Stop or `tornect panic`. Keys the other computer sends into a Control session
-can end sessions the same way, never more. While Tornect hosts on Windows it
-holds Ctrl+Alt+End for itself: programs that use these keys (Hyper-V's
+Stop or `tornect panic`. Keys the other computer holds down in a Control
+session may still keep the shortcut from firing there (not yet tried on
+Windows), and so may presses and releases of Ctrl or Alt that it sends over
+and over. Keys the other computer sends into a Control session can end
+sessions the same way, never more. On Windows, press the chord with the
+dedicated End key, not the one on the numeric keypad: the other computer can
+switch NumLock on, and the keypad's End then ends nothing. On Windows the
+readiness row "Panic key" (Settings › Security) is a warning, a yellow badge,
+whenever the key is bound,
+and it reads "Panic key: unavailable" once Tornect has stopped watching the
+key. While Tornect hosts on Windows it holds Ctrl+Alt+End for itself, and the
+same keys with Shift, the Windows key or both added, each of which ends every
+session as Stop does and nothing more (a `panic_key` with one modifier takes
+up to eight combinations, such as Ctrl+Shift+End and Ctrl+Shift+Home for
+Ctrl+End and Ctrl+Home, or Win+Ctrl+F4, which closes a virtual desktop, for
+Ctrl+F4): programs that use these keys (Hyper-V's
 Virtual Machine Connection, a Remote Desktop client started on that computer)
 may no longer receive them; set another `panic_key` under `[security]` if you
 need them there. On Linux it is bound
