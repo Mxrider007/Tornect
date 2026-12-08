@@ -87,11 +87,15 @@ check is the owner's call. Until both are settled:
    machines are on different networks, so the two machines of one LAN stay NOT PERFORMED. The owner
    is to be told before publishing that the instruction was read as this waiver (asked in
    `docs/notes/CONTINUATION.md`, *PENDING OWNER ACTIONS*); the release is not published before the
-   owner has been told in the conversation and has not objected. The release notes say all three
+   owner has been told in the conversation and has not objected; the owner was told on 2026-12-08
+   and had not answered when this was written. The release notes say all three
    were NOT PERFORMED. Step B12's parts (1) and (2), that review's part (1) and `live_stun` run again
    on the build VM with the release's own Linux binary before the tag; part (1), checkpoint A22's
-   demo, is carried over from 2026-10-31 (debug build of `ef4ea16a`) and not run again, as for
-   slice.2 (M1-95, amended 2026-12-01). The owner's call of 2026-10-31 on the STUN servers' terms is
+   demo (2026-10-31, debug build of `ef4ea16a`), runs again in its four one-VM parts (`ROUTE tor
+   no-path` or `direct internet`, `tor here-off` with `--tor-only`, `tor policy` with
+   `network.paranoid`, `none` with `--no-video`) with the release's own Linux binary, together with
+   step B12's parts, its lines in the notes' `@@LIVE_B12@@` (decision M1-123, amended 2026-12-08:
+   first written as carried over and not run again, as for slice.2). The owner's call of 2026-10-31 on the STUN servers' terms is
    carried over (the list is unchanged). The `m2a` and `m2` tags still wait for all three runs.
 
 No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three (for
