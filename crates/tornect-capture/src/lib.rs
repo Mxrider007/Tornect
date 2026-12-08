@@ -48,7 +48,12 @@ pub use synthetic::{TestCard, TestScreens};
 pub const MEDIA_BIND_WAIT: Duration = Duration::from_secs(90);
 
 /// What the viewer's bind wait keeps beyond the host's dialog wait: the
-/// host's first picture (10 s at most) and a few Tor round trips.
+/// host's first picture (10 s at most) and a few Tor round trips. The host's
+/// steps before the dialog are not counted (reaching the session bus, asking
+/// whether the lock screen is up, the portal's calls before `Start`, each
+/// bounded on its own): they take milliseconds on a desktop that answers,
+/// and one that answers them slowly takes that time out of this margin, so
+/// a dialog answered in its last seconds can then miss the viewer's wait.
 pub const AFTER_DIALOG_MARGIN: Duration = Duration::from_secs(15);
 
 /// How long a source's open may wait for a person to answer the desktop's
