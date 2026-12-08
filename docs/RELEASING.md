@@ -275,7 +275,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `schedule`, read 2026-12-07). The workflow has not run on GitHub yet (`docs/VERIFICATION.md`): the
    three advisories of 2026-12-08 against serde_json 1.0.154 (RUSTSEC-2026-0659, -0649 and -0650) were
    first seen in a CI run of a trial branch (48030430038), whose gate stopped at the advisory check;
-   `main` takes serde_json 1.0.157 since `5f39ce7b`.
+   serde_json 1.0.157 fixes all three, and `main` takes it since `5f39ce7b` (RUSTSEC-2026-0649 and
+   -0650 need serde_json's `raw_value` feature, which cargo's feature resolution shows enabled
+   nowhere in Tornect's build).
 
 ## Tag form
 
