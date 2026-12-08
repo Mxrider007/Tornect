@@ -377,6 +377,12 @@ fn start_panic_key(
     let pressed = presses.pressed();
     let bound = bind_panic_key(chord, pressed);
     tokio::spawn(async move {
+        if cfg!(target_os = "linux") && !WINDOW_HOST.load(Ordering::SeqCst) {
+            eprintln!(
+                "asking the desktop to let Tornect watch the panic key {text}; if it shows a \
+                 dialog, answer it there: until then the key does nothing"
+            );
+        }
         let state = bound.await;
         tracing::info!(row = state.row(), "panic key");
         if let Some(line) = panic_key_unbound_line(state, &text, WINDOW_HOST.load(Ordering::SeqCst))
@@ -444,14 +450,20 @@ pub fn portal_token(paths: &Paths, cfg: &Config) -> std::path::PathBuf {
 pub fn revoke_portal_grants(paths: &Paths) -> std::io::Result<()> {
     let mut first = Ok(());
     for token in paths.portal_restore_tokens() {
-        match std::fs::remove_file(&token) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                if first.is_ok() {
-                    first = Err(e);
-                }
-            }
+        // Under the capture crate's token lock, with the spare file a killed
+        // write can leave: a restored start settling the file at this moment
+        // cannot write the grant back.
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let removed = tornect_capture::wayland::revoke_grant(&token);
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let removed = match std::fs::remove_file(&token) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+        if let Err(e) = removed
+            && first.is_ok()
+        {
+            first = Err(e);
         }
     }
     first
@@ -2400,10 +2412,30 @@ mod tests {
             let [without, with] = env.paths.portal_restore_tokens();
             std::fs::write(&without, "a grant without the clipboard").unwrap();
             std::fs::write(&with, "a grant with the clipboard").unwrap();
+            // The spare file a killed write leaves beside a token is a
+            // grant too, and goes with it (where the portal keeps tokens).
+            let spare = |token: &std::path::Path| {
+                let mut name = token.file_name().unwrap().to_owned();
+                name.push(".tmp");
+                token.with_file_name(name)
+            };
+            let portal = cfg!(all(target_os = "linux", target_pointer_width = "64"));
+            if portal {
+                std::fs::write(spare(&without), "a spare grant").unwrap();
+                std::fs::write(spare(&with), "a spare grant").unwrap();
+            }
             assert!(portal_token(&env.paths, &cfg).exists());
             revoke_portal_grants(&env.paths).unwrap();
             assert!(!without.exists(), "switch {switch}");
             assert!(!with.exists(), "switch {switch}");
+            assert!(
+                !spare(&without).exists(),
+                "switch {switch}: a spare grant left"
+            );
+            assert!(
+                !spare(&with).exists(),
+                "switch {switch}: a spare grant left"
+            );
             revoke_portal_grants(&env.paths).unwrap();
         }
     }

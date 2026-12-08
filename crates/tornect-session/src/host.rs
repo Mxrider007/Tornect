@@ -281,8 +281,10 @@ pub trait MediaBackend: Send + Sync {
     ///
     /// `cancel` turns `true` when the session ends, or its stream is dropped,
     /// before the open is done. The Wayland open waits on the desktop's
-    /// dialog, which must not stay up, nor leave a remembered grant, for a
-    /// session that is over: it ends its wait then. The value latches, and it
+    /// dialog, which must not stay up, nor leave a grant nobody gave, for a
+    /// session that is over: it ends its wait then. A restored open, whose grant
+    /// was given at the desktop earlier, is let finish for up to 3 s, so that the
+    /// grant is not lost (capture-input-ffi-1). The value latches, and it
     /// can be `true` before this is even called (slice-G G1-1). A source that
     /// does not wait ignores it.
     fn open_source(
@@ -1361,7 +1363,7 @@ impl MediaHost {
             Some(Ok(Ok(source))) => source,
             Some(Ok(Err(e))) => {
                 tracing::warn!(error = %e, session = %session_id, "screen capture could not start");
-                return not_started(&mut wr, MediaEnd::Pipeline(reason::CAPTURE_FAILED)).await;
+                return not_started(&mut wr, MediaEnd::Pipeline(capture_reason(&e))).await;
             }
             Some(Err(e)) => {
                 tracing::warn!(error = %e, session = %session_id, "the capture backend failed");
@@ -2006,7 +2008,9 @@ async fn not_started<W: AsyncWrite + Unpin>(wr: &mut W, end: MediaEnd) -> MediaO
 
 /// Ends a source's open when dropped: when its session ends first, and when
 /// the stream's task is dropped mid-open (a host that stops), so that no
-/// dialog stays up and no grant is kept for a stream that is gone. Once the
+/// dialog stays up and no new grant is kept for a stream that is gone (a
+/// grant the desktop gave earlier and a restored start stores again is kept:
+/// capture-input-ffi-1). Once the
 /// open is done nothing reads it, so it is dropped then too.
 struct EndsTheOpen(watch::Sender<bool>);
 
@@ -2816,9 +2820,19 @@ enum PipelineError {
 impl PipelineError {
     fn reason(&self) -> u16 {
         match self {
-            Self::Capture(_) => reason::CAPTURE_FAILED,
+            Self::Capture(e) => capture_reason(e),
             Self::Encoder(_) => reason::ENCODER_FAILED,
         }
+    }
+}
+
+/// The reason a capture error is told to the viewer as: a locked screen and
+/// an unanswered dialog say what a person can do (capture-input-ffi-2).
+fn capture_reason(e: &CaptureError) -> u16 {
+    match e {
+        CaptureError::Locked => reason::HOST_LOCKED,
+        CaptureError::NotAnswered(_) => reason::NOT_ANSWERED,
+        _ => reason::CAPTURE_FAILED,
     }
 }
 

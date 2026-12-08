@@ -5,7 +5,9 @@
 //! The call sequence is the report's: `CreateSession`, `SelectDevices`
 //! (keyboard and pointer, persistence "until revoked" with the stored restore
 //! token), `SelectSources` (one monitor, the cursor embedded in the picture),
-//! `Start` (the dialog), then `OpenPipeWireRemote`. Input goes through the
+//! `Start` (the dialog), then `OpenPipeWireRemote`; before them, GNOME's lock
+//! screen is asked about, since a locked GNOME shares nothing
+//! (capture-input-ffi-2). Input goes through the
 //! `Notify*` methods; `ConnectToEIS` is never called, because once it is, every
 //! `Notify*` call fails (RemoteDesktop.xml 446–448).
 //!
@@ -52,13 +54,17 @@ use crate::CaptureError;
 
 /// How long one portal call may take (the dialog aside).
 const STEP_WAIT: Duration = Duration::from_secs(10);
-/// Portal calls made before the dialog, each bounded by [`STEP_WAIT`].
-const STEPS: u32 = 6;
+/// Portal calls made before the dialog, each bounded by [`STEP_WAIT`] (the
+/// watch of the session's `Closed` among them).
+const STEPS: u32 = 7;
 /// The calls the clipboard adds before the dialog: its proxy, the signals'
 /// subscription and `RequestClipboard`.
 const CLIPBOARD_STEPS: u32 = 3;
 /// How long closing the session may take.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long the desktop's lock screen is asked about (before the start, and
+/// once more after one that failed).
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long one input call may take before it is given up.
 const INPUT_WAIT: Duration = Duration::from_secs(1);
 /// Input calls queued for the portal thread; one beyond that is dropped.
@@ -275,6 +281,7 @@ impl Portal {
         // `OpenPipeWireRemote` or two.
         let wait = setup.dialog_wait
             + RESTORE_GRACE
+            + LOCK_WAIT * 2
             + STEP_WAIT
                 * (STEPS
                     + 1
@@ -488,17 +495,11 @@ fn run(setup: &Setup, opened: &SyncSender<Result<Opened, CaptureError>>, thread:
         let Started {
             remote,
             session,
+            mut closed,
             reply,
             clip,
         } = started;
         let node_id = reply.node_id;
-        let mut closed = match session.receive_closed().await {
-            Ok(signal) => Some(Box::pin(signal)),
-            Err(e) => {
-                tracing::debug!(error = %e, "cannot watch the portal session for its end");
-                None
-            }
-        };
         if opened.send(Ok(reply)).is_err() {
             // The opener stopped waiting: nobody will use this session.
             close(&session).await;
@@ -659,6 +660,9 @@ async fn notify(
 struct Started {
     remote: RemoteDesktop,
     session: Session<RemoteDesktop>,
+    /// The session's `Closed` signal, watched since `CreateSession`; `None`
+    /// when it could not be.
+    closed: Option<futures::stream::BoxStream<'static, ()>>,
     reply: Opened,
     /// The clipboard, when the desktop shares it with the session.
     clip: Option<ClipStarted>,
@@ -745,6 +749,15 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         }
         Err(_) => return Err(unavailable("the D-Bus session bus did not answer")),
     };
+    // A locked or blanked GNOME refuses remote access, restore token or not,
+    // and its portal says only "failed" (xdg-desktop-portal-gnome's
+    // `handle_create_session` answers response 2 and keeps mutter's "Session
+    // creation inhibited" for its own log): refused here, before any portal
+    // call, so the desktop shows nothing and the stored grant is not looked
+    // up (capture-input-ffi-2).
+    if screen_locked(&connection).await == Some(true) {
+        return Err(CaptureError::Locked);
+    }
     let remote = step(
         "RemoteDesktop",
         RemoteDesktop::with_connection(connection.clone()),
@@ -758,7 +771,7 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
     // A desktop without the clipboard's portal shares no clipboard; the
     // session goes on without one.
     let clipboard = if setup.clipboard {
-        step("Clipboard", Clipboard::with_connection(connection))
+        step("Clipboard", Clipboard::with_connection(connection.clone()))
             .await
             .inspect_err(|e| {
                 tracing::debug!(error = %e, "no clipboard portal; the session shares no clipboard")
@@ -767,15 +780,24 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
     } else {
         None
     };
-    let session = step(
+    let session = match step(
         "CreateSession",
         remote.create_session(CreateSessionOptions::default()),
     )
-    .await?;
+    .await
+    {
+        Ok(session) => session,
+        Err(e) => return Err(told(&connection, setup, e).await),
+    };
+    // Watched before the desktop is asked anything: a close during the
+    // dialog or right after it (a lock, "Stop sharing") is then seen as soon
+    // as the session is handed over, not missed until its handles go.
+    let closed = watch_closed(&connection, &session).await;
     match negotiate(setup, &remote, &screencast, clipboard.as_ref(), &session).await {
         Ok((reply, ready)) => Ok(Started {
             remote,
             session,
+            closed,
             reply,
             clip: clipboard
                 .zip(ready)
@@ -783,9 +805,105 @@ async fn start(setup: &Setup) -> Result<Started, CaptureError> {
         }),
         Err(e) => {
             close(&session).await;
-            Err(e)
+            Err(told(&connection, setup, e).await)
         }
     }
+}
+
+/// The session's `Closed` signal from the portal, as a stream that does not
+/// borrow the session, so that it is watched from before `SelectDevices` and
+/// handed over with the session. `None` when it cannot be watched.
+///
+/// Only the portal's own `Closed` counts: the rule names the portal by its
+/// unique name, looked up here, because zbus checks a rule's sender itself
+/// only when it is a unique name, and a signal another program sends
+/// straight to this connection arrives whatever the rules say, so a
+/// well-known sender would let any program on the session bus end the
+/// session.
+async fn watch_closed(
+    connection: &zbus::Connection,
+    session: &Session<RemoteDesktop>,
+) -> Option<futures::stream::BoxStream<'static, ()>> {
+    let path = clip::session_path(session)?;
+    let watch = async {
+        let portal = zbus::fdo::DBusProxy::new(connection)
+            .await?
+            .get_name_owner(zbus::names::BusName::try_from(
+                "org.freedesktop.portal.Desktop",
+            )?)
+            .await?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(portal.as_str())
+            .path(path.as_str())
+            .interface("org.freedesktop.portal.Session")
+            .member("Closed")
+            .build()?;
+        zbus::MessageStream::for_match_rule(rule, connection, std::num::NonZeroUsize::new(4)).await
+    };
+    match tokio::time::timeout(STEP_WAIT, watch).await {
+        Ok(Ok(stream)) => Some(stream.map(|_| ()).boxed()),
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "cannot watch the portal session for its end");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("watching the portal session for its end timed out");
+            None
+        }
+    }
+}
+
+/// Whether the desktop's lock screen is up: GNOME's `org.gnome.ScreenSaver`
+/// `GetActive`, which answers `true` exactly while gnome-shell's shield is
+/// up, and putting the shield up switches the shell to its `unlock-dialog`
+/// mode, which refuses remote access (gnome-shell `screenShield.js`
+/// `activate`; `docs/research/wayland.md` §7). The shield also comes up when
+/// the screen blanks for idleness, with the automatic lock off as well
+/// (`_onStatusChanged` fades to it whatever `lock-enabled` says, and
+/// `_onLongLightbox` activates it): only gsd-power's dim, and the fade
+/// before it completes, answer `false`. Such a shield goes away at the first
+/// touch at the computer, without a password, but until then the desktop
+/// is shared with nobody. The call never starts the service: the name has
+/// a service file wherever gnome-shell is installed, and on a desktop that is
+/// not GNOME (or a test's private bus) asking would launch GNOME's helper.
+/// `None` where nothing answers in time: the start goes on, and the portal
+/// decides.
+async fn screen_locked(connection: &zbus::Connection) -> Option<bool> {
+    use zbus::proxy::{Builder, CacheProperties, MethodFlags};
+    let ask = async {
+        let saver: zbus::Proxy<'_> = Builder::new(connection)
+            .destination("org.gnome.ScreenSaver")
+            .path("/org/gnome/ScreenSaver")
+            .interface("org.gnome.ScreenSaver")
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        saver
+            .call_with_flags::<_, _, bool>("GetActive", MethodFlags::NO_AUTO_START, &())
+            .await
+    };
+    match tokio::time::timeout(LOCK_WAIT, ask).await {
+        Ok(Ok(active)) => active,
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
+/// A failed start, as it is told: [`CaptureError::Locked`] when the lock
+/// screen is up now (it came up during the start, so the desktop refused it
+/// or nobody could answer its dialog), `e` otherwise, and always for a
+/// session that is already over. What became of the restore token was
+/// settled before, by the start's own answer.
+async fn told(connection: &zbus::Connection, setup: &Setup, e: CaptureError) -> CaptureError {
+    let over = setup.cancel.as_ref().is_some_and(|cancel| *cancel.borrow());
+    if over || matches!(e, CaptureError::Locked) {
+        return e;
+    }
+    if screen_locked(connection).await == Some(true) {
+        tracing::debug!(error = %e, "the start failed while the desktop's lock screen is up");
+        return CaptureError::Locked;
+    }
+    e
 }
 
 async fn negotiate(
@@ -877,14 +995,11 @@ async fn negotiate(
             if let Some(file) = token_file {
                 forget_spent(file, token.as_deref(), read_from);
             }
-            return Err(unavailable(if matches!(answer, Dialog::Cancelled) {
-                "the session ended while the screen-sharing dialog was open".to_owned()
+            return Err(if matches!(answer, Dialog::Cancelled) {
+                unavailable("the session ended while the screen-sharing dialog was open")
             } else {
-                format!(
-                    "nobody answered the screen-sharing dialog within {} s",
-                    setup.dialog_wait.as_secs()
-                )
-            }));
+                CaptureError::NotAnswered(setup.dialog_wait)
+            });
         }
     };
     let started = match started {
@@ -1266,6 +1381,24 @@ fn cannot_keep(e: &tornect_core::CoreError) {
 pub(crate) fn forget_token(file: &Path) {
     let _held = token_files();
     delete_token(file);
+}
+
+/// The owner's Revoke: delete the token and the spare file a killed write
+/// can leave beside it, under [`TOKEN_FILES`], so a restored start settling
+/// the same file at that moment cannot write it back after the delete. The
+/// first error other than a file already gone.
+pub(crate) fn revoke_token(file: &Path) -> std::io::Result<()> {
+    let _held = token_files();
+    let mut first = Ok(());
+    for file in std::iter::once(file.to_owned()).chain(spare_of(file)) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if first.is_ok() => first = Err(e),
+            Err(_) => {}
+        }
+    }
+    first
 }
 
 /// [`forget_token`], with [`TOKEN_FILES`] held.
@@ -1674,6 +1807,59 @@ mod tests {
         }
     }
 
+    /// The owner's Revoke never loses to a restored start that settles its
+    /// token at the same moment: it waits for the token lock that start
+    /// holds from its read to its rename, so the grant it deletes does not
+    /// come back. It also removes the spare file a killed write can leave,
+    /// a bearer grant too (note of the portal-token re-check).
+    #[test]
+    fn a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("portal-restore-token");
+        remember_token(&file, Some("old-token"));
+        // A restored start, between its read and its rename.
+        let settling = token_files();
+        assert_eq!(read_token(&file).as_deref(), Some("old-token"));
+        let (task_tx, task_rx) = std::sync::mpsc::channel();
+        let revoke = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                task_tx
+                    .send(std::fs::read_link("/proc/thread-self").unwrap())
+                    .unwrap();
+                revoke_token(&file)
+            })
+        };
+        // The start settles only once the Revoke is under way: when it has
+        // finished (it took no lock) or sleeps (on the lock), never at a
+        // guess of how long a thread takes to get there.
+        let stat = Path::new("/proc")
+            .join(task_rx.recv().unwrap())
+            .join("stat");
+        let sleeping = || {
+            std::fs::read_to_string(&stat).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.starts_with('S'))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !revoke.is_finished() && !sleeping() {
+            assert!(
+                Instant::now() < deadline,
+                "the Revoke neither ended nor waited"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        replace_token(&file, Some("restored-token"));
+        drop(settling);
+        revoke.join().unwrap().unwrap();
+        assert!(!file.exists(), "a revoked grant came back");
+        let spare = spare_of(&file).unwrap();
+        std::fs::write(&spare, "restored-token").unwrap();
+        revoke_token(&file).unwrap();
+        assert!(!spare.exists(), "a spare grant was left after Revoke");
+    }
+
     fn bus_setup(bus: &FakeBus, token: Option<&Path>, clipboard: bool) -> Setup {
         Setup {
             bus: Bus::Address(bus.address.clone()),
@@ -1705,13 +1891,17 @@ mod tests {
         drop(opened);
         drop(portal);
         // Keyboard | pointer = 3, monitor = 1, the cursor embedded = 2: plain
-        // `u` options on the wire.
+        // `u` options on the wire. One monitor, never several, and the grant
+        // kept until revoked (2) is asked for on SelectDevices only, as a
+        // remote-desktop session must (ScreenCast.xml).
         assert_eq!(
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices types=Some(3) restore=Some(\"old-token\")",
-                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
+                "RemoteDesktop.SelectDevices types=Some(3) persist_mode=Some(2) \
+                 restore=Some(\"old-token\")",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2) multiple=Some(false) \
+                 persist_mode=None",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",
                 "Session.Close",
@@ -1747,8 +1937,9 @@ mod tests {
             bus.calls(),
             [
                 "RemoteDesktop.CreateSession",
-                "RemoteDesktop.SelectDevices types=Some(3) restore=None",
-                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2)",
+                "RemoteDesktop.SelectDevices types=Some(3) persist_mode=Some(2) restore=None",
+                "ScreenCast.SelectSources types=Some(1) cursor_mode=Some(2) multiple=Some(false) \
+                 persist_mode=None",
                 "Clipboard.RequestClipboard",
                 "RemoteDesktop.Start",
                 "ScreenCast.OpenPipeWireRemote",
@@ -2181,6 +2372,333 @@ mod tests {
                 "{ends:?}: {calls:?}"
             );
             assert_eq!(calls.last().map(String::as_str), Some("Session.Close"));
+        }
+    }
+
+    fn locking_bus(start_delay: Duration, start_response: u32) -> Option<FakeBus> {
+        FakeBus::start(Script {
+            start_delay,
+            start_response,
+            screen_saver: true,
+            ..Script::default()
+        })
+    }
+
+    /// capture-input-ffi-2: GNOME refuses remote access while its lock
+    /// screen is up, restore token or not, and its portal says only "failed"
+    /// (response 2, xdg-desktop-portal-gnome's `handle_create_session`). A
+    /// start on a locked screen is refused as [`CaptureError::Locked`]
+    /// before any portal call: no session, nothing shown, and the stored
+    /// grant is not looked up, so it still holds once someone has unlocked.
+    #[test]
+    fn fake_bus_a_locked_screen_is_refused_before_any_portal_call() {
+        for restored in [true, false] {
+            let Some(bus) = locking_bus(Duration::ZERO, 0) else {
+                return;
+            };
+            bus.lock_screen(true);
+            let dir = tempfile::tempdir().unwrap();
+            let token = dir.path().join("portal-restore-token");
+            if restored {
+                remember_token(&token, Some("old-token"));
+            }
+            let refused = Portal::open(bus_setup(&bus, Some(&token), false));
+            assert!(
+                matches!(&refused, Err(CaptureError::Locked)),
+                "{restored}: {refused:?}"
+            );
+            // A blanked screen is refused the same way, so the words say
+            // both (the idle blank puts GNOME's shield up, lock or not).
+            let words = refused.err().unwrap().to_string();
+            assert!(words.contains("locked or asleep"), "{words}");
+            assert!(words.contains("wake or unlock"), "{words}");
+            assert_eq!(bus.calls(), Vec::<String>::new(), "{restored}");
+            assert!(bus.lock_queries() > 0, "{restored}");
+            assert_eq!(
+                read_token(&token).as_deref(),
+                restored.then_some("old-token"),
+                "{restored}"
+            );
+            // Unlocked, the same start goes through.
+            bus.lock_screen(false);
+            let (portal, opened) = Portal::open(bus_setup(&bus, Some(&token), false)).unwrap();
+            drop(opened);
+            drop(portal);
+            assert_eq!(
+                read_token(&token).as_deref(),
+                Some(FRESH_TOKEN),
+                "{restored}"
+            );
+        }
+    }
+
+    /// A screen that locks while `Start` waits (the desktop then refuses it,
+    /// or nobody can answer its dialog) is told as [`CaptureError::Locked`],
+    /// not as a bare failure or an unanswered dialog; the token is treated
+    /// exactly as for any start refused or not answered (forgotten: the
+    /// lookup at `SelectDevices` took the grant away).
+    #[test]
+    fn fake_bus_a_screen_locked_during_the_start_is_told_as_locked() {
+        // (how long `Start` takes, its response, the dialog's wait)
+        let cases = [
+            (Duration::from_secs(2), 2, Duration::from_secs(10)),
+            (Duration::from_secs(30), 0, Duration::from_secs(2)),
+        ];
+        for (start_delay, response, dialog_wait) in cases {
+            for restored in [true, false] {
+                let Some(bus) = locking_bus(start_delay, response) else {
+                    return;
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let token = dir.path().join("portal-restore-token");
+                if restored {
+                    remember_token(&token, Some("old-token"));
+                }
+                let mut setup = bus_setup(&bus, Some(&token), false);
+                setup.dialog_wait = dialog_wait;
+                let open = std::thread::spawn(move || Portal::open(setup).err());
+                bus.wait_for("Start", |bus| {
+                    bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+                });
+                bus.lock_screen(true);
+                let failed = open.join().unwrap();
+                let case = format!("{response} {restored}");
+                assert!(
+                    matches!(failed, Some(CaptureError::Locked)),
+                    "{case}: {failed:?}"
+                );
+                assert!(!token.exists(), "{case}");
+                assert_eq!(
+                    bus.calls().last().map(String::as_str),
+                    Some("Session.Close"),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// A session that ended while `Start` waited is told as ended, even
+    /// when the screen locked meanwhile: the person who ended it is told
+    /// nothing about the host's screen.
+    #[test]
+    fn fake_bus_an_ended_session_on_a_locking_screen_is_told_as_ended() {
+        let Some(bus) = locking_bus(Duration::from_secs(30), 0) else {
+            return;
+        };
+        let (end, over) = watch::channel(false);
+        let mut setup = bus_setup(&bus, None, false);
+        setup.cancel = Some(over);
+        let open = std::thread::spawn(move || Portal::open(setup).err());
+        bus.wait_for("Start", |bus| {
+            bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+        });
+        bus.lock_screen(true);
+        end.send(true).unwrap();
+        let failed = open.join().unwrap();
+        assert!(
+            matches!(&failed, Some(CaptureError::Unavailable(why)) if why.contains("the session ended")),
+            "{failed:?}"
+        );
+    }
+
+    /// A screen that locks while `CreateSession` is under way (the desktop
+    /// then refuses it) is told as [`CaptureError::Locked`] as well.
+    #[test]
+    fn fake_bus_a_session_refused_on_a_screen_that_locked_is_told_as_locked() {
+        let Some(bus) = FakeBus::start(Script {
+            screen_saver: true,
+            create_locks: true,
+            ..Script::default()
+        }) else {
+            return;
+        };
+        let failed = Portal::open(bus_setup(&bus, None, false)).err();
+        assert!(matches!(failed, Some(CaptureError::Locked)), "{failed:?}");
+        assert_eq!(bus.calls(), ["RemoteDesktop.CreateSession"]);
+        assert!(bus.lock_queries() >= 2, "{}", bus.lock_queries());
+    }
+
+    /// Asking about the lock screen never starts a service: wherever
+    /// gnome-shell is installed `org.gnome.ScreenSaver` has a service file,
+    /// which a bus without the name (a desktop that is not GNOME) would
+    /// otherwise launch. Here a bus of its own carries such a file, whose
+    /// program leaves a mark: unanswered, the lock is unknown, at once, and
+    /// nothing was started.
+    #[test]
+    fn the_lock_screen_is_asked_without_starting_a_service() {
+        use std::io::BufRead as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let services = dir.path().join("services");
+        std::fs::create_dir(&services).unwrap();
+        let started = dir.path().join("started");
+        std::fs::write(
+            services.join("org.gnome.ScreenSaver.service"),
+            format!(
+                "[D-BUS Service]\nName=org.gnome.ScreenSaver\nExec=/usr/bin/touch {}\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        let config = dir.path().join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\
+                 <type>session</type><listen>unix:path={}</listen><servicedir>{}</servicedir>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+                dir.path().join("bus").display(),
+                services.display()
+            ),
+        )
+        .unwrap();
+        let spawned = std::process::Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let mut daemon = match spawned {
+            Ok(daemon) => daemon,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::env::var_os("TORNECT_FAKE_BUS").is_none() =>
+            {
+                return;
+            }
+            Err(e) => panic!("dbus-daemon runs (this test needs it on the PATH): {e}"),
+        };
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let asked = Instant::now();
+        let locked = runtime.block_on(async {
+            let bus = Bus::Address(address.trim().to_owned());
+            let connection = connect(&bus).await.unwrap();
+            screen_locked(&connection).await
+        });
+        let took = asked.elapsed();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        assert_eq!(locked, None);
+        assert!(took < LOCK_WAIT, "{took:?}");
+        assert!(
+            !started.exists(),
+            "asking started the screen saver's service"
+        );
+    }
+
+    /// The desktop's `Session.Closed` is watched from before the desktop is
+    /// asked anything: a close while `Start` waits (a lock, "Stop sharing"
+    /// at once after the dialog) ends the session as soon as it is handed
+    /// over, not only when its handles go (note c of the portal update's
+    /// security review). The token is settled by `Start`'s answer, as
+    /// before.
+    #[test]
+    fn fake_bus_a_close_during_the_start_is_not_missed() {
+        let Some(bus) = bus_with(Duration::from_secs(1), 0) else {
+            return;
+        };
+        let setup = bus_setup(&bus, None, false);
+        let open = std::thread::spawn(move || Portal::open(setup));
+        bus.wait_for("Start", |bus| {
+            bus.calls().contains(&"RemoteDesktop.Start".to_owned())
+        });
+        bus.close_session(&bus.session());
+        let (portal, opened) = open.join().unwrap().expect("Start answered");
+        bus.wait_for("the desktop's close to be seen", |_| portal.is_over());
+        drop(opened);
+        drop(portal);
+        assert!(!bus.calls().contains(&"Session.Close".to_owned()));
+    }
+
+    /// Only the portal ends the session: a `Session.Closed` that another
+    /// program on the session bus sends straight to the host's connection
+    /// (a unicast signal is delivered whatever the match rules, and zbus
+    /// cannot check a well-known sender by itself) is ignored.
+    #[test]
+    fn fake_bus_a_forged_close_from_another_peer_is_ignored() {
+        let Some(bus) = bus_with(Duration::ZERO, 0) else {
+            return;
+        };
+        let (portal, opened) = Portal::open(bus_setup(&bus, None, false)).unwrap();
+        let session = bus.session();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let sent = runtime.block_on(async {
+            let forger = zbus::connection::Builder::address(bus.address.as_str())
+                .build()
+                .await
+                .unwrap();
+            let daemon = zbus::fdo::DBusProxy::new(&forger).await.unwrap();
+            let me = forger.unique_name().unwrap().to_string();
+            let portal_owner = daemon
+                .get_name_owner("org.freedesktop.portal.Desktop".try_into().unwrap())
+                .await
+                .unwrap()
+                .to_string();
+            let details: std::collections::HashMap<&str, zbus::Variant<'_>> =
+                std::collections::HashMap::new();
+            let mut sent = Vec::new();
+            for name in daemon.list_names().await.unwrap() {
+                let name = name.to_string();
+                if name.starts_with(':') && name != me && name != portal_owner {
+                    forger
+                        .emit_signal(
+                            Some(name.as_str()),
+                            session.as_str(),
+                            "org.freedesktop.portal.Session",
+                            "Closed",
+                            &details,
+                        )
+                        .await
+                        .unwrap();
+                    sent.push(name);
+                }
+            }
+            sent
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let over = portal.is_over();
+        // The portal's own close still ends it.
+        bus.close_session(&session);
+        bus.wait_for("the portal's close to be seen", |_| portal.is_over());
+        drop(opened);
+        drop(portal);
+        assert!(!sent.is_empty());
+        assert!(!over, "a peer that is not the portal ended the session");
+    }
+
+    /// A dialog nobody answers in time, on a screen that is not locked (or
+    /// a desktop that cannot say), is [`CaptureError::NotAnswered`], so the
+    /// viewer can be told to have someone answer it.
+    #[test]
+    fn fake_bus_an_unanswered_dialog_is_told_as_not_answered() {
+        for screen_saver in [true, false] {
+            let Some(bus) = FakeBus::start(Script {
+                start_delay: Duration::from_secs(30),
+                screen_saver,
+                ..Script::default()
+            }) else {
+                return;
+            };
+            let mut setup = bus_setup(&bus, None, false);
+            setup.dialog_wait = Duration::from_secs(1);
+            let failed = Portal::open(setup).err();
+            assert!(
+                matches!(failed, Some(CaptureError::NotAnswered(wait)) if wait == Duration::from_secs(1)),
+                "{screen_saver}: {failed:?}"
+            );
         }
     }
 

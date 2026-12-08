@@ -144,6 +144,14 @@ pub mod reason {
     /// came on: a direct `Bind` for a `tor_only` session, an onion one for
     /// a `lan_only` session (the direct design §6.6).
     pub const TRANSPORT: u16 = 8;
+    /// The host's screen is locked or asleep (blanked, which puts GNOME's lock
+    /// screen up even with its automatic lock off): it shares nothing until
+    /// someone wakes or unlocks it there. A viewer older than this code shows
+    /// it as an unknown reason.
+    pub const HOST_LOCKED: u16 = 9;
+    /// Nobody answered the host's screen-sharing question in time. A viewer
+    /// older than this code shows it as an unknown reason.
+    pub const NOT_ANSWERED: u16 = 10;
 }
 
 /// The quality presets a viewer names in [`Msg::Bind`] and

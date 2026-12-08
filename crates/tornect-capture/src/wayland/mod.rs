@@ -271,6 +271,14 @@ pub fn forget_retired_tokens(paths: &tornect_core::Paths, clipboard: bool) -> us
         .count()
 }
 
+/// The owner revokes the screen-sharing grant kept in `file`: the token and
+/// its spare file are deleted under the lock every change of a token file
+/// takes, so a restored start under way cannot write it back. A file already
+/// gone is no error.
+pub fn revoke_grant(file: &std::path::Path) -> std::io::Result<()> {
+    portal::revoke_token(file)
+}
+
 impl VideoSource for WaylandSource {
     fn name(&self) -> &'static str {
         "wayland"

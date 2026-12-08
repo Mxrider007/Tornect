@@ -3,7 +3,8 @@
 //! which calls a portal session makes in which order, and the clipboard's
 //! signals and pipes end to end. It answers `RemoteDesktop`, `ScreenCast`,
 //! `Session` and (unless told not to) `Clipboard`, and records every method
-//! call. The tests using it run with every `cargo test` (and so with `cargo
+//! call; on request also GNOME's `org.gnome.ScreenSaver`, whose lock screen
+//! the tests put up and take down. The tests using it run with every `cargo test` (and so with `cargo
 //! xtask verify`) wherever `dbus-daemon` is on the `PATH`, and pass without
 //! checking anything where it is not ([`FakeBus::start`] gives `None`);
 //! with `TORNECT_FAKE_BUS=1` set, a missing `dbus-daemon` fails them
@@ -26,7 +27,8 @@ use ashpd::zbus::{
 
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
 const CLIPBOARD: &str = "org.freedesktop.portal.Clipboard";
-/// The restore token every `Start` returns.
+/// The restore token a `Start` returns when `SelectDevices` asked for
+/// persistence, as a real portal does.
 pub(super) const FRESH_TOKEN: &str = "fresh-token";
 
 /// How the fake answers.
@@ -45,6 +47,14 @@ pub(super) struct Script {
     /// Answer `Start` with results the caller cannot read (`devices` as a
     /// string): started at the desktop, an error here.
     pub(super) start_garbled: bool,
+    /// Serve GNOME's `org.gnome.ScreenSaver` (its `GetActive` answers
+    /// [`FakeBus::lock_screen`]'s last word, unlocked at first), as
+    /// gnome-shell does; without it the name is not on the bus at all, as
+    /// on a desktop that is not GNOME.
+    pub(super) screen_saver: bool,
+    /// `CreateSession` puts the lock screen up and fails (response 2), as
+    /// GNOME's portal does when the screen locks while it is asked.
+    pub(super) create_locks: bool,
 }
 
 impl Default for Script {
@@ -55,6 +65,8 @@ impl Default for Script {
             start_delay: Duration::ZERO,
             start_response: 0,
             start_garbled: false,
+            screen_saver: false,
+            create_locks: false,
         }
     }
 }
@@ -74,6 +86,15 @@ struct Record {
     selection: Vec<u8>,
     /// What each paste got, by serial.
     pasted: Vec<(u32, Vec<u8>)>,
+    /// The device types and the persistence `SelectDevices` asked for:
+    /// `Start` grants those devices, and returns a restore token only with
+    /// persistence.
+    devices: Option<u32>,
+    persist: Option<u32>,
+    /// What `org.gnome.ScreenSaver.GetActive` answers.
+    locked: bool,
+    /// How often it was asked.
+    lock_queries: usize,
 }
 
 type Shared = Arc<Mutex<Record>>;
@@ -158,6 +179,14 @@ impl FakeBus {
                         },
                     );
                 }
+                if script.screen_saver {
+                    builder = builder.name("org.gnome.ScreenSaver").serve_at(
+                        "/org/gnome/ScreenSaver",
+                        Saver {
+                            shared: Arc::clone(&shared),
+                        },
+                    );
+                }
                 builder.build().await
             })
             .unwrap();
@@ -184,6 +213,17 @@ impl FakeBus {
     /// The path of the session the portal made.
     pub(super) fn session(&self) -> String {
         lock(&self.shared).session.clone().expect("a session")
+    }
+
+    /// Put the lock screen up (`true`) or take it down, as
+    /// `org.gnome.ScreenSaver.GetActive` reports it from now on.
+    pub(super) fn lock_screen(&self, locked: bool) {
+        lock(&self.shared).locked = locked;
+    }
+
+    /// How often the lock screen's state was asked for.
+    pub(super) fn lock_queries(&self) -> usize {
+        lock(&self.shared).lock_queries
     }
 
     /// What `SelectionRead` answers from now on.
@@ -290,6 +330,14 @@ fn number(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<u32> {
     }
 }
 
+/// A `b` option.
+fn flag(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
+    match options.get(key).map(|v| &**v) {
+        Some(Variant::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
 fn text(options: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     match options.get(key).map(|v| &**v) {
         Some(Variant::Str(s)) => Some(s.as_str().to_owned()),
@@ -375,6 +423,20 @@ impl Remote {
         options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         note(&self.shared, "RemoteDesktop.CreateSession");
+        if self.script.create_locks {
+            lock(&self.shared).locked = true;
+            let path = request_path(&header, &options)?;
+            emit_response(
+                connection,
+                header.sender().map(|s| s.to_string()),
+                &path,
+                2,
+                HashMap::new(),
+            )
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            return Ok(path);
+        }
         let token = text(&options, "session_handle_token").unwrap_or_default();
         let session = format!("{DESKTOP}/session/{}/{token}", sender_id(&header));
         connection
@@ -400,10 +462,19 @@ impl Remote {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let restore = text(&options, "restore_token");
         let types = number(&options, "types");
+        let persist = number(&options, "persist_mode");
         note(
             &self.shared,
-            format!("RemoteDesktop.SelectDevices types={types:?} restore={restore:?}"),
+            format!(
+                "RemoteDesktop.SelectDevices types={types:?} persist_mode={persist:?} \
+                 restore={restore:?}"
+            ),
         );
+        {
+            let mut record = lock(&self.shared);
+            record.devices = types;
+            record.persist = persist;
+        }
         respond(connection, &header, &options, HashMap::new()).await
     }
 
@@ -419,12 +490,25 @@ impl Remote {
         let code = self.script.start_response;
         let mut results = HashMap::new();
         if code == 0 {
-            let stream = HashMap::from([("size", Variant::from((1280i32, 800i32)))]);
-            results = HashMap::from([
-                ("devices", Variant::from(3u32)),
-                ("streams", Variant::from(vec![(42u32, stream)])),
-                ("restore_token", Variant::from(FRESH_TOKEN)),
+            // The keys GNOME's portal sends for a monitor (xdg-desktop-portal
+            // ScreenCast.xml, `streams`); ashpd 0.14 decodes them all.
+            let stream = HashMap::from([
+                ("id", Variant::from("0")),
+                ("position", Variant::from((0i32, 0i32))),
+                ("size", Variant::from((1280i32, 800i32))),
+                ("source_type", Variant::from(1u32)),
             ]);
+            let (devices, persist) = {
+                let record = lock(&self.shared);
+                (record.devices, record.persist)
+            };
+            results = HashMap::from([
+                ("devices", Variant::from(devices.unwrap_or(0))),
+                ("streams", Variant::from(vec![(42u32, stream)])),
+            ]);
+            if matches!(persist, Some(1 | 2)) {
+                results.insert("restore_token", Variant::from(FRESH_TOKEN));
+            }
             if lock(&self.shared).requested_clipboard {
                 results.insert(
                     "clipboard_enabled",
@@ -499,9 +583,14 @@ impl Cast {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let types = number(&options, "types");
         let cursor = number(&options, "cursor_mode");
+        let multiple = flag(&options, "multiple");
+        let persist = number(&options, "persist_mode");
         note(
             &self.shared,
-            format!("ScreenCast.SelectSources types={types:?} cursor_mode={cursor:?}"),
+            format!(
+                "ScreenCast.SelectSources types={types:?} cursor_mode={cursor:?} \
+                 multiple={multiple:?} persist_mode={persist:?}"
+            ),
         );
         respond(connection, &header, &options, HashMap::new()).await
     }
@@ -529,6 +618,19 @@ impl PortalSession {
 
     fn close(&self) {
         note(&self.shared, "Session.Close");
+    }
+}
+
+struct Saver {
+    shared: Shared,
+}
+
+#[interface(name = "org.gnome.ScreenSaver", crate = "ashpd::zbus")]
+impl Saver {
+    fn get_active(&self) -> bool {
+        let mut record = lock(&self.shared);
+        record.lock_queries += 1;
+        record.locked
     }
 }
 

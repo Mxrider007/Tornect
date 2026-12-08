@@ -48,7 +48,12 @@ pub use synthetic::{TestCard, TestScreens};
 pub const MEDIA_BIND_WAIT: Duration = Duration::from_secs(90);
 
 /// What the viewer's bind wait keeps beyond the host's dialog wait: the
-/// host's first picture (10 s at most) and a few Tor round trips.
+/// host's first picture (10 s at most) and a few Tor round trips. The host's
+/// steps before the dialog are not counted (reaching the session bus, asking
+/// whether the lock screen is up, the portal's calls before `Start`, each
+/// bounded on its own): they take milliseconds on a desktop that answers,
+/// and one that answers them slowly takes that time out of this margin, so
+/// a dialog answered in its last seconds can then miss the viewer's wait.
 pub const AFTER_DIALOG_MARGIN: Duration = Duration::from_secs(15);
 
 /// How long a source's open may wait for a person to answer the desktop's
@@ -138,6 +143,19 @@ pub enum CaptureError {
     /// (0) where it cannot show them at once.
     #[error("no monitor {0} to show (0 stands for all of them)")]
     NoMonitor(u8),
+    /// The desktop's lock screen is up, and it shares nothing until someone
+    /// wakes or unlocks it at the computer (GNOME refuses remote access while
+    /// its shield is up, restore token or not, and puts the shield up when
+    /// the screen blanks for idleness, the automatic lock on or off:
+    /// `docs/research/wayland.md` §7).
+    #[error(
+        "the screen is locked or asleep; someone must wake or unlock it at the computer before \
+         it can be shared"
+    )]
+    Locked,
+    /// Nobody answered the desktop's screen-sharing dialog within this long.
+    #[error("nobody answered the screen-sharing dialog within {} s", .0.as_secs())]
+    NotAnswered(Duration),
 }
 
 /// A source of screen pictures.

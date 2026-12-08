@@ -163,9 +163,12 @@ impl SystemBackend {
 }
 
 impl MediaBackend for SystemBackend {
-    /// On Wayland `cancel` ends the wait on the desktop's dialog: the portal
-    /// session is closed, which takes the dialog down, and no restore token is
-    /// kept for a session that is over. The other sources do not wait. The
+    /// On Wayland `cancel` ends the wait on the desktop's dialog. An open whose
+    /// session is already over presents no restore token. A first-run open's
+    /// portal session is closed at once, which takes the dialog down, and no
+    /// restore token is kept for a session that is over. A restored open is
+    /// still waited for up to 3 s, so that the grant given earlier is stored
+    /// again (capture-input-ffi-1). The other sources do not wait. The
     /// card and the Wayland stream run at most at `request`'s rate (the
     /// stream asks the compositor for that `maxFramerate`); X11 and GDI
     /// deliver at their own, and the encoder paces every source to the

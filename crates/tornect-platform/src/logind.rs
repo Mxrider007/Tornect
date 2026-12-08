@@ -6,14 +6,13 @@
 //! The calls go through [`Logind`], which the system bus's connection
 //! implements and the tests fake, so the lookups are tested without a bus.
 //!
-//! Two lookups, for two needs:
-//! - [`session_id`] (polkit's subject): logind's session of this process
-//!   (`GetSessionByPID`), or else the user's display session (`User.Display`),
-//!   which is what `pkcheck --revoke-temp` resolves outside a session and what
-//!   logind's own `session/auto` names;
-//! - [`desktop_session`] (the lock): the same, except that the process's own
-//!   session counts only when it is graphical (`Type` `x11`, `wayland` or
-//!   `mir`). A host started from an SSH login sits in a `tty` session whose
+//! Two lookups, for two needs, both following the desktop the host shares:
+//! - [`revocation_sessions`] (polkit's subjects): the user's display session
+//!   (`User.Display`), together with logind's session of this process
+//!   (`GetSessionByPID`) whatever its type (platform-linux-ipc-1);
+//! - [`desktop_session`] (the lock): the process's own session when it is
+//!   graphical (`Type` `x11`, `wayland` or `mir`), or else the user's display
+//!   session. A host started from an SSH login sits in a `tty` session whose
 //!   `LockedHint` no screen locker ever sets; the desktop it shares is the
 //!   user's display session, whose locker does (R3.1).
 
@@ -149,8 +148,12 @@ pub(crate) fn this_uid() -> Result<u32, String> {
         .map_err(|e| format!("reading this process's uid: {e}"))
 }
 
-/// The id of the session polkit's subject names: logind's session of `pid`,
-/// or else the display session of the user `uid` (read only then).
+/// The id of the session polkit's subject named before
+/// platform-linux-ipc-1: logind's session of `pid` whatever its type, or else
+/// the display session of the user `uid` (read only then). The revocation
+/// now uses [`revocation_sessions`]; this stays for the tests that decode
+/// logind's replies with it.
+#[cfg(test)]
 pub(crate) async fn session_id(
     bus: &impl Logind,
     pid: u32,
@@ -168,6 +171,47 @@ pub(crate) async fn session_id(
     first_str(&display)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| "this user has no session to revoke approvals in".to_owned())
+}
+
+/// The ids of the sessions whose remembered polkit approvals a Control
+/// session revokes (platform-linux-ipc-1): the display session of the user
+/// `uid`, which is the desktop the host shares, together with logind's
+/// session of `pid`, each once. An approval is remembered in the session of
+/// the program that asked for it: the desktop's Settings or a terminal on
+/// the desktop for the display session, but a `tty` session too, where a
+/// program on the desktop runs in it (a tmux begun over SSH and attached
+/// on the desktop), so the host's own session is revoked whatever its type;
+/// revoking one more only asks for a password again. logind elects a user's
+/// graphical session as the display session whenever there is one, and a
+/// text session otherwise (`elect_display`), so a user logged in only over
+/// SSH or a text console gets that session revoked, as no desktop can be
+/// driven there. An error only where neither exists, so that the person at
+/// the computer is told nothing was cleared.
+pub(crate) async fn revocation_sessions(
+    bus: &impl Logind,
+    pid: u32,
+    uid: impl FnOnce() -> Result<u32, String>,
+) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    if let Some(path) = bus.session_by_pid(pid).await {
+        let id = bus.property(path.as_str(), SESSION, "Id").await?;
+        ids.extend(first_str(&id).filter(|id| !id.is_empty()));
+    }
+    // A user without a display session has `("", "/")`.
+    match uid() {
+        Ok(uid) => match display(bus, uid).await {
+            Ok(display) => ids.extend(first_str(&display).filter(|id| !id.is_empty())),
+            Err(e) if ids.is_empty() => return Err(e),
+            Err(e) => tracing::debug!(error = %e, "no display session; the host's own is revoked"),
+        },
+        Err(e) if ids.is_empty() => return Err(e),
+        Err(e) => tracing::debug!(error = %e, "no display session; the host's own is revoked"),
+    }
+    ids.dedup();
+    if ids.is_empty() {
+        return Err("this user has no session to revoke approvals in".to_owned());
+    }
+    Ok(ids)
 }
 
 /// The object path of the session whose screen locker guards the desktop this

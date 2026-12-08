@@ -157,6 +157,8 @@ impl InputSink for Recorder {
 #[derive(Default)]
 struct TestBackend {
     fail: bool,
+    /// The open fails with this error instead.
+    refuse: Option<fn() -> CaptureError>,
     closed: Arc<AtomicBool>,
     sources: AtomicUsize,
     injectors: AtomicUsize,
@@ -212,6 +214,9 @@ impl MediaBackend for TestBackend {
         self.requests.lock().unwrap().push(request);
         if self.fail {
             return Err(CaptureError::Unavailable("no screen here".into()));
+        }
+        if let Some(refuse) = self.refuse {
+            return Err(refuse());
         }
         if self.open_waits && dialog(&cancel) {
             self.cancelled.store(true, Ordering::SeqCst);
@@ -6962,6 +6967,53 @@ async fn a_capture_that_cannot_start_refuses_the_bind() {
         rig.seen.lines().is_empty(),
         "no sharing indicator for nothing shared"
     );
+}
+
+/// capture-input-ffi-2: a host whose screen is locked, or whose dialog nobody
+/// answered, refuses the bind with a reason of its own, which the viewer
+/// words as what a person can do; any other capture error stays
+/// `CAPTURE_FAILED`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_or_unanswered_host_refuses_with_its_own_reason() {
+    type Refusal = fn() -> CaptureError;
+    let cases: [(Refusal, u16, &str); 3] = [
+        (
+            || CaptureError::Locked,
+            reason::HOST_LOCKED,
+            "locked or asleep; someone must wake or unlock it",
+        ),
+        (
+            || CaptureError::NotAnswered(Duration::from_secs(75)),
+            reason::NOT_ANSWERED,
+            "answer it",
+        ),
+        (
+            || CaptureError::Unavailable("no portal".into()),
+            reason::CAPTURE_FAILED,
+            "screen capture failed",
+        ),
+    ];
+    for (refuse, code, words) in cases {
+        let rig = rig_with(
+            TestBackend {
+                refuse: Some(refuse),
+                ..TestBackend::default()
+            },
+            MediaLimits::default(),
+        );
+        let (_, binding) = start(&rig.host, 11, SessionMode::Control);
+        let (client, served) = connect(&rig.host);
+        let refused = MediaViewer::bind(client, &binding, WAIT).await.unwrap_err();
+        assert!(
+            matches!(refused, ViewerError::Refused(r) if r == code),
+            "{code}: {refused:?}"
+        );
+        assert!(refused.to_string().contains(words), "{refused}");
+        assert_eq!(
+            served.await.unwrap(),
+            MediaOutcome::NotStarted(MediaEnd::Pipeline(code))
+        );
+    }
 }
 
 /// SLICE-A2 A2-4 and the decode-error rule, from the viewer's side: an access
