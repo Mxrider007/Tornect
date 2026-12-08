@@ -2789,7 +2789,8 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
             reject::POPUP_TIMEOUT => "Nobody answered on the host in time.".into(),
             // Finding premortem-e2e-7: this device's own earlier session no
             // longer makes the host busy (its new request replaces it).
-            reject::BUSY => "The host is busy: a session with another device is live there, or                              it was asked too often; try again later."
+            reject::BUSY => "The host is busy: a session with another device is live there, or \
+                             it was asked too often; try again later."
                 .into(),
             _ => "".into(),
         },
@@ -2878,6 +2879,7 @@ mod tests {
             busy.contains("another device") && busy.contains("asked too often"),
             "{busy}"
         );
+        assert!(!busy.contains("  "), "one space between words: {busy:?}");
     }
 
     /// Design `invite` §2.5: `connect`, `ping` and `admin` take the host's ID
