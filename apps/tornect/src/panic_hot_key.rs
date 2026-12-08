@@ -6,8 +6,9 @@
 //! nothing more (`tornect_platform::hotkey::Pairing`): it is never a press
 //! of the panic key, never counts toward the second press that turns
 //! unattended access off, and ends sessions as the indicator's Stop does
-//! (`bye::USER`), not with the panic's reason, after which each unattended
-//! session's grant suspends itself until a local Resume.
+//! (`bye::USER`), not with the panic's reason, so it suspends no grant: only
+//! an end with the panic's reason makes each unattended session it ended
+//! suspend its own grant until a local Resume.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -167,8 +168,9 @@ mod tests {
     }
 
     /// One host's panic key: its kill switch, its presses (no store: a
-    /// second press says so in a note), the hot key's end, and the notes of
-    /// each.
+    /// second press says so in a note), the hot key's end with the note of a
+    /// host without its store, as `PanicPresses::hot_key_end` picks it there,
+    /// and the notes of each.
     struct Host {
         kill: KillSwitch,
         pressed: Pressed,
@@ -187,7 +189,7 @@ mod tests {
             Self {
                 notes: presses.notes(),
                 pressed: presses.pressed(),
-                end: end_only(kill.clone(), said, HOT_KEY_END_NOTE),
+                end: end_only(kill.clone(), said, HOT_KEY_END_NOTE_WITHOUT_STORE),
                 end_notes,
                 kill,
             }
@@ -242,14 +244,14 @@ mod tests {
     }
 
     /// The integration review (hot-key-end-leaves-no-trace): sessions the
-    /// system hot key alone ended are told apart from a Stop click, once,
-    /// in words that say this shortcut suspends no unattended access (a
-    /// statement about the shortcut, not about the outcome: in an
-    /// administrator-level session the elevated helper's own hook may have
-    /// made a real panic on the same press, hot-key-note-contradicts-the-
-    /// helpers-panic); a chord held down (a report at each auto-repeat) or
-    /// sent again says it no more often than once a minute; a press the hook
-    /// made says nothing of it.
+    /// system hot key alone ended are told apart from a Stop click, once; a
+    /// chord held down (a report at each auto-repeat) or sent again says it
+    /// no more often than once a minute; a press the hook made says nothing
+    /// of it. A host with its store says that this shortcut suspends no
+    /// unattended access (a statement about the shortcut, not about the
+    /// outcome: in an administrator-level session the elevated helper's own
+    /// hook may have made a real panic on the same press, hot-key-note-
+    /// contradicts-the-helpers-panic).
     #[test]
     fn an_end_by_the_hot_key_alone_says_so_once() {
         use Source::{Hook, HotKey};
@@ -259,17 +261,19 @@ mod tests {
         host.run(&[(HotKey, 0)]);
         assert_eq!(host.kill.fired(), Some(bye::USER));
         let line = host.end_notes.try_recv().expect("the end said nothing");
-        assert_eq!(line, HOT_KEY_END_NOTE);
-        assert!(
-            !line.contains("no unattended access was suspended"),
-            "an outcome it cannot know: {line}"
-        );
-        for says in [
-            "system shortcut",
-            "Stop",
-            "this shortcut suspends no unattended access",
-        ] {
+        assert_eq!(line, HOT_KEY_END_NOTE_WITHOUT_STORE);
+        for says in ["system shortcut", "Stop"] {
             assert!(line.contains(says), "{line}");
+        }
+        for note in [HOT_KEY_END_NOTE, HOT_KEY_END_NOTE_TERMINAL_HOST] {
+            assert!(
+                !note.contains("no unattended access was suspended"),
+                "an outcome it cannot know: {note}"
+            );
+            assert!(
+                note.contains("this shortcut suspends no unattended access"),
+                "{note}"
+            );
         }
         assert!(host.end_notes.try_recv().is_err(), "said twice");
 
