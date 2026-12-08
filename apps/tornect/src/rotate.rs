@@ -26,9 +26,10 @@ pub(crate) struct Rotated {
     pub forgotten: tornect_signal::ForgottenIdentity,
     /// How many remembered passwords were deleted, or why not all were.
     pub passwords: anyhow::Result<usize>,
-    /// How many of this home's daily log files were deleted or emptied: a
-    /// library's warning in them can name the start of the old ID.
-    pub logs: usize,
+    /// How many of this home's daily log files were deleted or emptied, and
+    /// how many could not be: a library's warning in them can name the start
+    /// of the old ID.
+    pub logs: tornect_core::telemetry::PurgedLogs,
 }
 
 /// A rotation that stopped after the guard's wipe: unattended access was
@@ -215,7 +216,8 @@ mod tests {
             Arc::new(tornect_core::levels::FixedFacts::linux()),
         );
         let rotated = rotate_id(&paths, &guard, Actor::Cli, &*secrets, None).unwrap();
-        assert_eq!(rotated.logs, 1);
+        assert_eq!(rotated.logs.purged, 1);
+        assert_eq!(rotated.logs.failed, 0);
         assert!(!older.exists(), "an earlier day's file stayed");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "kept\n");
         assert!(

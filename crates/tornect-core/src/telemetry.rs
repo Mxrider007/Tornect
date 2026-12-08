@@ -276,28 +276,42 @@ pub fn init(opts: LogOptions) -> Result<LogGuard> {
     Ok(guard)
 }
 
+/// What [`purge_log_files`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgedLogs {
+    /// Daily log files deleted, or emptied (today's).
+    pub purged: usize,
+    /// Daily log files that could not be deleted or emptied (one an
+    /// antivirus holds on Windows, a folder this account may not change):
+    /// they are still there.
+    pub failed: usize,
+}
+
 /// Delete this home's daily log files in `dir`, its log folder
 /// ([`LogOptions::file_dir`]), and empty today's: Rotate ID calls it, since a
 /// library's warning in them can name the start of the old Tornect ID (the
 /// security review of 2026-12-06, note 3). How many files were deleted or
-/// emptied.
+/// emptied, and how many could not be.
 ///
 /// Only regular files directly in `dir` whose names are exactly a day's
 /// (`tornect.<YYYY-MM-DD>.log`) are touched: never `sessions.log` or its
-/// rotations, never a link (nor what it points to), and nothing at all when
-/// `dir` itself is a link. Today's file (the UTC date, as the writer names
-/// it) is emptied in place under its lock rather than deleted, so a writer of
-/// this process or another that has it open goes on writing into it. Lines
-/// already queued for the file when this runs are written after it.
-pub fn purge_log_files(dir: &std::path::Path) -> usize {
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-        return 0;
+/// rotations, never a link in a file's place (nor what it points to). A
+/// `dir` that is itself a link to a folder (the user moved the folder to
+/// another disk) is gone through, since the writer writes through it (the
+/// security review of followups-b2, note 4). Today's file (the UTC date, as
+/// the writer names it) is emptied in place under its lock rather than
+/// deleted, so a writer of this process or another that has it open goes on
+/// writing into it. Lines already queued for the file when this runs are
+/// written after it.
+pub fn purge_log_files(dir: &std::path::Path) -> PurgedLogs {
+    let mut purged = PurgedLogs::default();
+    if !std::fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return purged;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
+        return purged;
     };
     let today = daily::file_name(time::OffsetDateTime::now_utc().date());
-    let mut purged = 0;
     for entry in entries.filter_map(std::result::Result::ok) {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -311,7 +325,11 @@ pub fn purge_log_files(dir: &std::path::Path) -> usize {
         } else {
             std::fs::remove_file(&path).is_ok()
         };
-        purged += usize::from(done);
+        if done {
+            purged.purged += 1;
+        } else {
+            purged.failed += 1;
+        }
     }
     purged
 }
@@ -837,7 +855,11 @@ mod tests {
         }
         let (purged, names, text) = found;
         assert_eq!(
-            purged, 3,
+            purged,
+            PurgedLogs {
+                purged: 3,
+                failed: 0
+            },
             "two old days deleted, today's emptied: {names:?}"
         );
         assert!(!text.contains("tornect-abcdefgh"), "{text}");
@@ -852,6 +874,77 @@ mod tests {
         assert!(
             names.iter().any(|n| n == "tornect.2026-10-01.log"),
             "{names:?}"
+        );
+    }
+
+    /// The security review of followups-b2, note 4: a log folder that is a
+    /// link (the user moved it to another disk) is purged through the link,
+    /// as the writer writes through it; a link in a day's file's place, what
+    /// it points to and every other name in the folder stay.
+    #[cfg(unix)]
+    #[test]
+    fn purging_goes_through_a_log_folder_that_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("elsewhere");
+        std::fs::create_dir(&real).unwrap();
+        let logs = dir.path().join("logs");
+        std::os::unix::fs::symlink(&real, &logs).unwrap();
+        let old = ["tornect.2026-11-01.log", "tornect.2026-11-02.log"];
+        for name in old {
+            std::fs::write(real.join(name), "an old day naming tornect-abcdefgh\n").unwrap();
+        }
+        std::fs::write(real.join("sessions.log"), "kept\n").unwrap();
+        let outside = dir.path().join("outside.log");
+        std::fs::write(&outside, "outside\n").unwrap();
+        std::os::unix::fs::symlink(&outside, real.join("tornect.2026-10-01.log")).unwrap();
+        let purged = purge_log_files(&logs);
+        assert_eq!(
+            purged,
+            PurgedLogs {
+                purged: 2,
+                failed: 0
+            }
+        );
+        for name in old {
+            assert!(!real.join(name).exists(), "{name} stayed");
+        }
+        assert!(real.join("tornect.2026-10-01.log").is_symlink());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside\n");
+        assert_eq!(
+            std::fs::read_to_string(real.join("sessions.log")).unwrap(),
+            "kept\n"
+        );
+        assert!(logs.is_symlink(), "the folder's link itself was touched");
+    }
+
+    /// The security review of followups-b2, note 4: a day's file that could
+    /// not be deleted (here the folder may not be changed) is counted, so
+    /// Rotate ID can say so.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_file_that_could_not_be_deleted_is_counted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for name in ["tornect.2026-11-01.log", "tornect.2026-11-02.log"] {
+            std::fs::write(logs.join(name), "an old day\n").unwrap();
+        }
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // An account that may change any folder (root) cannot run this.
+        let probe = logs.join("probe");
+        let refused = std::fs::write(&probe, "").is_err();
+        let purged = refused.then(|| purge_log_files(&logs));
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let Some(purged) = purged else {
+            return;
+        };
+        assert_eq!(
+            purged,
+            PurgedLogs {
+                purged: 0,
+                failed: 2
+            }
         );
     }
 

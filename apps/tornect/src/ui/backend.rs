@@ -3654,6 +3654,13 @@ where
                      from the next start",
                     rotated.grants
                 ));
+                if rotated.logs.failed > 0 {
+                    say(format_args!(
+                        "Rotate ID: {} daily log file(s) could not be deleted, and they can name \
+                         the old ID: delete them by hand (tornect doctor names their folder)",
+                        rotated.logs.failed
+                    ));
+                }
                 None
             }
             Ok(Err(e)) => {
