@@ -3131,6 +3131,35 @@ tornect v0.1.0 (/w/apps/tornect) (*)
         }
     }
 
+    /// The zips carry `README-release.md` exactly as committed, so it holds no
+    /// `@@` at all; the beta's notes template keeps the markers the release run
+    /// fills in its copy, but no comment of a fix group still in work
+    /// (`docs/RELEASING.md` steps 2 and 4a).
+    #[test]
+    fn the_release_documents_hold_no_marker_a_release_would_ship() {
+        let root = crate::workspace_root().unwrap();
+        for (name, marker) in [
+            (README, "@@"),
+            (
+                "packaging/release/NOTES-v0.1.0-slice.3.md",
+                "@@TODO-GROUPS@@",
+            ),
+        ] {
+            let text = fs::read_to_string(root.join(name)).unwrap();
+            let lines: Vec<String> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains(marker))
+                .map(|(n, line)| format!("{}: {line}", n + 1))
+                .collect();
+            assert!(
+                lines.is_empty(),
+                "{name} holds `{marker}`:\n{}",
+                lines.join("\n")
+            );
+        }
+    }
+
     /// The first literal of `const NAME: (&str, &str) = ("…", "…");` in
     /// Rust source (a switch's title and its line).
     fn str_pair_first(src: &str, name: &str) -> String {
