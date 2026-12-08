@@ -222,14 +222,15 @@ impl FileSecretStore {
             if file.try_lock().is_err() {
                 continue;
             }
-            // A writer holds no lock between its unlock and its rename or
-            // link, so the time read above may be the old one of a crashed
-            // process's file of the same name that this writer has since
-            // truncated and written: read it again from the locked file
-            // (the security review of followups-b3, note 3). And the name
-            // may hold another file by now, whose lock was never taken:
-            // another process's sweep removed the opened one, and a writer
-            // gave its name to a new file (the QA check of followups-b4).
+            // The time read above may be the old one of a crashed process's
+            // file that a writer has since written into and let go (this
+            // build's writers create theirs new; v0.1.0-slice.2's `put`
+            // writes into `<name>.secret.tmp` with no lock): read it again
+            // from the locked file (the security review of followups-b3,
+            // note 3). And the name may hold another file by now, whose lock
+            // was never taken: another process's sweep removed the opened
+            // one, and a writer gave its name to a new file (the QA check of
+            // followups-b4).
             let swept = old(file.metadata())
                 && holds(&path, &file)
                 && old(std::fs::symlink_metadata(&path))
