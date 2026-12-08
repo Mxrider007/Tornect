@@ -38,7 +38,7 @@ What to adapt before running anything:
 ## What the second build machine did with it (`second-machine/`)
 
 The work went on from 2026-12-06 on a second build machine (16 cores), where the groups ran in
-parallel "lanes": one git worktree and one branch per lane (`fix/slice3-a` to `-e`), each with
+parallel "lanes": one git worktree and one branch per lane (`fix/slice3-a` to `-f`), each with
 its own target directory, and a build lock with three slots. `second-machine/` holds what the
 agents there were really given, as it was given to them:
 
@@ -48,9 +48,16 @@ agents there were really given, as it was given to them:
 | `release-tooling.md`, `portal-token.md`, `tor.md` | The three groups whose briefs were inside `main-tree-groups.workflow.js`, written out and brought up to date. |
 | `r2-windows.md`, `r2-host-cli-1.md`, `r2-host-cli-2.md`, `r2-ui.md`, `linux-host.md` (with `linux-host-1.md` and `linux-host-2.md`) | What changed since the briefs above were written; each names the older brief it builds on and wins where the two differ. `r2-windows.md` corrects the older brief from `docs/research/windows-beta-fixes.md` (a disconnected session does not make `OpenInputDesktop` fail). |
 | `release-tooling-2.md` | A group that came out of the review of the dependency work: the compiler pin enforced by dist and the gate. |
+| `followups-b3.md`, `followups-b4.md` | Two more small groups from the notes that the reviews of `followups-b2`, and then of `followups-b3`, left open (the keystore's lock on Windows first). `followups-b2-review-notes.md` and `followups-b3-review-notes.md` hold those notes word for word. |
+| `r2-host-cli-3.md` | Items 8 to 10 of the command-line group, run in a lane of their own. |
+| `integration-1.md`, `integration-2.md` | The two fix groups that answer the integration review's findings of medium severity (a host without its store wrote untagged lines into a keyed `sessions.log`; a viewer with control could hold the Windows panic key's hot key off). `integration-1-review-notes.md` and `integration-2-review-notes.md` hold the findings and the second readers' reasoning word for word. |
 | `fix-group.workflow.js` | The workflow that ran each group: an author in the lane, then a security reviewer reading a snapshot and a second check that takes each fix away to see its test fail, both at once, then follow-up fixes for what they block and a second reading. |
 | `dependency-review.workflow.js` | The review of the dependency work nobody had read (the portal update, the refresh's code and lock file, the compiler pin), with a second reader for each blocking finding. |
+| `advisory-update.workflow.js` | The workflow that answered the three advisories of 2026-12-06/07 against serde_json: the advisories and the releases verified against their sources, the update, a supply-chain review and a second reader. |
+| `integration-review.workflow.js` | The integration security review of 2026-12-08: one reviewer per theme where separately reviewed groups meet, and a second reader for every finding of medium severity or higher. It ran twice, on snapshots of `main`. |
+| `docs-pass.workflow.js`, `docs-pass-b.workflow.js`, `release-docs.workflow.js` | The workflows that brought the documents up to date after each batch of merges (one writer, two readers who try to refute what was written, corrections) and that wrote the release documents of `v0.1.0-slice.3` (three readers, one of them following the instructions as the tester would). |
+| `release-checks.workflow.js` | The checks between `cargo xtask dist` and the tag (the zips and their smoke tests, the live checks with the release's own binary, the upgrade check), with a reader who compares every reported line with the transcripts. |
 
 These files name the build machine's paths (`/home/mx/Tornect/target/tmp/briefs/`, the lane
 worktrees under `target/wt/`, the wrappers in `target/tools/`): none of that exists in a clone.
-What the agents returned is in `../results/second-round.json` and `../results/dependency-review.json`.
+What the agents returned is in `../results/second-round.json`, `../results/dependency-review.json` and `../results/integration-review.json`.

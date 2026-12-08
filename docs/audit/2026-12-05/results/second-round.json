@@ -6023,6 +6023,643 @@
     "Apply the doc_changes_needed rows (VERIFICATION.md OPEN banner row and the two NEEDS-DEVICE edits; audit README rows) before tagging; keep premortem-e2e-5 open until r2-host-cli item 6 lands.",
     "Operator decision on extending words::QUOTATION_MARKS with the double-quote look-alikes (U+201F, U+2033, U+02BA, U+02DD, U+3003); check what the embedded font draws for each."
    ]
+  },
+  "fix:linux-host-1": {
+   "start": "c7c59d7006188f5be3bf881b743d6127a46df4c1",
+   "head": "5739217c771873085961d59ba9b3e79ef48a152e",
+   "outcomes": [
+    {
+     "id": "capture-input-ffi-2",
+     "outcome": "fixed",
+     "commits": [
+      "22252f78"
+     ],
+     "test": "wayland::portal::tests::{fake_bus_a_locked_screen_is_refused_before_any_portal_call, fake_bus_a_screen_locked_during_the_start_is_told_as_locked, fake_bus_an_unanswered_dialog_is_told_as_not_answered, the_lock_screen_is_asked_without_starting_a_service}; tornect-session tests::a_locked_or_unanswered_host_refuses_with_its_own_reason; viewer every_media_reason_has_its_own_words (codes 1..=10). Failures before the fix: 'true: Ok((Portal { over: false, .. }, Opened { node_id: 42, ... }))'; '2 true: Some(Unavailable(\"the screen-sharing portal did not start the session: Portal request didn't succeed with no information\"))'; 'true: Some(Unavailable(\"nobody answered the screen-sharing dialog within 1 s\"))'. With the session mapping taken out: '9: Refused(2)'. With NO_AUTO_START taken out, the lock-screen test failed on '2.008362899s' (the call waited the whole LOCK_WAIT for a service the bus had started).",
+     "notes": "Reading the code showed that the audit's sketch (match 'inhibited' in the error text) cannot work. xdg-desktop-portal-gnome's handle_create_session turns mutter's 'Session creation inhibited' into response 2 with no text. The code now asks GNOME's org.gnome.ScreenSaver.GetActive instead. It answers true exactly while gnome-shell's shield is up, and the shield switches the shell to unlock-dialog, which turns screencast off (read in gnome-shell screenShield.js and shellDBus.js). On this VM, busctl returned 'b false' from that call.\n\nThe call is made with NO_AUTO_START. The VM has /usr/share/dbus-1/services/org.gnome.ScreenSaver.service (gjs), so a plain call on a bus that lacks the name would start GNOME's helper. The call is bounded by LOCK_WAIT (2 s).\n\nThe check runs before any portal call, so a locked host gets no dialog and no session, and its stored grant is not looked up and survives. After a failed CreateSession or negotiate, or a dialog timeout, the lock is checked again; the error becomes Locked unless the session is already over. The token rules of portal-token are untouched: forget_spent and settle_token run inside negotiate before the error is chosen. The cancel check still comes before SelectDevices, and all earlier token tests stay green (29 portal tests).\n\nNew CaptureError variants Locked and NotAnswered(Duration) are added. CaptureError is #[non_exhaustive]; the VideoSource trait is unchanged.\n\nNew reasons tornect_proto::reason::HOST_LOCKED = 9 and NOT_ANSWERED = 10, mapped in tornect-session host.rs (capture_reason) and worded in viewer.rs media_reason. tor_cmd.rs and ui/ needed no change, because they render through media_reason via ViewerError's Display.\n\nThe published slice.2 viewer (a141b29d) decodes any u16 reason and shows 'the host refused the media stream: unknown reason (reason 9)'. That is graceful but less specific than its old 'screen capture failed'.\n\nOnly a peer whose session was accepted can bind, so only it can receive these reasons; an unpaired or refused peer gets BAD_BIND as before.\n\nThe reviewer's step 3 (the unattended gate refusing with HOST_NOT_READY) is not done. readiness rows() never sets lock_state, and the readiness snapshot is refreshed only every 10 minutes. It would need a fresh LockedHint (or GetActive) reading at the gate, plumbed from tornect-platform::lock into the FSM's readiness check. The capture-level check already refuses before any portal call, but only after SESSION_ACCEPT."
+    },
+    {
+     "id": "platform-linux-ipc-1",
+     "outcome": "fixed",
+     "commits": [
+      "4d8a946a"
+     ],
+     "test": "polkit::tests::the_revocation_names_the_shared_desktops_sessions (FakeLogind; six cases: own tty + display, own wayland equal to display, own x11 different from display, no own session, and two with no graphical session at all). Before (the old rule wrapped): 'assertion `left == right` failed: Some((\"tty\", \"c1\"))  left: Ok([\"c1\"])  right: Ok([\"2\"])'. The ignored live check live_polkit_revocation passed on this VM against the real polkit after the change (it has no dialog).",
+     "notes": "logind::revocation_sessions returns the user's display session plus the process's own session when its Type is x11, wayland or mir, deduplicated. It returns an error when there is no graphical session, so the 'not cleared' notice (POLKIT_NOT_CLEARED) is still shown to the person at the computer.\n\nSystemAuthority no longer stores a session. revoke() and remembered() resolve the sessions at every call and loop over them. connect() checks once so it fails early as before, which keeps host.rs (lane A) untouched. once_per_host still caches only the connection-bearing authority.\n\nThe subjects come only from this process's uid's Display and this process's own session, so no other user's session can be named.\n\nlogind::session_id (the old rule) is now #[cfg(test)]. It is kept only because logind.rs's tests, including lane E's fake-bus test, call it, and the brief forbids touching those tests.\n\nNo test proves that the sessions are resolved again at each start. That is structural: SystemAuthority has no session field. A test of it would need a fake polkit on a bus."
+    },
+    {
+     "id": "platform-linux-ipc-3",
+     "outcome": "fixed",
+     "commits": [
+      "205fd9a6"
+     ],
+     "test": "hotkey::bind_wait_tests::an_unanswered_bind_ends_as_not_bound (paused tokio time; a module of its own placed directly after the Linux binding, as the brief asks). Before: 'the bind still waited after twice 60s'.",
+     "notes": "Creating the GlobalShortcuts session and BindShortcuts each wait at most BIND_WAIT (60 s). On a timeout the portal session is closed (bounded to 2 s, which takes the dialog down) and portal_state(Err) sets the key to Unavailable. The terminal host then prints its existing 'warning: the panic key is not bound' line, and the readiness row reads unavailable.\n\napps/tornect/src/host.rs (start_panic_key) gets one eprintln, only on Linux and only for the terminal host: 'asking the desktop to let Tornect watch the panic key <chord>; if it shows a dialog, answer it there: until then the key does nothing'.\n\nThe Windows half of hotkey.rs is untouched; winlint is green.\n\nNo GlobalShortcuts interface was added to the fake portal. bind_here uses ashpd's process-wide session-bus connection, so the fake bus cannot be injected without a new seam."
+    },
+    {
+     "id": "reauth-error-cut-mid-word",
+     "outcome": "fixed",
+     "commits": [
+      "007ebb12",
+      "5739217c"
+     ],
+     "test": "reauth::tests::the_missing_policy_instruction_survives_the_ipc_cap (GuardError::ReauthFailed(call_error(\"org.tornect.autostart\", ...)) through IpcResponse::fail). Before: 'the detail was cut  left: \"re-authentication: re-authentication unavailable: polkit action `org.tornect.autostart` is not registered on this host — install ... into /usr/share/polkit-1/actions/ and re\"'. Also unattended::ipc::tests::a_cut_detail_ends_at_a_word_with_an_ellipsis; before, the detail ended '... copy the policy ' with no ellipsis.",
+     "notes": "The message is now 'polkit action `<id>` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit'. With the guard's 50-character prefix and the longest shipped action id it is 249 characters, under the 256 cap. polkit's own text now goes to a DEBUG line.\n\nIpcResponse::fail (ipc.rs, the only function changed there) cuts an over-long detail at the last word that fits and appends '…', staying within MAX_STRING. The existing é×300 test still yields exactly MAX_STRING characters.\n\nThe gate's live call printed: 'polkit reported: polkit action `org.tornect.grant` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit'.\n\n5739217c moved the two new log lines from INFO to DEBUG. My first whole-suite run failed on them in telemetry::tests::every_info_line_of_ours_names_nobody: 'reauth.rs: field `polkit` in info!(polkit = %text, ...)' and 'reauth.rs: field `bus` in info!(bus = %text, ...)'."
+    },
+    {
+     "id": "linux-host-1-note-a",
+     "outcome": "fixed",
+     "commits": [
+      "bc366af9"
+     ],
+     "test": "reauth::tests::the_gate_tells_polkits_answer_from_no_connection. Before (the old rule): 'system D-Bus unavailable: I/O error: Connection refused (os error 111)', i.e. the old predicate accepted a failed connection on a machine that has a system bus. an_unregistered_action_is_unavailable_not_denied still passes on this VM (polkit answered 'is not registered').",
+     "notes": "Decision: the machine counts as having a system bus when DBUS_SYSTEM_BUS_ADDRESS is set or /run/dbus/system_bus_socket exists. Then the gate test requires either polkit's 'is not registered' or the bus's own ServiceUnknown/NameHasNoOwner answer. call_error now maps that answer to Unavailable ('polkit is not running on this host: install and start it, then copy org.tornect.policy ...'); before it was Failed, which already failed this test on a machine with a bus and no polkit. On a machine without any system bus, 'system D-Bus unavailable' still passes. So the gate passes without a bus, without polkit, and with polkit."
+    },
+    {
+     "id": "linux-host-1-note-c",
+     "outcome": "fixed",
+     "commits": [
+      "97b8fbf3"
+     ],
+     "test": "wayland::portal::tests::fake_bus_a_close_during_the_start_is_not_missed. Before: 'the desktop's close to be seen: not within 5 s; calls [...]'.",
+     "notes": "Closed is now watched right after CreateSession through a zbus MatchRule stream. The rule uses sender org.freedesktop.portal.Desktop, the session path, interface org.freedesktop.portal.Session and member Closed. A stream of its own was needed because ashpd 0.14.3's receive_closed (edition 2024) borrows the session. The stream is handed over in Started; STEPS goes from 6 to 7.\n\nnegotiate is unchanged: the token is still settled by Start's answer, and a close during the dialog does not shorten the dialog wait. Shortening it would change the token rules, so it was left alone."
+    },
+    {
+     "id": "linux-host-1-note-d",
+     "outcome": "fixed",
+     "commits": [
+      "6909323f"
+     ],
+     "test": "The exact call lists in fake_bus_without_the_switch_no_clipboard_call_is_made and fake_bus_the_clipboard_is_asked_for_between_select_sources_and_start now include persist_mode and multiple. Mutations, each failing that test: set_multiple(true) produced 'ScreenCast.SelectSources ... multiple=Some(true) ...'; PersistMode::DoNot produced 'RemoteDesktop.SelectDevices types=Some(3) persist_mode=Some(0) ...'.",
+     "notes": "The fake now records persist_mode on SelectDevices and multiple and persist_mode on SelectSources. Start grants the device types SelectDevices asked for (not always 3) and returns a restore token only when persist_mode was 1 or 2. The stream carries id, position, size and source_type; pipewire-serial is not sent.\n\nAll existing fake-portal tests stay green with TORNECT_FAKE_BUS=1: 75 passed in wayland::, and the whole suite is green. No GlobalShortcuts interface was added (see platform-linux-ipc-3)."
+    },
+    {
+     "id": "linux-host-1-note-e",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Left alone. ashpd 0.14.3's Proxy::signal (proxy.rs, signal and signal_with_args) drops undecodable bodies with filter_map(|msg| msg.body().deserialize().ok()) before our stream sees them. A warning for an undecodable Activated or ActionInvoked would need a raw zbus subscription beside ashpd's, which is not a few lines where the stream is consumed. This is a known limit for the release notes."
+    },
+    {
+     "id": "linux-host-1-note-f",
+     "outcome": "fixed",
+     "commits": [
+      "9509d96f"
+     ],
+     "test": "wayland::portal::tests::a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare. The test holds TOKEN_FILES as a restored start between its read and its rename, revokes from another thread, renames, then releases. Before (revoke without the lock): 'a revoked grant came back'.",
+     "notes": "New pub fn tornect_capture::wayland::revoke_grant(file) -> io::Result<()>, backed by portal::revoke_token. It deletes the token and its .tmp spare under TOKEN_FILES and returns the first error other than NotFound.\n\nhost::revoke_portal_grants (lane A's file; only its body changed) calls it on 64-bit Linux and keeps remove_file elsewhere. The existing host test revoking_deletes_the_grant_of_either_request still passes. No host-level test of the spare file was added, to stay out of lane A's tests."
+    },
+    {
+     "id": "linux-host-1-note-g",
+     "outcome": "fixed",
+     "commits": [
+      "1b4c603e"
+     ],
+     "test": "Comments only; no test. Checked against the code as it is now: a session over before SelectDevices presents no token, a first-run open is closed at once and keeps nothing, and a restored open gets RESTORE_GRACE of 3 s.",
+     "notes": "Changed the doc comment of SystemBackend::open_source in tornect-session backend.rs, and in tornect-session host.rs the MediaBackend::open_source trait doc and struct EndsTheOpen's doc, using the texts from target/tmp/doc-changes/portal-token.md. Nothing else in those files was changed."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| capture-input-ffi-2: a locked GNOME host and an unanswered screen-sharing dialog reach the viewer as their own reasons, HOST_LOCKED (9) and NOT_ANSWERED (10), not as CAPTURE_FAILED; a locked screen is refused before any portal call, so the desktop shows nothing and the stored grant is kept (fix/slice3-c: 22252f78) | VERIFIED (unit, fake portal on a private dbus-daemon, TORNECT_FAKE_BUS=1) 2026-12-08 the build VM; the GNOME desktop: NEEDS-DEVICE(gnome-wayland), next row | wayland::portal::tests::{fake_bus_a_locked_screen_is_refused_before_any_portal_call (on the old code the open succeeded), fake_bus_a_screen_locked_during_the_start_is_told_as_locked (response 2, and a timed-out dialog; the token is forgotten as for any refused start), fake_bus_an_unanswered_dialog_is_told_as_not_answered, the_lock_screen_is_asked_without_starting_a_service (a bus of its own with a service file whose program leaves a mark; without NO_AUTO_START the call waited 2.008 s)}; tornect-session tests::a_locked_or_unanswered_host_refuses_with_its_own_reason. The lock is GNOME's org.gnome.ScreenSaver GetActive, which answered 'b false' on this unlocked GNOME 50.1 session. A viewer of v0.1.0-slice.2 shows the new reasons as 'unknown reason (reason 9)' / '(reason 10)'. Whole suite at 5739217c: 3094 passed, 0 failed, 24 ignored |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| capture-input-ffi-2 at the GNOME desktop: a locked host refuses with HOST_LOCKED and keeps its grant | NEEDS-DEVICE(gnome-wayland), not run (needs a person at the screen) | Recipe on the build VM, with a screen-sharing grant already kept in TORNECT_HOME=$PWD/target/tornect-test/ffi2-host (Grant screen sharing in the window first). (1) Run sha256sum target/tornect-test/ffi2-host/state/portal-restore-token and note the hash. (2) Switch to a text console with Ctrl+Alt+F3 (in VMware: Ctrl+Alt+Space, then F3), log in as the same user, and run: export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0; cd to the checkout; TORNECT_HOME=$PWD/target/tornect-test/ffi2-host cargo run -p tornect -- host --capture desktop. (3) Go back to the desktop (Ctrl+Alt+F2 or F1) and lock it with Super+L. (4) From the Windows machine, connect to the host's id; accept on the text console. The viewer must print 'MEDIA FAILED: binding the media stream ...: the host refused the media stream: the host's screen is locked; someone must unlock it at that computer (reason 9)'. The host must log 'screen capture could not start ... the screen is locked; someone must unlock it at the computer before it can be shared'. (5) Unlock the desktop: no portal dialog may be waiting, and the sha256sum from (1) must be unchanged. (6) Connect again: pictures, with no dialog. (7) Unanswered dialog: in a fresh home with no grant, start the host in a desktop terminal, connect and accept, and do not answer GNOME's dialog. After 75 s the viewer must print '... nobody answered the screen-sharing question at the host; someone there must answer it (reason 10)'. |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| platform-linux-ipc-1: the polkit revocation of a Control session names the user's display session, and the host's own session only when it is graphical; it is looked up at every revocation; a host with no graphical session still says 'not cleared' (fix/slice3-c: 4d8a946a) | VERIFIED (unit, FakeLogind) 2026-12-08 the build VM; live_polkit_revocation passed on this VM against the real polkit at 007ebb12; from an SSH or text-console login: NEEDS-DEVICE(gnome-wayland) | polkit::tests::the_revocation_names_the_shared_desktops_sessions (on the old rule: left Ok([\"c1\"]) right Ok([\"2\"]) for a tty own session). Recipe: at the GNOME desktop, run pkexec true in a desktop terminal, enter the password, and choose 'remember' where offered (auth_admin_keep). Within 5 min, from Ctrl+Alt+F3 (same user, same environment as in the capture-input-ffi-2 recipe), run cargo test --workspace -- --ignored live_polkit_revocation --nocapture. It must pass. Back at the desktop, pkexec true must ask for the password again. |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| platform-linux-ipc-3: binding the panic key through the GlobalShortcuts portal waits at most 60 s, then the key reads as not bound and the terminal host prints its warning; the Linux terminal host says at start that it is asking (fix/slice3-c: 205fd9a6) | VERIFIED (unit, paused time) 2026-12-08 the build VM; the GNOME dialog: NEEDS-DEVICE(gnome-wayland) | hotkey::bind_wait_tests::an_unanswered_bind_ends_as_not_bound (before: 'the bind still waited after twice 60s'). Recipe: in a home whose panic-key shortcut GNOME has never been asked about (or after removing Tornect's entry in Settings > Keyboard > Keyboard Shortcuts > Applications), start TORNECT_HOME=$PWD/target/tornect-test/ipc3-host cargo run -p tornect -- host. It must print 'asking the desktop to let Tornect watch the panic key Ctrl+Alt+End; if it shows a dialog, answer it there: until then the key does nothing'. Do not answer GNOME's dialog: after 60 s the host must print 'warning: the panic key is not bound: ...' and the dialog must close (if it stays, note it). Restart, answer the dialog with Add: no warning is printed, and Ctrl+Alt+End during a session ends it. |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| The missing-policy re-authentication instruction reaches tornect unattended whole (it read '... and restar (0x0100)' in the upgrade check of 2026-12-05); an IPC detail that is still too long is cut at a word with an ellipsis; a bus without polkit is Unavailable, and the gate's polkit test tells polkit's answer from no connection (fix/slice3-c: 007ebb12, bc366af9, 5739217c) | VERIFIED (unit, and the real polkit of the build VM) 2026-12-08 | reauth::tests::{the_missing_policy_instruction_survives_the_ipc_cap, the_gate_tells_polkits_answer_from_no_connection, an_unregistered_action_is_unavailable_not_denied (printed 'polkit reported: polkit action `org.tornect.grant` is not registered: copy org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) to /usr/share/polkit-1/actions/ and restart polkit')}; unattended::ipc::tests::a_cut_detail_ends_at_a_word_with_an_ellipsis |`"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New row: `| Notes of the security review of the portal update (2026-12-07): the desktop's Session.Closed is watched from CreateSession on (c); the fake portal records persist_mode and multiple, grants only what was asked, returns a token only with persistence and sends GNOME's stream keys (d); Revoke deletes the grant under the token lock, with its .tmp spare (f) (fix/slice3-c: 97b8fbf3, 6909323f, 9509d96f) | VERIFIED (unit, fake portal, TORNECT_FAKE_BUS=1) 2026-12-08 the build VM | wayland::portal::tests::{fake_bus_a_close_during_the_start_is_not_missed (before: 'the desktop's close to be seen: not within 5 s'), a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare (before: 'a revoked grant came back')}; the call lists of fake_bus_without_the_switch_no_clipboard_call_is_made failed under set_multiple(true) and PersistMode::DoNot. Note e (a warning for an undecodable Activated / ActionInvoked) is not done: ashpd 0.14.3 drops such signals inside its own stream. |`"
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md (when it is written: known limitations)",
+     "change": "Add: 'A Linux (GNOME) host must stay unlocked: GNOME shares nothing while its lock screen is up, restore token or not. A viewer of this version is told \"the host's screen is locked; someone must unlock it at that computer\" (reason 9), and the host's grant is kept. For the test, turn off automatic screen lock (Settings > Privacy & Security > Screen Lock). A viewer of v0.1.0-slice.2 shows this reason, and \"nobody answered the screen-sharing question\" (reason 10), as \"unknown reason\".' Also add: 'On Linux, a panic-key or notification-action signal that cannot be decoded is dropped without a warning (ashpd drops it before Tornect sees it).' And: 'The lock check uses GNOME's org.gnome.ScreenSaver; on KDE, wlroots and Hyprland the lock is not detected, and a start on a locked screen fails as the desktop decides (unverified).'"
+    },
+    {
+     "file": "docs/research/wayland.md",
+     "change": "In §7, after the mutter bullet, add: '- Read 2026-12-08: xdg-desktop-portal-gnome's handle_create_session (src/remotedesktop.c) calls mutter's CreateSession and on failure answers response 2 with the error only in its own g_warning, so a client never sees \"Session creation inhibited\". The lock is read instead from org.gnome.ScreenSaver GetActive on the session bus. gnome-shell answers it from screenShield.active, and ScreenShield.activate pushes the unlock-dialog session mode, which has allowScreencast false, so GetActive true means remote access is inhibited. A lightbox fade with the lock off leaves it false. On GNOME 50.1 the name is owned by /usr/bin/gjs -m /usr/share/gnome-shell/org.gnome.ScreenSaver, started at login, and has a service file in /usr/share/dbus-1/services, so Tornect calls it with NO_AUTO_START to avoid launching GNOME's helper on another desktop. On GNOME, org.freedesktop.ScreenSaver refuses GetActive (\"This method is not part of the idle inhibition specification\").'"
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Mark capture-input-ffi-2 as fixed on fix/slice3-c (22252f78), with the live check NEEDS-DEVICE(gnome-wayland). It departs from the verdict's plan: no 'inhibited' text match, because xdg-desktop-portal-gnome never forwards that text; GNOME's org.gnome.ScreenSaver GetActive is used instead, before any portal call. Step 3 (the readiness gate) is not done. Mark platform-linux-ipc-1 fixed (4d8a946a) and platform-linux-ipc-3 fixed (205fd9a6). The upgrade check's cut re-authentication error is fixed (007ebb12, 5739217c)."
+    }
+   ],
+   "behaviour_changes": "Viewer: two new close reasons. HOST_LOCKED (9) reads 'the host's screen is locked; someone must unlock it at that computer'. NOT_ANSWERED (10) reads 'nobody answered the screen-sharing question at the host; someone there must answer it'. A viewer of v0.1.0-slice.2 shows either as 'the host refused the media stream: unknown reason (reason 9)' or '(reason 10)'.\n\nLinux host, capture:\n- Before any portal call it asks org.gnome.ScreenSaver GetActive on the session bus (NO_AUTO_START, at most 2 s).\n- A locked GNOME refuses at once: no dialog, no portal session, and the stored restore token is neither presented nor changed.\n- A start that fails or times out while the lock screen has come up is reported as locked.\n- The desktop's Session.Closed is watched from CreateSession on, so a session the desktop closes during the start is seen as over as soon as the open returns.\n\nTerminal host on Linux:\n- New start-up line on stderr: 'asking the desktop to let Tornect watch the panic key <chord>; if it shows a dialog, answer it there: until then the key does nothing'.\n- An unanswered GlobalShortcuts dialog is closed after 60 s, and the existing 'warning: the panic key is not bound ...' line follows (the readiness row then says unavailable).\n\npolkit revocation during a Control session: it now revokes in the user's display session, plus the host's own session if that is graphical (before, a host started from SSH or a TTY revoked in its tty session). The sessions are resolved at every revocation and count.\n\ntornect unattended:\n- The missing-policy refusal now reads 'polkit action `<id>` is not registered: copy org.tornect.policy (...) to /usr/share/polkit-1/actions/ and restart polkit', whole. polkit's own text moved to a DEBUG log line.\n- A system bus without polkit now gives Unavailable ('polkit is not running on this host: ...') instead of Failed; the IPC code G_REAUTH_FAILED is unchanged.\n- Any IPC error detail over 256 characters is cut at a word and ends with '…'.\n\nRevoke (window button and host::revoke_portal_grants): also deletes portal-restore-token*.tmp, and waits for the capture crate's token lock.\n\nOn disk: no new files or formats. On the wire: only the two new reason values in the existing u16 field.",
+   "checks": [
+    {
+     "command": "git status --porcelain (at start)",
+     "result": "clean; START c7c59d70"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>' (after the first commit)",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    },
+    {
+     "command": "TORNECT_FAKE_BUS=1 cg test --workspace --no-fail-fast (whole suite at 6909323f)",
+     "result": "FAILED: 3093 passed, 1 failed, 24 ignored. The one failure was my own: telemetry::tests::every_info_line_of_ours_names_nobody: 'reauth.rs: field `polkit` in info!(polkit = %text, \"a polkit action is not registered\")' and 'reauth.rs: field `bus` in info!(bus = %text, ...)'. Fixed in 5739217c."
+    },
+    {
+     "command": "TORNECT_FAKE_BUS=1 cg test --workspace --no-fail-fast (whole suite at 5739217c, log target/tmp/logs/linux-host-1-full2.log)",
+     "result": "exit-full 0; sumtests: 3094 passed, 0 failed, 24 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps (at 6909323f; 5739217c only changes two tracing levels)",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 20s; Generated .../doc/tornect/index.html and 11 other files; exit-doc 0"
+    },
+    {
+     "command": "winlint (at 6909323f)",
+     "result": "Checking tornect v0.1.0 ... Finished `dev` profile [optimized] target(s) in 2m 00s; exit-winlint 0"
+    },
+    {
+     "command": "cg clippy --workspace --all-targets -- -D warnings and cg fmt --all -- --check (before the commits; the pre-commit hook ran both again for every commit)",
+     "result": "clippy 0, fmt 0; every commit's hook passed (git commit exit 0)"
+    },
+    {
+     "command": "cg test --workspace -- --ignored live_polkit_revocation --nocapture (real polkit, no dialog)",
+     "result": "test polkit::tests::live_polkit_revocation ... ok; 1 passed"
+    },
+    {
+     "command": "cg test --workspace -- an_unregistered_action_is_unavailable --nocapture (the gate's real-polkit test)",
+     "result": "polkit reported: polkit action `org.tornect.grant` is not registered: copy org.tornect.policy (...) to /usr/share/polkit-1/actions/ and restart polkit; 1 passed"
+    },
+    {
+     "command": "busctl --user call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive (this GNOME session, unlocked)",
+     "result": "b false; org.freedesktop.ScreenSaver GetActive: 'Call failed: This method is not part of the idle inhibition specification'; gnome-shell --version: GNOME Shell 50.1; XDG_SESSION_TYPE=wayland"
+    },
+    {
+     "command": "TORNECT_FAKE_BUS=1 cg test --workspace -- wayland::portal::tests (after notes c, d, f)",
+     "result": "75 passed, 0 failed, 3 ignored in tornect-capture wayland::"
+    },
+    {
+     "command": "Mutations (each fix taken out again)",
+     "result": "capture_reason mapping removed: '9: Refused(2)'; NO_AUTO_START replaced by MethodFlags::empty(): failed at '2.008362899s'; set_multiple(true): 'multiple=Some(true)'; PersistMode::DoNot: 'persist_mode=Some(0)'. All restored afterwards (cmp against the saved fixed file: same)."
+    }
+   ],
+   "open_items": [
+    "Not mine (lane E, linux-host-2): item 5 (the three tests that fail under load) and note b (the logind fake-bus test that is #[ignore]d).",
+    "logind::session_id (the old polkit rule) is now #[cfg(test)], kept only because logind.rs's tests call it: polkit_names_the_processs_own_session_else_the_display_session and lane E's fake_bus_the_lookups_and_the_hint_through_a_real_bus. After the merge, retarget those assertions to revocation_sessions (own tty session plus display '31' should give [\"31\"]) or remove session_id together with them.",
+    "capture-input-ffi-2 step 3 is not done. To make the unattended gate refuse with HOST_NOT_READY (cause 3) before SESSION_ACCEPT, the FSM's readiness check needs a fresh reading of the lock at decision time (tornect-platform::lock's LockedHint for the desktop session, or GetActive), not the snapshot that is refreshed every 10 minutes.",
+    "Note e is not done (see its outcome); it goes in the release notes as a known limit.",
+    "There is no GlobalShortcuts interface in the fake portal, so no Activated signal is decoded over a bus in any test. bind_here uses ashpd's process-wide session connection and would need an injectable bus first.",
+    "Note c keeps the dialog wait as it was: a real portal that closes the session during Start still leaves negotiate waiting up to dialog_wait (75 s) before it fails, because shortening that wait would change the token rules.",
+    "No host-level test was added for the spare-file removal in host::revoke_portal_grants (lane A's file). The capture-level test covers revoke_token, but taking the call out of host.rs would not be caught.",
+    "These need a person at the screen and were not run: the live GNOME behaviour of a locked host (refused before any dialog, grant kept), whether gnome-shell shows the GlobalShortcuts dialog and whether closing the portal session after 60 s takes it down, and the revocation from an SSH or TTY login. Each has a NEEDS-DEVICE(gnome-wayland) recipe in doc_changes_needed. KDE, wlroots and Hyprland lock behaviour is unverified: org.gnome.ScreenSaver is absent there, so the start proceeds and the portal decides."
+   ]
+  },
+  "review:linux-host-1": {
+   "verdict": "One blocking finding: the beta cannot ship with the release-note text and research note as proposed. The code is not the problem; one wrong premise about GNOME is. The rest of the group holds: every \"fixed\" claim matches the code, except the polkit claim covered in nonblocking item 2. Read statically from a snapshot at 5739217c; nothing was built or run. I did not read lane E's logind tests, the tests of clip.rs, or how ashpd 0.14.3 itself handles closing a session or a request.\n\nChecklist:\n1. Consent gating: PASS. Capture still opens only after a verified bind: MediaHost::run is reached only after claim()/BAD_BIND (session host.rs:905-929, 1013-1033). The lock check sits inside Portal::open (portal.rs:758).\n2. Envelope: PASS / N/A. No envelope change. tornect-proto at a141b29d decodes any u16 reason, and media_reason has a `_ => \"unknown reason\"` arm, so a slice.2 viewer reads \"unknown reason (reason 9)\".\n3. Pairing: N/A.\n4. Unattended: N/A for the code in range. The gate's lock step (§B.8.14 cause 3) is still not done (nonblocking item 4).\n5. Key material: PASS. revoke_token deletes the token and its .tmp under TOKEN_FILES (portal.rs:1383-1395). No token or path is logged, and the io::Error text carries no path.\n6. Transport: N/A.\n7. Unsafe: N/A. No unsafe was added.\n8. Abuse/UX: PASS with notes. The panic-key bind is bounded and \"not bound\" is told (hotkey.rs:332-364, host.rs:366-378). Nobody can reach HOST_LOCKED or NOT_ANSWERED without an accepted session. No new INFO, WARN or ERROR line; the one new eprintln prints once per process.\n9. Fuzz: N/A. No parser changed. IpcResponse::fail is encoder-side only, and the ipc fuzz target never calls it (a check is requested).\n10. Dependencies: PASS. No Cargo or DEPENDENCIES change in range.\n11. §B.8.16, run because reauth.rs and unattended/ipc.rs changed:\n- Mutation guard / fresh re-auth: PASS. call_error only remaps Failed to Unavailable for ServiceUnknown/NameHasNoOwner. Both still refuse as GuardError::ReauthFailed (G_REAUTH_FAILED, guard.rs:938), and nothing branches on the variant.\n- Logs, no secrets: PASS. polkit's text went to DEBUG (reauth.rs:571, 582).\n- Indicator / panic / block window: PASS with a note. The bind is bounded and disclosed, but a late answer no longer binds (nonblocking item 3).\n- SessionAccept/PolicyReceipt, charge/fsync, OPAQUE identifiers, client, strict alternation, store, fallback build: N/A.",
+   "blocking": [
+    {
+     "title": "GNOME's lock screen also comes up after the idle blank with automatic lock off, so the proposed release-note workaround does not work and the research note is wrong",
+     "file": "proposed packaging/release/NOTES-v0.1.0-slice.3.md and docs/research/wayland.md texts (doc_changes_needed); wording in crates/tornect-session/src/viewer.rs media_reason (line 869) and crates/tornect-capture/src/lib.rs CaptureError::Locked",
+     "detail": "Severity medium. capture-input-ffi-2 is a beta blocker about exactly this test: an idle Linux VM viewed from Windows. The mitigation proposed for it is the release-note line 'For the test, turn off automatic screen lock (Settings > Privacy & Security > Screen Lock)', and the research note adds 'A lightbox fade with the lock off leaves it false'.\n\nThe gnome-shell sources contradict both (main, read today):\n- In screenShield.js, _onStatusChanged(IDLE) uses LOCK_ENABLED_KEY only to schedule lock(). It always calls _activateFade(this._longLightbox, …).\n- _onLongLightbox calls activate(false) without looking at the lock setting.\n- activate() pushes the 'unlock-dialog' mode, and _resetLockScreen ends in _setActive(true), so GetActive answers true.\n- 'unlock-dialog' has no parentMode, so it inherits allowScreencast: false from 'restrictive' (sessionMode.js).\n- main.js _sessionUpdated then calls inhibit_remote_access().\n\nScenario:\n1. The tester follows the note and turns off Screen Lock, leaving Screen Blank at its default of 5 minutes (org.gnome.desktop.session idle-delay 300).\n2. They leave the VM and connect from Windows more than 5 minutes later.\n3. GetActive answers true and Portal::open refuses with CaptureError::Locked (portal.rs:758).\n4. The viewer prints 'the host's screen is locked; someone must unlock it at that computer (reason 9)'. The tester believes they turned the lock off.\n5. Without the pre-check the outcome would be the same refusal, since mutter refuses while inhibited. So the code is right, but the documented workaround guarantees the same failure the finding was meant to make diagnosable.",
+     "fix": "I would accept all of the following:\n(1) The release note says the GNOME host must neither lock nor blank. Set Settings > Power > Screen Blank to Never and turn Automatic Screen Lock off, or run `gsettings set org.gnome.desktop.session idle-delay 0` and `gsettings set org.gnome.desktop.screensaver lock-enabled false`.\n(2) Replace the research-note sentence: GetActive becomes true when the idle fade completes, whether or not the lock is on. Only gsd-power's dim, and the fade before it completes, leave it false. Once someone touches the host, an unlocked shield goes away without a password.\n(3) Add a step to the capture-input-ffi-2 NEEDS-DEVICE recipe: lock off, Screen Blank at 1 min, wait 2 min. `busctl --user call --auto-start=no org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive` must print 'b true', and the viewer must get reason 9.\n(4) Recommended: reword HOST_LOCKED and CaptureError::Locked to 'locked or asleep (blanked); someone must wake or unlock it at that computer', and update the 'unlock it' substring in tests.rs a_locked_or_unanswered_host_refuses_with_its_own_reason."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "platform-linux-ipc-1: the host's own tty session is no longer revoked",
+     "detail": "logind.rs:186-214 (revocation_sessions) keeps the process's own session only when its Type is graphical. Before the change, a host started from SSH revoked its own tty session. That session can hold an approval a remote controller can reach.\n\nScenario: the owner starts tmux over SSH (so its processes are in the tty session), attaches it from a GNOME Terminal on the desktop, and runs pkexec there. auth_admin_keep is then remembered under the tty session. A Control session's controller types in that pane and reuses the approval, which is no longer revoked.\n\nThis is narrow, and revoking more costs nothing: it only asks for a password again. Fix: add the own session whatever its Type, together with the display session, deduplicated."
+    },
+    {
+     "title": "platform-linux-ipc-1: 'no graphical session ⇒ not cleared' does not hold against real logind",
+     "detail": "In systemd logind-user.c (read today), elect_display_filter does not check the session type, and type_ranks gives TTY -2. So a user whose only sessions are SSH or text-console has a tty session as User.Display, not (\"\", \"/\").\n\nA host started from SSH always has such a session. The test case at polkit.rs:555 (own tty 'c1' with Display ('', '/')) therefore models a state logind never produces. In reality revocation_sessions returns Ok([\"c1\"]), the revoke succeeds, and POLKIT_NOT_CLEARED is not told. That matches the old behaviour, and in that case no desktop can be driven, so it is harmless.\n\nThe doc comment (logind.rs:181-184), the commit message and the proposed VERIFICATION row all claim otherwise. Fix either the claim or the code, by also requiring the Display session's Type to be graphical. Correct the test case to give Display = the tty session."
+    },
+    {
+     "title": "platform-linux-ipc-3: after the 60 s limit the key stays unbound for the host's life, and the test cannot catch bind_here losing its bound",
+     "detail": "start_panic_key binds once per process (host.rs:187, 372), and there is no retry. Before the change, a dialog answered after several minutes still bound the key. Now, for example with a window host autostarted at login whose dialog nobody answers within 60 s, the key stays Unavailable until restart. On the window host this is shown only in the readiness row.\n\nThis is disclosed, so §B.6 holds, but availability is lower than before. Suggest re-binding when a Control session starts while the state is Unavailable.\n\nan_unanswered_bind_ends_as_not_bound tests only the `within` helper (hotkey.rs:418-431). Removing `within(...)` from bind_here would leave every test green."
+    },
+    {
+     "title": "capture-input-ffi-2: the unattended gate still accepts a locked GNOME host",
+     "detail": "readiness rows() never sets lock_state, so host_not_ready_cause() never returns 3. A grant holder passes PAKE and gets SESSION_ACCEPT, and is refused only at the bind with HOST_LOCKED. PLAN §B.8 (line 191, HOST_NOT_READY{locked}) and §B.8.14 want the refusal before the accept.\n\nThe gap is older than this group, and the author documented it. Plumb a fresh reading at decision time (GetActive, or LockedHint of desktop_session) into the FSM's readiness check."
+    },
+    {
+     "title": "The bind-wait budget does not count the new lock checks",
+     "detail": "Portal::open now asks GetActive before the start (up to 2 s) and again after a failure (up to 2 s), and adds watch_closed (up to STEP_WAIT). The const assertion of M1-107 (session host.rs:141-145) still checks only OPEN_DIALOG_WAIT + FIRST_FRAME_DEADLINE < MEDIA_BIND_WAIT, which leaves 5 s of spare.\n\nIn the normal case these steps take milliseconds. With a slow gnome-shell, a dialog answered at second 74 can now miss the viewer's 90 s. Count LOCK_WAIT in the assertion, or write down that it is not counted."
+    },
+    {
+     "title": "It is unverified that org.gnome.ScreenSaver is running before anyone calls it",
+     "detail": "The fix calls GetActive with NO_AUTO_START. On GNOME 50, gnome-shell itself owns org.gnome.Shell.ScreenShield (shellDBus.js); org.gnome.ScreenSaver is a separate gjs proxy with a service file.\n\nThe author's evidence is `busctl --user call`, which auto-starts by default, so it does not show that the proxy is up at login. A search shows gnome-session calling StartServiceByName for it, which suggests it is. If it were not, the pre-check would quietly return None and the old behaviour would come back: no security loss, but the fix would do nothing."
+    },
+    {
+     "title": "Note f: the Revoke test can pass without its fix on a loaded machine",
+     "detail": "a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare (portal.rs:1809-1830) waits 300 ms for the revoke thread to reach the lock instead of syncing with it. If that thread first runs after the lock is released, a revoke without the lock deletes the file last, and the test passes.\n\nUse a sync point, for example a channel the thread signals just before revoke_token, then assert try_lock contention. The call in host.rs (host::revoke_portal_grants) is not tested at all, as the author says."
+    },
+    {
+     "title": "IpcResponse::fail: cutting at a word can drop almost the whole detail",
+     "detail": "ipc.rs:202-219 cuts at the last whitespace. A long detail whose only early space is near the start, such as 're-authentication: <250-char token or path>', becomes 're-authentication:…'.\n\nCut hard when the last space is more than about 40 characters from the limit. Add a proptest over arbitrary strings: at most MAX_STRING chars, encode_response succeeds, and the result round-trips."
+    },
+    {
+     "title": "The host describes its own refusal with the viewer's sentence",
+     "detail": "describe_media_end (apps/tornect/src/host.rs:1653-1660) uses media_reason. The host's own terminal and window therefore say 'screen sharing did not start: the host's screen is locked; someone must unlock it at that computer' about the same machine. This is cosmetic.\n\nThe NEEDS-DEVICE recipe also expects host text ('the screen is locked; someone must unlock it at the computer...') that appears only in the tracing WARN line, not in the line a person sees."
+    },
+    {
+     "title": "watch_closed relies on dbus-daemon to filter the sender",
+     "detail": "zbus 6.6.0's MatchRule::matches does not check a well-known sender locally (match_rule/mod.rs:224-249: 'We can't match against a well-known name'). So the Closed stream (portal.rs:816-853) depends only on the daemon routing by the name's owner. ashpd's proxy streams filtered by the resolved unique name.\n\nOnly a same-user process could forge a Closed, and only if another rule on this connection routes it, so the effect at most ends a session. Optional fix: resolve the owner with GetNameOwner and use the unique name as the sender."
+    }
+   ],
+   "requested_checks": [
+    "GNOME desktop (needs a person at the screen; it backs the blocking finding): set Screen Lock off and Settings > Power > Screen Blank to 1 min, then wait 2 min idle. From SSH run `busctl --user call --auto-start=no org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive`; expect 'b true'. Connect from the viewer; expect reason 9. Move the mouse at the host: GetActive must return 'b false' with no password asked.",
+    "In a fresh GNOME login, before anything calls it: run `busctl --user list | grep -i ScreenSaver` and `ps -o lstart,cmd -C gjs`, compare the start time with the login time, then run `busctl --user call --auto-start=no org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive`. This proves the NO_AUTO_START pre-check gets an answer on a real session.",
+    "From an SSH login with no graphical session (GDM greeter showing): run `busctl get-property org.freedesktop.login1 /org/freedesktop/login1/user/_$(id -u) org.freedesktop.login1.User Display`. Expect the tty session, not (\"\",\"/\"). Then run live_polkit_revocation and record whether it reports a session or the 'no graphical session' error.",
+    "Mutation: replace `within(BIND_WAIT, …)` in hotkey.rs bind_here with a plain await and run the tornect-platform tests. Expect nothing to fail, which documents the gap.",
+    "Mutation under load: remove `let _held = token_files();` from portal::revoke_token, run a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare 20 times with all 16 cores busy (e.g. `stress-ng -c 16`), and report how often it still passes.",
+    "TORNECT_FAKE_BUS=1 cargo test -p tornect-capture wayland::portal 10 times in a row with RUST_TEST_THREADS=16. The global TOKEN_FILES hold of 300 ms and the timing of the_lock_screen_is_asked_without_starting_a_service may flake.",
+    "Add and run a proptest (or a short fuzz) for IpcResponse::fail over arbitrary Unicode strings: at most MAX_STRING chars, encode_response is Ok, and decode_response round-trips. Also run `cargo +nightly fuzz run ipc -- -max_total_time=600` as a sanity check.",
+    "cargo deny check (no dependency change in range; confirm it is clean).",
+    "Polkit tmux case on GNOME: start tmux over SSH, attach it from a desktop GNOME Terminal, run `pkexec true` there and choose remember. Start a Control session from a host launched over SSH, then run `pkexec true` again in that pane and record whether it asks for the password (before the change: asked; now: expected not to ask)."
+   ]
+  },
+  "refute:linux-host-1": {
+   "verdict": "The author's two claims do not fully hold. There are three blocking findings.\n\n(1) 97b8fbf3 is a regression. The new Closed watch is a zbus MatchRule stream with a well-known sender name, and zbus does not check that name locally (match_rule/mod.rs: `BusName::WellKnown(_) => ()`). Any peer on the session bus can send a unicast Closed to the host's connection and end its screen-sharing session. The pre-fix ashpd subscription ignored such a signal. A hostile test proves it both ways.\n\n(2) 205fd9a6: the only test covers the `within` helper. With bind_here put back to its old, unbounded form, that test stays green.\n\n(3) 9509d96f: with host::revoke_portal_grants put back to a plain remove_file (no lock, no spare file), the host test stays green. The capture-level revoke_token is properly covered.\n\nEverything else holds:\n- Every other fix fails its own test, in its own assertion, when taken out.\n- All 19 named tests passed in 3 of 3 runs.\n- At exactly 5739217c: the whole suite has 3094 passed, 0 failed, 24 ignored; doc and the Windows lint exit 0.\n- No other test broke.\n\nThe tree is clean at 5739217c.",
+   "commits": [
+    {
+     "commit": "22252f78",
+     "tests": "wayland::portal::tests::{fake_bus_a_locked_screen_is_refused_before_any_portal_call, fake_bus_a_screen_locked_during_the_start_is_told_as_locked, fake_bus_an_unanswered_dialog_is_told_as_not_answered, the_lock_screen_is_asked_without_starting_a_service}; tornect-session tests::a_locked_or_unanswered_host_refuses_with_its_own_reason; viewer::tests::every_media_reason_has_its_own_words",
+     "passes_with_fix": "3 of 3 runs, all 6 ok (logs target/tmp/logs/linux-host-1-qa-named-{1,2,3}.log, 19 passed each)",
+     "fails_without_fix": "yes",
+     "evidence": "Each part was taken out by hand (log linux-host-1-qa-mutA.log):\n- Pre-check off: 'true: Ok((Portal { over: false, .. }, Opened { node_id: 42, ...}))' at portal.rs:2375.\n- told() off: '2 true: Some(Unavailable(\"the screen-sharing portal did not start the session: Portal request didn't succeed with no information\"))'.\n- NotAnswered back to the old text: 'true: Some(Unavailable(\"nobody answered the screen-sharing dialog within 1 s\"))'.\n- MethodFlags::empty() in place of NO_AUTO_START: '2.007060647s'.\n- capture_reason always CAPTURE_FAILED: '9: Refused(2)'.\n- Viewer arms removed: 'assertion `left != right` failed: reason 9 left: \"unknown reason\"'.",
+     "notes": "Two parts are not covered. Bypassing told() on the CreateSession-failure path, or dropping its `over` guard, left all 82 wayland:: tests green (linux-host-1-qa-mutB.log). The fake portal cannot fail CreateSession. I wrote a throw-away test for the `over` guard (passes at HEAD; text in nonblocking). The test needs dbus-daemon, which is on this VM's PATH; it ran with TORNECT_FAKE_BUS=1."
+    },
+    {
+     "commit": "4d8a946a",
+     "tests": "polkit::tests::the_revocation_names_the_shared_desktops_sessions",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "With revocation_sessions' body replaced by the old session_id rule wrapped in a Vec: 'assertion `left == right` failed: Some((\"tty\", \"c1\"))  left: Ok([\"c1\"])  right: Ok([\"2\"])' at polkit.rs:561.",
+     "notes": "The test does not show that the sessions are looked up again at each revocation. That is structural: SystemAuthority no longer has a session field. live_polkit_revocation was not run by me."
+    },
+    {
+     "commit": "205fd9a6",
+     "tests": "hotkey::bind_wait_tests::an_unanswered_bind_ends_as_not_bound",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "no",
+     "evidence": "With `within` stubbed to `bound.await`, the test fails: 'the bind still waited after twice 60s' (hotkey.rs:419).\n\nWith only the bind_here hunk of 205fd9a6 reversed (git apply -R of /home/mx/Tornect/target/tmp/linux-host-1-qa/hotkey-bindhere.patch), so the portal calls are unbounded again and `within` is kept, the test still passes: 'test hotkey::bind_wait_tests::an_unanswered_bind_ends_as_not_bound ... ok' (linux-host-1-qa-mutB.log).",
+     "notes": "Only the timeout helper is tested. The fix itself is the wiring in bind_here: both portal waits are bounded, and the session is closed on timeout. Nothing tests it. The eprintln in apps/tornect/src/host.rs is not tested either."
+    },
+    {
+     "commit": "007ebb12",
+     "tests": "reauth::tests::the_missing_policy_instruction_survives_the_ipc_cap; unattended::ipc::tests::a_cut_detail_ends_at_a_word_with_an_ellipsis",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Old message restored: 'the detail was cut  left: \"re-authentication: re-authentication unavailable: polkit action `org.tornect.autostart` is not registered on this host — install ... into /usr/share/polkit-1/actions/ and re\"'.\n\nOld IpcResponse::fail cut restored: a_cut_detail panicked at ipc.rs:1881 with a detail ending 'copy the policy ' and no ellipsis.",
+     "notes": "bounds_are_enforced (the é×300 case) stays green. A hostile case shows the word cut can drop nearly the whole detail (see nonblocking)."
+    },
+    {
+     "commit": "1b4c603e",
+     "tests": "none (comments only)",
+     "passes_with_fix": "n/a",
+     "fails_without_fix": "not-product-code",
+     "evidence": "The diff changes only doc comments in tornect-session backend.rs and host.rs.",
+     "notes": "I checked the texts against the code: RESTORE_GRACE is 3 s, and the cancel check comes before SelectDevices."
+    },
+    {
+     "commit": "bc366af9",
+     "tests": "reauth::tests::the_gate_tells_polkits_answer_from_no_connection; reauth::tests::an_unregistered_action_is_unavailable_not_denied",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "ServiceUnknown/NameHasNoOwner branch disabled: 'a bus without polkit must read as Unavailable, got Failed(\"org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.PolicyKit1 was not provided by any .service files\")' (reauth.rs:1057).",
+     "notes": "I also ran the gate test, with no code change, against a private system-type dbus-daemon that has no polkit (DBUS_SYSTEM_BUS_ADDRESS). It passed: 'polkit reported: polkit is not running on this host: install and start it, ...'. That is the without-polkit case of the brief."
+    },
+    {
+     "commit": "9509d96f",
+     "tests": "wayland::portal::tests::a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare; host::tests::revoking_deletes_the_grant_of_either_request",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "revoke_token without the lock: 'a revoked grant came back' (portal.rs:1825). revoke_token without the spare file: 'a spare grant was left after Revoke' (portal.rs:1828).",
+     "notes": "Only the capture side is covered. With apps/tornect/src/host.rs reversed to the old remove_file loop (patch /home/mx/Tornect/target/tmp/linux-host-1-qa/host-revoke.patch), revoking_deletes_the_grant_of_either_request still passes. Taking the call to revoke_grant out of the Revoke path is not caught (blocking 3)."
+    },
+    {
+     "commit": "97b8fbf3",
+     "tests": "wayland::portal::tests::fake_bus_a_close_during_the_start_is_not_missed",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "Watch moved to after negotiate: 'the desktop's close to be seen: not within 5 s'. Product hunks of 97b8fbf3 reversed: the same assertion failed (linux-host-1-qa-forged-old.log).",
+     "notes": "The fix brings a regression: a forged Closed from any session-bus peer now ends the session (blocking 1)."
+    },
+    {
+     "commit": "6909323f",
+     "tests": "fake_bus_without_the_switch_no_clipboard_call_is_made; fake_bus_the_clipboard_is_asked_for_between_select_sources_and_start",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "not-product-code",
+     "evidence": "fake_bus.rs is #[cfg(test)], so this commit changes only test code. A product mutation of set_multiple(false) to set_multiple(true) failed both tests: '... multiple=Some(true) persist_mode=None' against '... multiple=Some(false) ...'.",
+     "notes": "All 75+ fake-portal tests stay green with the stricter fake."
+    },
+    {
+     "commit": "5739217c",
+     "tests": "telemetry::tests::every_info_line_of_ours_names_nobody",
+     "passes_with_fix": "3 of 3 runs ok",
+     "fails_without_fix": "yes",
+     "evidence": "With both lines back at info!: 'reauth.rs: field `polkit` in info!(polkit = %text, \"a polkit action is not registered\")' and 'reauth.rs: field `bus` in info!(bus = %text, \"polkit is not on the system bus\")' (telemetry.rs:1120).",
+     "notes": ""
+    }
+   ],
+   "blocking": [
+    {
+     "title": "A forged Session.Closed from any session-bus peer now ends the host's capture session (regression of 97b8fbf3)",
+     "file": "crates/tornect-capture/src/wayland/portal.rs (watch_closed)",
+     "detail": "watch_closed uses zbus::MessageStream::for_match_rule with sender(\"org.freedesktop.portal.Desktop\"). zbus 6.6.0 does not check a well-known sender locally (match_rule/mod.rs:249, `BusName::WellKnown(_) => ()`). A unicast signal addressed to the host's connection is delivered regardless of match rules, so it matches on path, interface and member alone.\n\nThrow-away test, run at HEAD: 'QA forged close sent to [\":1.1\"]: over=true' and 'panicked at portal.rs:2748: a peer that is not the portal ended the session'.\n\nThe same test with 97b8fbf3's product hunks reversed (the old ashpd receive_closed after Start): 'QA forged close sent to [\":1.1\"]: over=false ... ok'.\n\nImpact is low but real. A same-user program on the session bus can end any screen-sharing session at will. The effect fails safe (sharing stops), and it is new in this range.\n\nThe test, to keep, inside portal.rs `mod tests`:\n\n```\n#[test]\nfn fake_bus_a_forged_close_from_another_peer_is_ignored() {\n    let Some(bus) = bus_with(Duration::ZERO, 0) else { return; };\n    let (portal, opened) = Portal::open(bus_setup(&bus, None, false)).unwrap();\n    let session = bus.session();\n    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();\n    let sent = rt.block_on(async {\n        let c = zbus::connection::Builder::address(bus.address.as_str()).build().await.unwrap();\n        let dbus = zbus::fdo::DBusProxy::new(&c).await.unwrap();\n        let me = c.unique_name().unwrap().to_string();\n        let owner = dbus.get_name_owner(\"org.freedesktop.portal.Desktop\".try_into().unwrap()).await.unwrap().to_string();\n        let details: std::collections::HashMap<&str, zbus::Variant<'_>> = std::collections::HashMap::new();\n        let mut sent = Vec::new();\n        for name in dbus.list_names().await.unwrap() {\n            let n = name.to_string();\n            if n.starts_with(':') && n != me && n != owner {\n                c.emit_signal(Some(n.as_str()), session.as_str(), \"org.freedesktop.portal.Session\", \"Closed\", &details).await.unwrap();\n                sent.push(n);\n            }\n        }\n        sent\n    });\n    std::thread::sleep(Duration::from_millis(500));\n    let over = portal.is_over();\n    drop(opened); drop(portal);\n    assert!(!sent.is_empty());\n    assert!(!over, \"a peer that is not the portal ended the session\");\n}\n```",
+     "fix": "Only accept a Closed signal from the portal's unique name. Two ways:\n- Build an owned zbus::Proxy<'static> with destination org.freedesktop.portal.Desktop, the session path (owned) and interface org.freedesktop.portal.Session, and use its receive_signal(\"Closed\"). zbus proxy signal streams check the destination owner's unique name.\n- Or resolve GetNameOwner(org.freedesktop.portal.Desktop) once in watch_closed and filter the stream on msg.header().sender() == that unique name.\n\nKeep fake_bus_a_close_during_the_start_is_not_missed green and add the test above."
+    },
+    {
+     "title": "The panic-key bind's timeout (205fd9a6) has no test that fails without it",
+     "file": "crates/tornect-platform/src/hotkey.rs (bind_here, Linux)",
+     "detail": "an_unanswered_bind_ends_as_not_bound tests only the `within` helper. I reversed only the bind_here hunk of 205fd9a6 (`git apply -R` of /home/mx/Tornect/target/tmp/linux-host-1-qa/hotkey-bindhere.patch). That brings back unbounded CreateSession/BindShortcuts awaits and no session close, and keeps `within`. The test still passed: 'test hotkey::bind_wait_tests::an_unanswered_bind_ends_as_not_bound ... ok' (target/tmp/logs/linux-host-1-qa-mutB.log). The defect the audit named, a portal wait that never ends with nothing said, can come back unseen.",
+     "fix": "Move the sequence into a function over seams and test it under paused time. For example: `async fn bind_steps<S>(open: impl Future<Output=Result<S,String>>, bind: impl FnOnce(&S) -> F, close: impl FnOnce(S) -> C) -> KeyState`. bind_here calls it with the ashpd calls. A test feeds it a pending open and, separately, a pending bind. Both must end Unavailable within BIND_WAIT, and on the pending bind `close` must have been called. Another way is a GlobalShortcuts interface in the fake bus plus an injectable connection. Either is enough if reversing the bind_here hunk fails the test."
+    },
+    {
+     "title": "The owner's Revoke calling revoke_grant (9509d96f, host.rs) is untested; reverting it is not caught",
+     "file": "apps/tornect/src/host.rs (revoke_portal_grants)",
+     "detail": "I reversed 9509d96f's host.rs hunk (patch /home/mx/Tornect/target/tmp/linux-host-1-qa/host-revoke.patch), back to a plain std::fs::remove_file outside TOKEN_FILES that leaves `<token>.tmp`. host::tests::revoking_deletes_the_grant_of_either_request still passed (linux-host-1-qa-mutB.log). The capture-level revoke_token is covered. The path the window's Revoke button actually takes is not: a later edit can drop the lock or the spare-file removal and every test stays green. The author lists this as an open item. The spare file is a bearer grant.",
+     "fix": "In revoking_deletes_the_grant_of_either_request (or a new host test beside it), write `<token>.tmp` beside each of paths.portal_restore_tokens() before the revoke, and assert both the token and its .tmp are gone afterwards. That fails on the reversed hunk. It is a lane-A test file, so coordinate the change with lane A."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "told() on the CreateSession-failure path and its `over` guard are untested",
+     "detail": "Two parts of 22252f78 can be removed with all 82 wayland:: tests still green (linux-host-1-qa-mutB.log): the told() call on CreateSession failure (replaced with `return Err(e)`), and its `over` guard (`over && false`).\n\nThis throw-away test passes at HEAD and is worth keeping in portal.rs tests: \"#[test] fn fake_bus_an_ended_session_on_a_locking_screen_is_told_as_ended() { let Some(bus) = locking_bus(Duration::from_secs(30), 0) else { return; }; let (tx, rx) = watch::channel(false); let mut setup = bus_setup(&bus, None, false); setup.cancel = Some(rx); let open = std::thread::spawn(move || Portal::open(setup).err()); bus.wait_for(\\\"Start\\\", |bus| bus.calls().contains(&\\\"RemoteDesktop.Start\\\".to_owned())); bus.lock_screen(true); tx.send(true).unwrap(); let failed = open.join().unwrap(); assert!(matches!(failed, Some(CaptureError::Unavailable(_))), \\\"{failed:?}\\\"); }\". At HEAD it gave: Some(Unavailable(\"the session ended while the screen-sharing dialog was open\")).\n\nThe CreateSession path would need the fake to fail CreateSession."
+    },
+    {
+     "title": "A dialog the person declined is told as 'locked' when the screen locks right after",
+     "detail": "Throw-away test: locking_bus(2 s, response 1); lock after Start was called. Result: 'QA declined-then-locked: Some(Locked)'. told() turns any failed start into Locked whenever GetActive is true afterwards, including a refusal by the person at the dialog. The viewer then reads 'someone must unlock it' rather than a refusal. The token rules are not affected. A possible refinement: keep ResponseError::Cancelled (declined) as it is in told()."
+    },
+    {
+     "title": "IpcResponse::fail can now drop almost the whole detail",
+     "detail": "Throw-away test: IpcResponse::fail(1, G_PRECONDITION, format!(\"cannot open /{}: No such file or directory\", \"a\".repeat(300))) gave 'QA long token: \"cannot open…\" (12 chars)'. Before 007ebb12 the same detail kept 256 characters, including most of the path. The word cut drops everything after the last space, however far back that is.\n\nOther edge cases held: an ideographic space at the boundary, 400 spaces, 'é ' × 200 and 300 newlines all stay ≤ MAX_STRING and round-trip through encode/decode.\n\nSuggested change: fall back to a mid-word cut (still with '…') when the last space is far back, e.g. more than 32 characters before the cut."
+    },
+    {
+     "title": "revocation_sessions returns a tty session when logind's Display is itself a tty",
+     "detail": "Throw-away FakeLogind test: own session tty 'c1', and User.Display = ('c1', its path), as logind elects for an SSH-only user. Result: 'Ok([\"c1\"])'. The doc comment and the author's claim say 'an error when there is no graphical session'. The display session's own Type is never checked. This is harmless in practice: with no graphical session there is no desktop to share and no desktop program's approval to clear. But the 'not cleared' notice is not shown in that case, contrary to the claim. Also seen: an unreadable own-session Type fails the whole lookup ('logind org.freedesktop.login1.Session.Type: no such property') even when a display session exists. That is conservative, because the notice is then shown."
+    },
+    {
+     "title": "The gate's polkit test fails when DBUS_SYSTEM_BUS_ADDRESS points at nothing",
+     "detail": "With DBUS_SYSTEM_BUS_ADDRESS=unix:path=<nonexistent>: 'unhelpful message: system D-Bus unavailable: failed to connect to ...: No such file or directory (os error 2)', and the test FAILED. A private bus without polkit passed, as did the real bus of this VM. This is by design (the variable claims a bus), but a container or CI image with a stale value would fail the gate. CI's ubuntu-26.04 runner does not set the variable in ci.yml."
+    },
+    {
+     "title": "Coverage limits the author already declared",
+     "detail": "Not checked live, because they need a person at the screen:\n- GNOME's GetActive under a real lock.\n- Whether gnome-shell takes down the GlobalShortcuts dialog when the session is closed.\n- The revocation from SSH or a TTY.\n\nThe Linux eprintln in host.rs has no test. Step 3 of capture-input-ffi-2 (the readiness gate refusing before SESSION_ACCEPT) is not done. Note e is not done (ashpd drops the signals before Tornect sees them). The author's full-suite log (linux-host-1-full2.log) does not record its commit. My own run records it: 5739217c, with a clean status."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd lane-c && git status --porcelain && git rev-parse HEAD (start)",
+     "result": "empty; 5739217c771873085961d59ba9b3e79ef48a152e"
+    },
+    {
+     "command": "TORNECT_FAKE_BUS=1 cg test --workspace -- <19 named tests> (x3)",
+     "result": "19 passed, 0 failed, 0 ignored on each run (target/tmp/logs/linux-host-1-qa-named-{1,2,3}.log)"
+    },
+    {
+     "command": "TORNECT_FAKE_BUS=1 cg test --workspace --no-fail-fast at 5739217c, clean (log target/tmp/logs/linux-host-1-qa-full.log; first line records the HEAD)",
+     "result": "exit-full 0; sumtests: 3094 passed, 0 failed, 24 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps at 5739217c (target/tmp/logs/linux-host-1-qa-doc.log)",
+     "result": "Finished `dev` profile [optimized] target(s) in 50.30s; Generated .../doc/tornect/index.html and 11 other files; exit-doc 0"
+    },
+    {
+     "command": "winlint at 5739217c (target/tmp/logs/linux-host-1-qa-winlint.log)",
+     "result": "Finished `dev` profile [optimized] target(s) in 2.98s; exit-winlint 0"
+    },
+    {
+     "command": "Mutation batch A (one fix taken out per test, product hunks only) + named tests (target/tmp/logs/linux-host-1-qa-mutA.log)",
+     "result": "exit 101; 3 passed, 16 failed. Every one of the 16 failed in its own assertion (see commits). The 3 passes are tests with no mutation aimed at them: revoking_deletes_the_grant_of_either_request, bounds_are_enforced, an_unregistered_action_is_unavailable_not_denied."
+    },
+    {
+     "command": "Mutation batch B (bind_here hunk reversed, host.rs revoke hunk reversed, revoke_token without spare, told() bypassed on CreateSession, over guard off) + wayland:: hotkey:: host revoke tests (target/tmp/logs/linux-host-1-qa-mutB.log)",
+     "result": "exit 101; 82 passed, 1 failed. Only the spare-file assertion failed: 'a spare grant was left after Revoke'. an_unanswered_bind_ends_as_not_bound and revoking_deletes_the_grant_of_either_request passed with their fixes removed."
+    },
+    {
+     "command": "Throw-away hostile tests (7, all deleted afterwards): TORNECT_FAKE_BUS=1 cg test --workspace -- qa_hostile --nocapture (target/tmp/logs/linux-host-1-qa-hostile.log)",
+     "result": "6 passed, 1 failed. The forged Closed ended the session: 'QA forged close sent to [\":1.1\"]: over=true'. Other output: 'QA declined-then-locked: Some(Locked)'; 'QA long token: \"cannot open…\" (12 chars)'; 'QA display is the tty session: Ok([\"c1\"])'."
+    },
+    {
+     "command": "Same forged-close test with 97b8fbf3's product hunks reversed (target/tmp/logs/linux-host-1-qa-forged-old.log)",
+     "result": "'QA forged close sent to [\":1.1\"]: over=false ... ok', so this is a regression of 97b8fbf3. fake_bus_a_close_during_the_start_is_not_missed failed there as expected."
+    },
+    {
+     "command": "DBUS_SYSTEM_BUS_ADDRESS=<private dbus-daemon without polkit> cg test --workspace -- an_unregistered_action_is_unavailable_not_denied --nocapture",
+     "result": "ok; 'polkit reported: polkit is not running on this host: install and start it, then copy org.tornect.policy (polkit/ in the Linux release zip) to /usr/share/polkit-1/actions/'"
+    },
+    {
+     "command": "DBUS_SYSTEM_BUS_ADDRESS=unix:path=<nonexistent> cg test --workspace -- an_unregistered_action_is_unavailable_not_denied --nocapture",
+     "result": "FAILED: 'unhelpful message: system D-Bus unavailable: failed to connect to ...: No such file or directory (os error 2)'"
+    },
+    {
+     "command": "git checkout HEAD -- . ; git status --porcelain ; git rev-parse HEAD (end)",
+     "result": "empty; 5739217c771873085961d59ba9b3e79ef48a152e"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:linux-host-1": {
+   "start": "5739217c771873085961d59ba9b3e79ef48a152e",
+   "head": "cc73a2a88faa7afda25f8cc4f9fdaf75c68ab4ce",
+   "outcomes": [
+    {
+     "id": "GNOME's lock screen also comes up after the idle blank with automatic lock off, so the proposed release-note workaround does not work and the research note is wrong",
+     "outcome": "fixed",
+     "commits": [
+      "4541f499"
+     ],
+     "test": "crates/tornect-session/src/tests.rs a_locked_or_unanswered_host_refuses_with_its_own_reason now expects 'locked or asleep; someone must wake or unlock it'. Before the fix: 'panicked at crates/tornect-session/src/tests.rs:7011:9: the host refused the media stream: the host's screen is locked; someone must unlock it at that computer (reason 9)'. fake_bus_a_locked_screen_is_refused_before_any_portal_call also checks the words of CaptureError::Locked.",
+     "notes": "I read the gnome-shell sources myself today (main branch: screenShield.js, sessionMode.js, main.js) and they confirm the finding. _onStatusChanged(IDLE) uses lock-enabled only to schedule lock() and always calls _activateFade(this._longLightbox, ...). _onLongLightbox calls activate(false), which pushes 'unlock-dialog'. That mode has no parentMode, so it inherits allowScreencast false from 'restrictive', and _sessionUpdated then inhibits remote access. The code change is the recommended rewording (point 4). CaptureError::Locked now says 'the screen is locked or asleep; someone must wake or unlock it at the computer before it can be shared'. The viewer's text for HOST_LOCKED now says 'the host's screen is locked or asleep; someone must wake or unlock it at that computer'. The HOST_LOCKED rustdoc and the portal.rs comments on screen_locked and start() now say when GetActive is true. Points 1 to 3 (release note, research note, NEEDS-DEVICE recipe) are files I may not edit; their exact texts are in doc_changes_needed. The published slice.2 viewer is unaffected: it already shows reason 9 as 'unknown reason', and the code value is unchanged."
+    },
+    {
+     "id": "A forged Session.Closed from any session-bus peer now ends the host's capture session (regression of 97b8fbf3)",
+     "outcome": "fixed",
+     "commits": [
+      "7de95b08"
+     ],
+     "test": "crates/tornect-capture/src/wayland/portal.rs fake_bus_a_forged_close_from_another_peer_is_ignored. This is the QA test, plus a check that the portal's own Closed still ends the session. Before the fix: 'panicked at crates/tornect-capture/src/wayland/portal.rs:2601:9: a peer that is not the portal ended the session'. fake_bus_a_close_during_the_start_is_not_missed stays green.",
+     "notes": "watch_closed now calls GetNameOwner(org.freedesktop.portal.Desktop) once, inside the same STEP_WAIT bound, and puts that unique name as the sender in the match rule. zbus 6.6.0's MatchRule::matches compares a unique sender locally, so a unicast Closed from any other connection is dropped. If the lookup fails, the watch is None, the same fallback as before (debug log). This also closes the security review's note 'watch_closed relies on dbus-daemon to filter the sender'."
+    },
+    {
+     "id": "The panic-key bind's timeout (205fd9a6) has no test that fails without it",
+     "outcome": "fixed",
+     "commits": [
+      "c9baa32e"
+     ],
+     "test": "crates/tornect-platform/src/hotkey.rs bind_wait_tests::the_bind_never_waits_longer_than_its_bound (paused time). I checked it against two mutations. (a) bind_steps without either within() and without the close, which is the reversed bind_here hunk of 205fd9a6: 'panicked at crates/tornect-platform/src/hotkey.rs:478:13: the bind still waited after 180s'. (b) The bound kept but the close removed: 'hotkey.rs:503:9: assertion `left == right` failed: not closed  left: (Unavailable, false) right: (Unavailable, true)'.",
+     "notes": "The Linux bind sequence is now bind_steps(open, bind, close). It is cfg(any(linux, test)) and sits in the Linux half, directly before mod bind_wait_tests, as the brief asks. It waits BIND_WAIT for the open and again for the bind, and calls close when the bind fails or is not answered. bind_here passes it the ashpd calls (bind is a boxed Send future borrowing the opened pair). Behaviour is unchanged. The new test covers: a portal that never opens, a bind never answered (ends Unavailable after BIND_WAIT and closes the session), and the portal's own answers (bound, not listed, refused, no portal). The Windows half is untouched; winlint is green."
+    },
+    {
+     "id": "The owner's Revoke calling revoke_grant (9509d96f, host.rs) is untested; reverting it is not caught",
+     "outcome": "fixed",
+     "commits": [
+      "df28e7fe"
+     ],
+     "test": "apps/tornect/src/host.rs host::tests::revoking_deletes_the_grant_of_either_request now writes `<token>.tmp` beside both tokens and asserts that both the token and the spare are gone. With 9509d96f's host.rs hunk reversed: 'panicked at apps/tornect/src/host.rs:2357:13: switch false: a spare grant left'.",
+     "notes": "Only the test changed. host.rs is lane A's file, so lane A should be told about this test-only change. The spare files are written only where the portal keeps tokens (cfg linux, 64-bit), because the non-Linux branch of revoke_portal_grants never sees a spare. The assertions run everywhere. The lock half (a later edit dropping the lock) is covered at capture level by a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare, which commit 6a87a8c5 made deterministic."
+    },
+    {
+     "id": "platform-linux-ipc-1: the host's own tty session is no longer revoked / 'no graphical session => not cleared' does not hold against real logind / revocation_sessions returns a tty session when logind's Display is itself a tty",
+     "outcome": "fixed",
+     "commits": [
+      "7ae8d487"
+     ],
+     "test": "crates/tornect-platform/src/polkit.rs polkit::tests::the_revocation_names_the_shared_desktops_sessions now expects ['c1','2'] for an own tty session plus a graphical display, and ['c1'] where the Display is the tty itself (what logind's elect_display gives an SSH-only user). Before the fix: 'panicked at crates/tornect-platform/src/polkit.rs:567:28: assertion `left == right` failed: Some((\"tty\", \"c1\"))  left: Ok([\"2\"]) right: Ok([\"c1\", \"2\"])'.",
+     "notes": "revocation_sessions now revokes the process's own logind session whatever its Type, together with User.Display, each once. It returns an error only when the process is in no session and the user has no display session. The docs (logind.rs revocation_sessions and its module doc, polkit.rs module doc and sessions()) no longer claim that a host with no graphical session is told 'not cleared'. Logind elects a text session as Display when nothing graphical exists, so such a host revokes that session, as before platform-linux-ipc-1, and there is no desktop to drive. The impossible test case (own tty plus Display ('','/') expecting an error) is replaced. Because Type is no longer read here, QA's 'unreadable own Type fails the lookup' is gone too. desktop_session (the lock hint) is unchanged. The logind.rs tests (lane E) are untouched."
+    },
+    {
+     "id": "IpcResponse::fail: cutting at a word can drop almost the whole detail (security review and QA)",
+     "outcome": "fixed",
+     "commits": [
+      "c25a9bf7"
+     ],
+     "test": "crates/tornect-core/src/unattended/ipc.rs a_cut_detail_keeps_a_long_last_word. Before: 'panicked at crates/tornect-core/src/unattended/ipc.rs:1920:9: assertion `left == right` failed: cannot open…  left: 12 right: 256'. Proptest a_failure_of_any_detail_fits_and_roundtrips checks the bound, the encode/decode round trip and that at most 32 non-space characters are dropped. Before: 'Test failed: 73 dropped: ...' (the regression seed is committed in crates/tornect-core/proptest-regressions/unattended/ipc.txt).",
+     "notes": "A last word is now dropped whole only when it is at most 32 characters (private const LONGEST_CUT_WORD). A longer one is cut where the bound falls, still with the ellipsis. The public rustdoc names the number in plain words, not as a link to the private const. The item-4 test a_cut_detail_ends_at_a_word_with_an_ellipsis stays green. Only ipc.rs changed: fail(), one const, tests."
+    },
+    {
+     "id": "Note f: the Revoke test can pass without its fix on a loaded machine; told() on the CreateSession-failure path and its `over` guard are untested",
+     "outcome": "fixed",
+     "commits": [
+      "6a87a8c5"
+     ],
+     "test": "portal.rs a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare (hardened). With revoke_token's lock removed: 'panicked at crates/tornect-capture/src/wayland/portal.rs:1855:9: a revoked grant came back'. New fake_bus_an_ended_session_on_a_locking_screen_is_told_as_ended (QA's test). With `over && false`: 'portal.rs:2497:9: Some(Locked)'. New fake_bus_a_session_refused_on_a_screen_that_locked_is_told_as_locked. With `Err(e) => return Err(e)` on CreateSession: 'portal.rs:2515:9: Some(Unavailable(\"the screen-sharing portal (CreateSession): Portal request didn't succeed with no information\"))'.",
+     "notes": "The Revoke test no longer sleeps 300 ms. The revoke thread sends its /proc/thread-self link, and the test waits (bounded at 10 s) until that thread has finished or is in state S, i.e. blocked on the token lock, before the start settles. A revoke without the lock then fails every time. The fake portal gained one Script switch, create_locks: CreateSession puts the lock screen up and answers response 2, as GNOME's portal does when the screen locks while it is being asked. All existing Script users use ..Script::default(). Test-only commit; no product change."
+    },
+    {
+     "id": "The bind-wait budget does not count the new lock checks",
+     "outcome": "fixed",
+     "commits": [
+      "cc73a2a8"
+     ],
+     "test": "none: documentation only (AFTER_DIALOG_MARGIN rustdoc).",
+     "notes": "I took the reviewer's second option and wrote down that these steps are not counted. AFTER_DIALOG_MARGIN in crates/tornect-capture/src/lib.rs now says that the steps before the dialog (connecting, the lock-screen question, the portal calls before Start, each bounded on its own) are not counted. A desktop that answers them slowly takes the time out of the margin, so a dialog answered in its last seconds can miss the viewer's 90 s. Counting LOCK_WAIT would have meant moving OPEN_DIALOG_WAIT from 75 s, which changes timing tests and documented values. That is not small."
+    },
+    {
+     "id": "It is unverified that org.gnome.ScreenSaver is running before anyone calls it",
+     "outcome": "partly",
+     "commits": [],
+     "test": "none (a runtime observation, no code change).",
+     "notes": "Checked on this VM (Ubuntu 26.04, GNOME Shell 50.1, gnome-session 50.1, xdg-desktop-portal 1.21.1, xdg-desktop-portal-gnome 50.0). `busctl --user status org.gnome.ScreenSaver` shows PID 4729 `/usr/bin/gjs -m /usr/share/gnome-shell/org.gnome.ScreenSaver`. ps gives it a start time 5 s after gnome-shell (`gnome-shell --mode=ubuntu`, 18:28:03 against 18:28:08). The session bus journal for this boot has exactly one activation of the name, at login, 'requested by ... comm=\"/usr/libexec/gsd-usb-protection\"', before any agent's busctl call. So on this desktop the proxy is up from login and the NO_AUTO_START GetActive reaches it. Other GNOME setups (gsd-usb-protection disabled, other distributions) are unchecked: NEEDS-DEVICE. Without the proxy, the pre-check returns None and the portal decides, which is the old behaviour and fails safe."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "Replace the line proposed by the first pass of linux-host-1, 'For the test, turn off automatic screen lock (Settings > Privacy & Security > Screen Lock)', with: 'A GNOME host shares nothing while its screen is locked or blanked. GNOME puts its lock screen up when the screen blanks for idleness even with automatic lock off, and refuses screen sharing until someone at the computer wakes or unlocks it. A session that is already sharing ends at that moment. The viewer then says \"the host's screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)\". For a test with nobody at the Linux host, it must neither lock nor blank: in the host's desktop session run `gsettings set org.gnome.desktop.session idle-delay 0` and `gsettings set org.gnome.desktop.screensaver lock-enabled false`. In Settings these are Power > Screen Blank = Never and Privacy & Security > Screen Lock > Automatic Screen Lock off. Note the two old values with `gsettings get` first and set them back afterwards.'"
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "Under known limits, add:\n(1) After the GlobalShortcuts dialog has gone 60 s unanswered, the panic key stays unbound for the host's lifetime (no retry). The readiness row says 'Panic key: unavailable' and the terminal host warns; restart the host to be asked again. The indicator's End, the tray and `tornect panic` still work.\n(2) An unattended grant holder is accepted on a locked or blanked GNOME host (SESSION_ACCEPT) and is refused only at the media bind, with reason 9. The readiness gate does not yet read the lock before the accept.\n(3) A screen-sharing dialog declined at the host and followed at once by a lock is reported to the viewer as reason 9 (locked or asleep), not as a failed capture.\n(4) The host's own terminal and window describe a reason-9 refusal with the viewer's sentence ('at that computer')."
+    },
+    {
+     "file": "docs/research/wayland.md",
+     "change": "§7: replace the proposed sentence 'A lightbox fade with the lock off leaves it false' with this bullet: '- The idle blank locks remote access too, lock on or off (gnome-shell main, read 2026-12-08). screenShield.js _onStatusChanged(IDLE) uses lock-enabled only to schedule lock() and always calls _activateFade(this._longLightbox, STANDARD_FADE_TIME). _onLongLightbox calls activate(false), which pushes the unlock-dialog mode, and _resetLockScreen ends in _setActive(true). That mode has no parentMode, so it inherits allowScreencast: false from restrictive (sessionMode.js), and main.js _sessionUpdated calls inhibit_remote_access(). So org.gnome.ScreenSaver GetActive becomes true when the idle fade completes, whether or not the automatic lock is on. Only gsd-power's dim, and the fade before it completes, leave it false. Once someone touches the host, a shield without the lock goes away with no password (_onUserBecameActive → deactivate). Tornect refuses such a start as CaptureError::Locked / reason 9 (\"locked or asleep\").' Add a second bullet: '- org.gnome.ScreenSaver runs from login on GNOME 50 (Ubuntu 26.04, build VM, 2026-12-08). It is a gjs proxy (/usr/bin/gjs -m /usr/share/gnome-shell/org.gnome.ScreenSaver), D-Bus-activated at login at the request of gsd-usb-protection, 5 s after gnome-shell started. So a GetActive with NO_AUTO_START finds it. Other GNOME setups unchecked.'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "capture-input-ffi-2 NEEDS-DEVICE(gnome-wayland) recipe: correct the expected host text. The line a person sees is the host terminal's 'screen sharing did not start: the host's screen is locked or asleep; someone must wake or unlock it at that computer'; the 'the screen is locked or asleep; someone must wake or unlock it at the computer before it can be shared' text is only in the tracing WARN. The viewer's line contains 'the host's screen is locked or asleep; someone must wake or unlock it at that computer (reason 9)'. Add a step 'blank, lock off': note the values of `gsettings get org.gnome.desktop.screensaver lock-enabled` and `gsettings get org.gnome.desktop.session idle-delay`. Set `gsettings set org.gnome.desktop.screensaver lock-enabled false` and `gsettings set org.gnome.desktop.session idle-delay 60`, start `tornect host --capture desktop` with the grant kept, and leave the host untouched for 2 min. From an SSH shell to the host, with DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus, `busctl --user call --auto-start=no org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive` must print 'b true'. Connect from the viewer: it must get reason 9 with the text above. Move the host's mouse: the shield goes without a password. Connect again: sharing starts with no dialog. Set both keys back to the noted values."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "New rows. VERIFIED (build VM, fake portal bus, 2026-12-08): 'only the portal ends a portal session': wayland::portal::tests::fake_bus_a_forged_close_from_another_peer_is_ignored. VERIFIED (unit, paused time): 'the panic key bind's 60 s bound and session close': hotkey::bind_wait_tests::the_bind_never_waits_longer_than_its_bound. VERIFIED: 'Revoke removes the spare grant file': host::tests::revoking_deletes_the_grant_of_either_request. VERIFIED: 'an IPC error detail fits the wire, keeps a long last word': unattended::ipc::tests::a_cut_detail_keeps_a_long_last_word, a_failure_of_any_detail_fits_and_roundtrips."
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "platform-linux-ipc-1 NEEDS-DEVICE(gnome-wayland) recipe, step for the host's own tty session. Log in over SSH and start `tmux new -s t`. Attach it from a GNOME Terminal on the desktop (`tmux attach -t t`). In that pane run `pkcheck --action-id org.freedesktop.systemd1.manage-units --process $$ -u` and answer the password. `pkcheck --list-temp` in the same pane then lists the authorization. Start `tornect host` from a second SSH login and begin a Control session from the viewer. `pkcheck --list-temp` in the tmux pane must then list none, because the tty session is revoked as well as the display session. Also replace the expectation that a host with no graphical session tells 'not cleared'. An SSH-only user's tty session is logind's User.Display, so it is revoked and nothing is told. Only a host in no session, of a user with none, is told 'not cleared'."
+    }
+   ],
+   "behaviour_changes": "On the network: none. No new value travels; reason 9 has the same number, and the published slice.2 viewer still shows it as 'unknown reason'. What a person sees:\n- A viewer of this build reads 'the host's screen is locked or asleep; someone must wake or unlock it at that computer' for reason 9, and the host's terminal and window repeat that sentence.\n- The host's capture error reads 'the screen is locked or asleep; someone must wake or unlock it at the computer before it can be shared'.\n- An IPC error detail longer than 256 characters whose last word is longer than 32 characters is cut mid-word with '…' instead of being cut back to the previous space. Before, a long path was reduced to 'cannot open…'.\n\nOn the host:\n- A Session.Closed from any session-bus peer other than the portal's unique name no longer ends the screen-sharing session.\n- A Control session now also revokes polkit's remembered approvals in the host process's own logind session when that session is a tty, not only in the display session.\n- A host whose user has only a text session revokes that session rather than reporting an error.\n\nOn disk: Revoke still deletes each token and its `.tmp` spare under the token lock; that is unchanged. The panic-key bind behaves as before; only its structure changed.",
+   "checks": [
+    {
+     "command": "git status --porcelain (start)",
+     "result": "clean; START=5739217c771873085961d59ba9b3e79ef48a152e"
+    },
+    {
+     "command": "cg test --workspace -- <new tests> (before the fixes: watch_closed unfixed, 9509d96f host.rs hunk reversed, bind_steps without within/close, ipc/logind/wording unfixed); logs target/tmp/logs/linux-host-1-before.log and -before2.log",
+     "result": "FAILED as expected: host.rs:2357 'switch false: a spare grant left'; portal.rs:2601 'a peer that is not the portal ended the session'; ipc.rs:1920 'cannot open… left: 12 right: 256'; proptest '73 dropped'; hotkey.rs:478 'the bind still waited after 180s'; polkit.rs:567 'left: Ok([\"2\"]) right: Ok([\"c1\", \"2\"])'; tests.rs:7011 '...the host's screen is locked; someone must unlock it at that computer (reason 9)'"
+    },
+    {
+     "command": "cg test --workspace --no-fail-fast -- wayland:: hotkey:: unattended::ipc:: polkit:: logind:: host::tests::revoking a_locked_or_unanswered_host_refuses_with_its_own_reason media_reason (all fixes)",
+     "result": "exit 0; test result: ok. 78 passed; 0 failed; 3 ignored (wayland), 16 passed (ipc), 16 passed; 2 ignored (platform), 6 passed, 2 passed, 1 passed"
+    },
+    {
+     "command": "cg test --workspace --no-fail-fast -- a_revoke_waits_for_a_start_settling fake_bus_an_ended_session_on_a_locking_screen fake_bus_a_session_refused_on_a_screen_that_locked hotkey::bind_wait_tests (four mutations applied, then reverted)",
+     "result": "FAILED as expected: portal.rs:1855 'a revoked grant came back'; portal.rs:2497 'Some(Locked)'; portal.rs:2515 'Some(Unavailable(\"the screen-sharing portal (CreateSession): Portal request didn't succeed with no information\"))'; hotkey.rs:503 'not closed left: (Unavailable, false) right: (Unavailable, true)'"
+    },
+    {
+     "command": "cg clippy --workspace --all-targets -- -D warnings; cg fmt --all -- --check (final tree)",
+     "result": "exit 0, Finished `dev` profile [optimized] target(s) in 2m 09s; fmt exit 0. The pre-commit hook re-ran both for each of the 8 commits: all passed."
+    },
+    {
+     "command": "cg test --workspace --no-fail-fast (whole suite, on cc73a2a8, clean tree; log target/tmp/logs/linux-host-1-full.log)",
+     "result": "exit 0; sumtests: 3100 passed, 0 failed, 24 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "target/tools/winlint",
+     "result": "exit 0; Finished `dev` profile [optimized] target(s) in 1m 58s"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps",
+     "result": "exit 0; Finished `dev` profile [optimized] target(s) in 1m 20s; Generated .../doc/tornect/index.html and 11 other files"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>' after the first commit",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    },
+    {
+     "command": "busctl --user status org.gnome.ScreenSaver; ps lstart; journalctl --user -b | grep 'Activating service name=.org.gnome.ScreenSaver'",
+     "result": "gjs proxy PID 4729 (UserUnit=dbus.service), started 5 s after gnome-shell; one activation this boot, requested by gsd-usb-protection at login"
+    }
+   ],
+   "open_items": [
+    "Not done: platform-linux-ipc-3 retry (security review). Once the 60 s bound passes, the key stays unbound until restart. Re-binding when a Control session starts needs a re-bind path in the host (apps/tornect/src/host.rs start_panic_key, lane A's file) and a decision on asking a desktop dialog again mid-session. It is disclosed (readiness row plus terminal warning); release-note text is in doc_changes_needed.",
+    "Not done: the unattended gate refusing a locked host before SESSION_ACCEPT (security review). The readiness rows never set lock_state, so this needs a fresh GetActive or LockedHint reading at decision time, plumbed into the FSM's readiness check (crates/tornect-signal/src/fsm/, lane A). The gap is older than this group and the refusal still comes at the bind with reason 9.",
+    "Not done: describe_media_end on the host uses the viewer's sentence (security review, cosmetic). It is in apps/tornect/src/host.rs (lane A), so I left it; the NEEDS-DEVICE recipe text in doc_changes_needed now quotes what the host actually prints.",
+    "Not done: a declined dialog followed at once by a lock is told as Locked (QA). The viewer learns no more than before (a decline reaches it as CAPTURE_FAILED, 'screen capture failed', which does not say 'declined' either), and the screen is in fact locked at that moment. Keeping the decline would need a distinct error that told() and the session layer recognise, which is beyond a small change. Listed as a known limit.",
+    "Not done, by design: the polkit gate test fails when DBUS_SYSTEM_BUS_ADDRESS points at nothing (QA). That variable claims a bus, and the CI runner does not set it.",
+    "Lane coordination: df28e7fe changes only the test revoking_deletes_the_grant_of_either_request in apps/tornect/src/host.rs, a lane-A file. 4541f499 changes one string in crates/tornect-session/src/viewer.rs media_reason, one substring in crates/tornect-session/src/tests.rs and a doc comment in crates/tornect-proto/src/lib.rs. Tell lane A.",
+    "Still needs a person at the screen (NEEDS-DEVICE, recipes in doc_changes_needed): GetActive under a real idle blank with the lock off and the viewer getting reason 9; the tmux/pkcheck revocation of the own tty session; whether gnome-shell takes the GlobalShortcuts dialog down when the session is closed after the 60 s bound.",
+    "Note e (silent drop of undecodable Activated/ActionInvoked) is unchanged, as before: ashpd drops those signals before Tornect sees them."
+   ]
+  },
+  "recheck:linux-host-1": {
+   "verdict": "All four blocking findings are closed by the follow-ups 5739217c..cc73a2a8, and I found no new blocking issue. One condition: finding 1 is only fully closed once the release note, the research note and the VERIFICATION.md texts listed in doc_changes_needed are actually applied. The author may not edit those files, and none of the three changes is in the tree at cc73a2a8 (packaging/release/ has no NOTES-v0.1.0-slice.3.md yet). The proposed texts are correct. This was a static review: I built nothing and ran nothing.\n\nFinding 1, \"locked or asleep\" (4541f499). CLOSED in code. CaptureError::Locked (crates/tornect-capture/src/lib.rs:146-153), media_reason HOST_LOCKED (crates/tornect-session/src/viewer.rs:869-871) and the reason::HOST_LOCKED rustdoc (crates/tornect-proto/src/lib.rs) now say \"locked or asleep; someone must wake or unlock it\". The comment on portal.rs screen_locked now states when GetActive is true. The new words are checked in two places:\n- tests.rs a_locked_or_unanswered_host_refuses_with_its_own_reason expects \"locked or asleep; someone must wake or unlock it\". The old text fails that check.\n- portal.rs fake_bus_a_locked_screen_is_refused_before_any_portal_call asserts \"locked or asleep\" and \"wake or unlock\".\nThe proposed release-note, research-note and NEEDS-DEVICE texts cover points 1-3 of the fix, with the values that fix asked for (idle-delay 0 plus lock-enabled false; idle-delay 60, wait 2 min, GetActive must print 'b true', the viewer gets reason 9). Reason 9 still reaches only a peer that was accepted; nothing new goes on the wire.\n\nFinding 2, forged Session.Closed (7de95b08). CLOSED.\n- watch_closed (portal.rs:823-850) now resolves GetNameOwner(\"org.freedesktop.portal.Desktop\") inside the same STEP_WAIT and puts that unique name in the match rule.\n- I read zbus 6.6.0 src/match_rule/mod.rs:242-250. MatchRule::matches rejects a unique-name sender that differs from hdr.sender(); only a well-known sender is skipped.\n- hdr.sender() is stamped by the bus daemon, so another peer cannot forge it.\n- The test fake_bus_a_forged_close_from_another_peer_is_ignored is QA's test plus a positive half: bus.close_session followed by wait_for(is_over). That half also fails if watch_closed regresses to None.\n- If GetNameOwner fails, the fallback is None, as before.\n- Nothing new: the extra round trip is bounded and documented in AFTER_DIALOG_MARGIN (cc73a2a8). The one debug log prints a zbus error naming only the portal's bus name.\n\nFinding 3, untested bind bound (c9baa32e). CLOSED.\n- bind_steps (crates/tornect-platform/src/hotkey.rs, the Linux half before mod bind_wait_tests) holds both within(BIND_WAIT) bounds and the close on Err.\n- bind_here passes it the ashpd calls. Its behaviour is the same as before: Ok(false) does not close (as before), and Err closes with a 2 s bound.\n- the_bind_never_waits_longer_than_its_bound runs under paused time. It feeds a pending open and, separately, a pending bind. It asserts the result is Unavailable, that it took between BIND_WAIT and BIND_WAIT+1s, and that the pending bind was closed.\n- Removing either within() trips the outer 3xBIND_WAIT timeout (\"the bind still waited after 180s\"). Removing the close trips \"not closed\".\n- Remaining limit, inherent to seams: inlining bind_here again would bypass the test.\n- The Windows half was not touched.\n\nFinding 4, untested Revoke spare (df28e7fe). CLOSED.\n- revoking_deletes_the_grant_of_either_request (apps/tornect/src/host.rs, about :2344-2371) writes <token>.tmp beside both tokens, on linux 64-bit only, which is where revoke_grant is compiled. It then asserts that both the tokens and their spares are gone.\n- The spare's name (file_name + \".tmp\") matches portal.rs spare_of:1361.\n- A plain remove_file leaves the spare, so the test fails on the reversed hunk.\n- The host-level test does not catch a dropped lock. That is covered at capture level by a_revoke_waits_for_a_start_settling_its_token_and_leaves_no_spare, now deterministic (6a87a8c5): it waits until the revoke thread has finished or shows state S in /proc. Under the dropped-lock mutation the revoke finishes before the token is put back, so that test fails.\n\nOther follow-ups I read:\n- 7ae8d487 (polkit). revocation_sessions now revokes the host's own logind session whatever its type, plus User.Display, with dedup. This revokes strictly more approvals. The only cost is one more password prompt, and the stale \"not cleared\" doc claim is removed. The logind.rs tests (lane E's) are untouched.\n- c25a9bf7 (IPC detail cut). The cut is correct:\n  - It slices at a char boundary from rfind.\n  - The ≤32-char last-word rule is in place.\n  - The proptest checks the bound, the encode/decode round trip and that at most 32 non-space characters are dropped. Its regression seed is committed.\n  - A detail of only whitespace becomes \"…\", which is harmless.\n- 6a87a8c5 adds the create_locks fake and the two told() tests. Product code is unchanged.\n- cc73a2a8 is documentation only.\n- Ownership: the author touched lane-A files (a test in host.rs, one string in session viewer.rs, one substring in tests.rs) and a doc comment in proto. Each change is minimal and disclosed, and the brief allows the item-1 reason mapping.\n\nChecklist for this diff:\n1. Consent gating: N/A (no change).\n2. Envelope: N/A (no wire change; reason 9 number unchanged).\n3. Pairing: N/A.\n4. Unattended: N/A for this diff. The older gap is disclosed as a known limit: the gate does not read the lock before SESSION_ACCEPT, and the refusal comes at the bind.\n5. Key material: PASS. Restore-token spares are removed under the token lock (portal.rs:1390-1402), and no paths appear in error text (ipc fail cuts only the length).\n6. Transport: N/A.\n7. Unsafe: N/A (no unsafe added).\n8. Abuse/UX: PASS. Only the portal's unique name can end sharing. The panic-key bind can no longer wait silently, and its unbound state is disclosed. The polkit revocation now also covers the host's tty session.\n9. Fuzz: N/A for these commits. The IPC detail path is covered by the new proptest; no fuzz run (static review).\n10. Dependencies: PASS (no new dependency).\n11. §B.8.16: N/A. No change to PAKE, grants, the store, the limiter or the mutation guard. The polkit revocation touches the Control-session hygiene around them only in the deny direction.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Finding 1 stays open until the three documentation texts are applied",
+     "detail": "The code half of capture-input-ffi-2 is fixed. The tester-facing workaround, the research note and the NEEDS-DEVICE recipe exist only as proposals in the author's doc_changes_needed. At cc73a2a8, packaging/release/ holds only the slice.1 and slice.2 notes. docs/research/wayland.md and docs/VERIFICATION.md contain neither 'idle-delay' nor the corrected bullet. Whoever writes the slice.3 notes, wayland.md §7 and the capture-input-ffi-2 recipe must copy those texts word for word, in particular the idle-delay 0 plus lock-enabled false instruction. Otherwise the beta ships with the advice that guarantees reason 9. I checked the proposed texts against the finding and they are correct."
+    },
+    {
+     "title": "Older code, same flaw as finding 2: notify.rs ActionInvoked uses a well-known sender, so any session-bus peer can press Block",
+     "detail": "crates/tornect-platform/src/notify.rs:191-206 builds MatchRule::sender(NOTIFICATIONS), a well-known name. The comment there says 'a well-known sender is matched by the bus, against its current owner'. As finding 2 showed, zbus does not check a well-known sender itself, and a unicast signal reaches the connection whatever the match rules say. A same-user program that guesses the notification's u32 id (ids are sequential) can send ActionInvoked(id, BLOCK_ACTION) straight to the block window's connection. apps/tornect/src/term_block.rs:194 and apps/tornect/src/ui/block.rs:284 then resolve the block window as Blocked. The failure is safe: an unattended session gets refused, and the effect is no worse than that program killing the host. This is not in the reviewed range (last touched in 7493329c and b337f4b9). Suggested fix: resolve GetNameOwner(org.freedesktop.Notifications) as watch_closed now does, put that unique name as the sender, and add a forged-signal test like fake_bus_a_forged_close_from_another_peer_is_ignored. polkit.rs:257-262 (Changed, system bus) has the same pattern, but a forged Changed only triggers a coalesced recount and a revocation that is legitimate anyway, so it is harmless."
+    },
+    {
+     "title": "watch_closed stays pinned to the portal owner it resolved first",
+     "detail": "If xdg-desktop-portal restarts mid-session, the new owner's Closed would not match. The old owner's death also sends no Closed, so is_over then depends on the PipeWire stream ending. This matches what the ashpd stream did before 97b8fbf3, and a restarted portal does not keep the session, so it is not a regression. Mention it in the comment if anyone touches it again."
+    },
+    {
+     "title": "The panic-key test guards bind_steps, not bind_here itself",
+     "detail": "If someone inlines the ashpd calls in bind_here again, bypassing bind_steps, every test stays green. This limit comes with any seam-based test and is acceptable. A one-line comment on bind_here saying that the bound lives in bind_steps would discourage it."
+    },
+    {
+     "title": "Open items the author disclosed, carried to the release notes",
+     "detail": "Four items stay open, each disclosed:\n(1) There is no re-bind after the 60 s GlobalShortcuts bound; the readiness row says 'Panic key: unavailable' and the terminal warns.\n(2) An unattended holder is accepted on a locked or blanked GNOME host and refused only at the bind with reason 9. The FSM's readiness check does not read the lock.\n(3) A declined dialog followed by a lock is reported as reason 9.\n(4) The host terminal reuses the viewer's 'at that computer' sentence.\nAll four are in doc_changes_needed as known limits. (2) is older than this group and fails safe at the bind. I agree none of them blocks the beta, provided the known-limits text is published."
+    }
+   ],
+   "requested_checks": [
+    "Apply the doc_changes_needed texts to packaging/release/NOTES-v0.1.0-slice.3.md, docs/research/wayland.md §7 and docs/VERIFICATION.md (capture-input-ffi-2 and platform-linux-ipc-1 recipes, plus the new VERIFIED rows), then re-read them against finding 1's fix points 1-3",
+    "Confirm that lane A has been told about the test-only change in apps/tornect/src/host.rs (df28e7fe) and the media_reason string in crates/tornect-session/src/viewer.rs (4541f499) before lanes merge",
+    "NEEDS-DEVICE(gnome-wayland): idle blank with the lock off; GetActive prints 'b true'; the viewer gets reason 9; a mouse move removes the shield without a password",
+    "NEEDS-DEVICE(gnome-wayland): the tmux/pkcheck recipe showing the host's own tty session's temporary authorization revoked at a Control session",
+    "Follow-up (not blocking): give notify.rs ActionInvoked a unique-name sender filter, with a forged-signal test"
+   ]
   }
  }
 }

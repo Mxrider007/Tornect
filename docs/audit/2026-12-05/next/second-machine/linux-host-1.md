@@ -5,7 +5,7 @@ reading that one file is allowed): read it first, all of it, and through it the 
 names. It was written for one group and has been split in two, because it grew:
 
 - **Yours: items 1, 2, 3 and 4** (capture-input-ffi-2, platform-linux-ipc-1, platform-linux-ipc-3
-  and the re-authentication error that is cut in mid-word), **and the notes a, c, d and e** of its
+  and the re-authentication error that is cut in mid-word), **and the notes a, c, d, e, f and g** of its
   last section ("notes of the security review of the portal update").
 - **Not yours: item 5** (the three tests that fail under load) **and note b** (the logind fake
   that is `#[ignore]`d). Another lane (lane E, the group `linux-host-2`) takes them at the same

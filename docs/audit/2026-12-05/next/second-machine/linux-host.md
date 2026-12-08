@@ -105,6 +105,26 @@ e. **A panic-key `Activated` or a notification's `ActionInvoked` that fails to d
    the stream is consumed, add it (at most once a minute: a local program can send signals), and
    otherwise leave it.
 
+f. **Revoke deletes the desktop-grant token files outside the token lock, and leaves a spare
+   file** (note of the re-check of the group before yours in lane C, `portal-token`; low).
+   `host::revoke_portal_grants` (`apps/tornect/src/host.rs`) calls `std::fs::remove_file` on the
+   token files itself: it does not take the lock that every other change of a token file now
+   takes in `crates/tornect-capture/src/wayland/portal.rs` (`TOKEN_FILES`), so a Revoke that
+   lands between a restored start's read and its rename is undone and the grant comes back; and
+   it does not remove `<token>.tmp`, which a crash can leave. Add a small public function to
+   tornect-capture's Wayland module that forgets a token file under that lock and removes its
+   spare file, and call it from `revoke_portal_grants` for both files (`host.rs` is lane A's
+   file: change only that function's body). Test: a Revoke between the read and the rename
+   leaves no grant (the fake portal can hold the restored start at that point), and a spare file
+   is gone after Revoke.
+g. **Three comments in `crates/tornect-session` still state the old restore-token rule** (lane
+   A's files `src/backend.rs`, `SystemBackend::open_source`, and `src/host.rs`,
+   `MediaBackend::open_source` and `struct EndsTheOpen`): the group before yours wrote their
+   replacement texts, which are in `/home/mx/Tornect/target/tmp/doc-changes/portal-token.md`
+   (outside your tree; reading that one file is allowed) under the two headings that name those
+   files. Check each text against the code as it is now, and change the comments, and nothing
+   else in those files, in one commit.
+
 ## Files the other lanes are changing right now
 
 Stay out of them unless the brief names the file, and then change the fewest lines that do the
