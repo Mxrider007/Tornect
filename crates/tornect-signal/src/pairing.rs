@@ -134,6 +134,18 @@ pub enum PairDecision {
     },
     /// Do not pin; the reject counts toward the temp-ban.
     Reject,
+    /// Nobody answered because nobody could (findings app-cli-host-1,
+    /// app-ui-consent-2): this host has no one to ask (no terminal), or the
+    /// question could not be put (its device words could not be derived, a
+    /// block window held the terminal, the terminal's input ended). Not
+    /// pinned, never counted toward the temp-ban; the requester is told
+    /// that nobody answered (`PAIR_REJECT{TIMEOUT}`).
+    NotAsked,
+    /// The question was taken down before anyone answered it: a kill, or
+    /// another session going live. Not pinned, never counted toward the
+    /// temp-ban; the requester is told the host is busy
+    /// (`PAIR_REJECT{BUSY}`).
+    Withdrawn,
 }
 
 /// A pinned device, as the session popup shows it.
@@ -165,6 +177,16 @@ pub enum SessionDecision {
     AllowOnceAdmin,
     /// Deny.
     Deny,
+    /// Nobody answered because nobody could (finding app-cli-host-1): this
+    /// host has no one to ask, or the question could not be put. Nothing
+    /// starts; the requester is told that nobody answered
+    /// (`SESSION_REJECT{POPUP_TIMEOUT}`), not that a person refused.
+    NotAsked,
+    /// The question was taken down before anyone answered it (finding
+    /// app-ui-consent-2): a kill, or another session going live. Nothing
+    /// starts; the requester is told the host is busy
+    /// (`SESSION_REJECT{BUSY}`).
+    Withdrawn,
 }
 
 /// The consent popups (`docs/PLAN.md` §B.2), implemented by the host UI —
@@ -213,13 +235,17 @@ pub trait Consent: Send + Sync {
     }
 }
 
-/// Denies everything: the headless default and the safe fallback when no UI is attached.
+/// Asks nobody and allows nothing: the headless default and the safe
+/// fallback when no UI is attached. Every question is answered as one nobody
+/// could answer ([`PairDecision::NotAsked`], [`SessionDecision::NotAsked`]),
+/// never as a person's refusal: it counts toward no temp-ban, and the
+/// requester is told that nobody answered (finding app-cli-host-1).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AutoDeny;
 
 impl Consent for AutoDeny {
     fn pairing<'a>(&'a self, _: &'a PairingPeer, _: &'a str) -> BoxFuture<'a, PairDecision> {
-        Box::pin(async { PairDecision::Reject })
+        Box::pin(async { PairDecision::NotAsked })
     }
 
     fn session<'a>(
@@ -227,7 +253,7 @@ impl Consent for AutoDeny {
         _: &'a TrustedPeer,
         _: &'a SessionRequestSummary,
     ) -> BoxFuture<'a, SessionDecision> {
-        Box::pin(async { SessionDecision::Deny })
+        Box::pin(async { SessionDecision::NotAsked })
     }
 }
 
@@ -615,10 +641,12 @@ impl PairingPolicy {
         lock(&self.state).in_flight.len()
     }
 
-    /// An admission of [`admit`](Self::admit) ended before anyone could
-    /// answer it (the host FSM says so): before its `PAIR_REQUEST`, with its
-    /// requester gone before the owner answered, or with a `BUSY` answer.
-    /// Nobody answered, and the host-wide token it took is spent.
+    /// An admission of [`admit`](Self::admit) ended before anyone answered
+    /// it (the host FSM says so): before its `PAIR_REQUEST`, with its
+    /// requester gone before the owner answered, with a `BUSY` answer, with
+    /// a question nobody could answer or that was withdrawn, or with its
+    /// question's time run out. Nobody answered, and the host-wide token it
+    /// took is spent.
     pub fn note_unanswered(&self) {
         let now = Instant::now();
         let mut st = lock(&self.state);
@@ -631,10 +659,15 @@ impl PairingPolicy {
 
     /// Whether pairing is being refused to every key that asks now while
     /// attempts nobody could answer took part of the budget: the host-wide
-    /// bucket is empty, and some attempts of the last [`UNANSWERED_WINDOW`]
-    /// ended before anyone could answer them ([`note_unanswered`]); then how
-    /// many. `None` while a token is left, or when there were none. Read by
-    /// the host's person on a timer, never per stream (finding A).
+    /// bucket is empty, or the admissions held at once are at
+    /// [`PairingLimits::max_in_flight`] (a stranger holding every slot until
+    /// its questions time out), and some attempts of the last
+    /// [`UNANSWERED_WINDOW`] ended before anyone could answer them
+    /// ([`note_unanswered`]); then how many. `None` while a token and a slot
+    /// are left, or when there were none. Read by the host's person on a
+    /// timer, never per stream (finding A; the re-check of the follow-ups:
+    /// a terminal shows one question at a time, so the others never came
+    /// up).
     ///
     /// [`note_unanswered`]: Self::note_unanswered
     #[must_use]
@@ -647,7 +680,9 @@ impl PairingPolicy {
             return None;
         }
         st.host.refill(limits.host_burst, limits.host_refill, now);
-        (st.host.tokens == 0).then(|| u32::try_from(st.unanswered.len()).unwrap_or(u32::MAX))
+        let slots_full = st.in_flight.len() >= limits.max_in_flight;
+        (st.host.tokens == 0 || slots_full)
+            .then(|| u32::try_from(st.unanswered.len()).unwrap_or(u32::MAX))
     }
 
     fn release(&self, pk: &[u8; 32]) {
@@ -1360,9 +1395,10 @@ mod tests {
         );
         assert_eq!(c.session(&tp, &req).await, SessionDecision::Deny);
         assert_eq!(c.session_popups(), 2);
+        // Finding app-cli-host-1: nobody is asked, so nobody refuses.
         let deny = AutoDeny;
-        assert_eq!(deny.pairing(&peer, "x").await, PairDecision::Reject);
-        assert_eq!(deny.session(&tp, &req).await, SessionDecision::Deny);
+        assert_eq!(deny.pairing(&peer, "x").await, PairDecision::NotAsked);
+        assert_eq!(deny.session(&tp, &req).await, SessionDecision::NotAsked);
     }
 
     /// A shared store (the host's handshakes) writes every trust change the

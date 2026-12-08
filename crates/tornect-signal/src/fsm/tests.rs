@@ -4046,6 +4046,122 @@ fn host_with_log(tmp: &std::path::Path, burst: u32) -> (HostSide, Arc<SessionLog
     (host, log, audit)
 }
 
+/// Finding app-cli-host-1: a host that cannot ask (no terminal: the
+/// headless consent) answers no pairing as a person's refusal. Each attempt
+/// of an unpinned key is answered `TIMEOUT` (its client says nobody
+/// answered), none counts toward the temp-ban, and `sessions.log` says that
+/// nobody was asked; the attempts count as unanswered for the host's person.
+/// Its session requests are answered `POPUP_TIMEOUT`, never `DENIED`.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_ask_refuses_as_nobody_and_bans_no_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut host, log, audit) = host_with_log(tmp.path(), 20);
+    host.deps.consent = Arc::new(crate::pairing::AutoDeny);
+    let stranger = DeviceIdentity::from_seed(&[0x61; 32]).id();
+    for attempt in 0..3 {
+        let reason = stranger_attempt(&host, [0x61; 32]).await;
+        assert_eq!(reason, pair_reject::TIMEOUT, "attempt {attempt}");
+    }
+    assert_eq!(host.trusted.banned_until(&stranger), None);
+    assert!(host.trusted.snapshot().bans.is_empty(), "nothing counted");
+    assert_eq!(host.deps.policy.in_flight(), 0);
+
+    // A paired device's session request: nobody refused it either.
+    let client = client_side(tmp.path(), host.identity.id(), CLIENT_SEED);
+    host.trusted
+        .pin(client.identity.id(), "Laptop of Ana")
+        .unwrap();
+    client
+        .known
+        .pin(host.identity.id(), "Desk of Bob", host_device_pk())
+        .unwrap();
+    let (a, b) = pipe();
+    let task = spawn_host(a, &host);
+    let err = connect(
+        b,
+        &client.cfg,
+        &client.identity,
+        &client.deps,
+        Intent::Session,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, HandshakeError::SessionRejected { reject } if reject.reason == reject::POPUP_TIMEOUT),
+        "{err}"
+    );
+    let _ = task.await;
+
+    audit.flush();
+    let records = log.read_all().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.detail.as_deref() == Some("DENIED")),
+        "nobody refused: {records:?}"
+    );
+    let not_asked: Vec<_> = records
+        .iter()
+        .filter(|r| r.detail.as_deref() == Some(NOT_ASKED))
+        .map(|r| r.event)
+        .collect();
+    assert_eq!(
+        not_asked,
+        [
+            LogEvent::PairRejected,
+            LogEvent::PairRejected,
+            LogEvent::PairRejected,
+            LogEvent::SessionDenied
+        ],
+        "{records:?}"
+    );
+    assert_eq!(abandoned_lines(&log), [], "asked, not abandoned");
+}
+
+/// Finding app-ui-consent-2: a pairing card withdrawn before an answer (a
+/// kill, another session going live) is no refusal either: `BUSY` to the
+/// requester, no temp-ban however often, a `WITHDRAWN` line. A person's
+/// refusal stays what it was: `DENIED`, counted.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_card_bans_no_one_and_a_refusal_still_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, log, audit) = host_with_log(tmp.path(), 20);
+    let stranger = DeviceIdentity::from_seed(&[0x62; 32]).id();
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Withdrawn));
+        assert_eq!(stranger_attempt(&host, [0x62; 32]).await, pair_reject::BUSY);
+    }
+    assert_eq!(host.trusted.banned_until(&stranger), None);
+    assert!(host.trusted.snapshot().bans.is_empty());
+
+    let refused = DeviceIdentity::from_seed(&[0x63; 32]).id();
+    for _ in 0..3 {
+        host.consent
+            .push_pairing(PairScript::Decide(PairDecision::Reject));
+        assert_eq!(
+            stranger_attempt(&host, [0x63; 32]).await,
+            pair_reject::DENIED
+        );
+    }
+    assert!(
+        host.trusted.banned_until(&refused).is_some(),
+        "a person said no"
+    );
+
+    audit.flush();
+    let records = log.read_all().unwrap();
+    let details = |d: &str| {
+        records
+            .iter()
+            .filter(|r| r.detail.as_deref() == Some(d))
+            .count()
+    };
+    assert_eq!(details(WITHDRAWN), 3, "{records:?}");
+    assert_eq!(details("DENIED"), 3, "{records:?}");
+    assert_eq!(details(NOT_ASKED), 0, "{records:?}");
+}
+
 /// Finding A of the review of the first fix round: since signal-protocol-1 a
 /// key this host does not pin takes its pairing admission at `HELLO`. Fresh
 /// keys that drop their streams after `HELLO_ACK` used to empty the
@@ -4169,10 +4285,11 @@ async fn every_admission_that_ends_before_its_request_is_counted() {
 /// its own lines (`pair_requested`, then the answer, or `REQUESTER_LEFT`
 /// when its stream dies at the popup) and is never counted as abandoned,
 /// whether it completes or not. Where the host's person is told that pairing
-/// is being refused ([`PairingPolicy::starved`]), the pairings the owner
-/// answered, or whose card's time ran out, are not counted; the one whose
-/// requester left before anyone answered is (the security review of the
-/// follow-ups).
+/// is being refused ([`PairingPolicy::starved`]), the pairings a person
+/// answered are not counted; the one whose requester left before anyone
+/// answered is (the security review of the follow-ups), and so is the one
+/// whose card's time ran out, since on the terminal a card can run out
+/// without ever having come up (the re-check of the follow-ups).
 #[tokio::test(start_paused = true)]
 async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4243,9 +4360,9 @@ async fn a_pairing_that_asked_is_not_counted_as_abandoned() {
             .any(|r| r.detail.as_deref() == Some(REQUESTER_LEFT)),
         "{records:?}"
     );
-    // The four emptied the budget; only the requester that left before
-    // anyone answered is counted.
-    assert_eq!(host.deps.policy.starved(), Some(1));
+    // The four emptied the budget; the card whose time ran out and the
+    // requester that left before anyone answered are counted.
+    assert_eq!(host.deps.policy.starved(), Some(2));
 }
 
 /// Finding A, its part (b) as the security review of the follow-ups found

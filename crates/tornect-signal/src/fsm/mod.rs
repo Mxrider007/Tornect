@@ -408,6 +408,29 @@ pub enum AuditEvent {
         /// The peer.
         device: DeviceId,
     },
+    /// A consent question that no person answered because nobody could
+    /// (findings app-cli-host-1, app-ui-consent-2): the host has no one to
+    /// ask or could not put the question ([`PairDecision::NotAsked`],
+    /// [`SessionDecision::NotAsked`]), or it was taken down before an answer
+    /// (`withdrawn`: a kill, or another session going live). Logged as a
+    /// `pair_rejected` or `session_denied` line with the detail
+    /// [`NOT_ASKED`] or [`WITHDRAWN`]: neither a person's refusal (`DENIED`)
+    /// nor an admission abandoned before its request ([`PAIR_ABANDONED`]).
+    ///
+    /// [`PairDecision::NotAsked`]: crate::pairing::PairDecision::NotAsked
+    /// [`SessionDecision::NotAsked`]: crate::pairing::SessionDecision::NotAsked
+    NotAsked {
+        /// The peer.
+        device: DeviceId,
+        /// The pinned label (a session request, or the re-pair of a pinned
+        /// device); none for a key this host does not pin (a declared name
+        /// is never logged).
+        label: Option<String>,
+        /// Which question it was.
+        popup: SuppressedPopup,
+        /// The question was withdrawn rather than never put.
+        withdrawn: bool,
+    },
     /// A consent popup was not shown because a remote session is live
     /// (§B.8.6.2: answered `BUSY`, `popup_suppressed_remote_session` logged,
     /// the owner notified afterwards).
@@ -424,6 +447,18 @@ pub enum AuditEvent {
 /// The `detail` of the log line of [`AuditEvent::RequesterLeft`]: not a wire
 /// code, nothing was sent.
 pub const REQUESTER_LEFT: &str = "REQUESTER_LEFT";
+
+/// The `detail` of the log line of [`AuditEvent::NotAsked`] for a question
+/// nobody could answer: not a wire code (the requester was answered
+/// `TIMEOUT` or `POPUP_TIMEOUT`). A `pair_rejected` or `session_denied` line
+/// with a `detail` it does not know is one the v0.1.0-slice.2 reader already
+/// reads.
+pub const NOT_ASKED: &str = "NOT_ASKED";
+
+/// The `detail` of the log line of [`AuditEvent::NotAsked`] for a question
+/// withdrawn before an answer: not a wire code (the requester was answered
+/// `BUSY`).
+pub const WITHDRAWN: &str = "WITHDRAWN";
 
 /// The `detail` of the log line of [`AuditEvent::PairNotSaved`]: not a wire
 /// code, the requester was answered `PAIR_ACCEPT`.
@@ -787,6 +822,22 @@ impl HandshakeAudit for HostAudit {
                     SuppressedPopup::Session => SessionEvent::SessionDenied,
                 })
                 .detail(REQUESTER_LEFT);
+                match label {
+                    Some(label) => record.peer(device, label),
+                    None => record.device(device),
+                }
+            }
+            AuditEvent::NotAsked {
+                device,
+                label,
+                popup,
+                withdrawn,
+            } => {
+                let record = SessionRecord::now(match popup {
+                    SuppressedPopup::Pairing => SessionEvent::PairRejected,
+                    SuppressedPopup::Session => SessionEvent::SessionDenied,
+                })
+                .detail(if withdrawn { WITHDRAWN } else { NOT_ASKED });
                 match label {
                     Some(label) => record.peer(device, label),
                     None => record.device(device),

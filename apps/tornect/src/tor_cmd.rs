@@ -370,7 +370,8 @@ async fn run_host(
     let router = direct.router.clone();
     let prompter = Prompter::stdin();
     if prompter.is_none() {
-        eprintln!("{}", crate::host::NO_TERMINAL_LINE);
+        let missing = crate::prompt::this_terminal_missing().unwrap_or("stdin is not a terminal");
+        eprintln!("{}", crate::host::no_terminal_line(missing));
     }
     let control = ControlChannel::default();
     // An administrator session's input goes through its administrator
@@ -2764,7 +2765,12 @@ pub(crate) fn explain_handshake(err: HandshakeError) -> anyhow::Error {
             pair_reject::TIMEOUT => {
                 "Nobody answered the pairing request on the host in time.".into()
             }
-            pair_reject::BUSY => "The host is in a session; try again when it has ended.".into(),
+            // Findings app-cli-host-1, app-ui-consent-2: also the answer for
+            // a pairing card taken down before anyone answered it.
+            pair_reject::BUSY => "The host could not ask about this pairing now: it is in a \
+                                  session, or the request was taken down there before anyone \
+                                  answered. Try again later."
+                .into(),
             // Review note 1 of the first fix round: each says what it is.
             pair_reject::IN_FLIGHT => {
                 "An earlier pairing attempt of this device is still open on the host (its request \
@@ -2880,6 +2886,25 @@ mod tests {
             "{busy}"
         );
         assert!(!busy.contains("  "), "one space between words: {busy:?}");
+    }
+
+    /// Findings app-cli-host-1, app-ui-consent-2: a pairing answered `BUSY`
+    /// may be one whose card was taken down before anyone answered, so the
+    /// text does not claim that the host is in a session.
+    #[test]
+    fn a_busy_pairing_refusal_names_a_withdrawn_request() {
+        let busy = format!(
+            "{:#}",
+            explain_handshake(HandshakeError::PairRejected {
+                reason: pair_reject::BUSY,
+                detail: None,
+            })
+        );
+        assert!(
+            busy.contains("in a session") && busy.contains("taken down"),
+            "{busy}"
+        );
+        assert!(!busy.contains("  "), "{busy:?}");
     }
 
     /// Design `invite` §2.5: `connect`, `ping` and `admin` take the host's ID

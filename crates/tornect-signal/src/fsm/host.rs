@@ -1563,6 +1563,16 @@ where
                     return reject_session(&mut chan, deps, &peer, messages::reject::POPUP_TIMEOUT)
                         .await;
                 }
+                // Nobody was asked, or the question was taken down (findings
+                // app-cli-host-1, app-ui-consent-2): logged as what it was,
+                // and the requester is told what is true, never that a person
+                // refused.
+                Ok(SessionDecision::NotAsked) => {
+                    return session_not_asked(&mut chan, deps, &peer, false).await;
+                }
+                Ok(SessionDecision::Withdrawn) => {
+                    return session_not_asked(&mut chan, deps, &peer, true).await;
+                }
                 Ok(decision) => match accepted(decision, &offered) {
                     Some(choice) => choice,
                     None => {
@@ -1892,7 +1902,9 @@ fn accepted(decision: SessionDecision, offered: &Answers) -> Option<PopupChoice>
         SessionDecision::AllowOnce => PopupChoice::AllowOnce,
         SessionDecision::AllowOnceViewOnly => PopupChoice::AllowOnceViewOnly,
         SessionDecision::AllowOnceAdmin => PopupChoice::AllowOnceAdmin,
-        SessionDecision::Deny => return None,
+        SessionDecision::Deny | SessionDecision::NotAsked | SessionDecision::Withdrawn => {
+            return None;
+        }
     };
     offered.offers(choice.level()).then_some(choice)
 }
@@ -2025,6 +2037,40 @@ where
     })
 }
 
+/// Answer a session request whose question no person answered (`withdrawn`:
+/// taken down before an answer; otherwise nobody could be asked), logged as
+/// such ([`AuditEvent::NotAsked`]) before it is answered (B11):
+/// `SESSION_REJECT{BUSY}` for a withdrawn question, `{POPUP_TIMEOUT}`
+/// otherwise.
+async fn session_not_asked<S>(
+    chan: &mut Channel<S>,
+    deps: &HostDeps,
+    peer: &TrustedPeer,
+    withdrawn: bool,
+) -> Result<HostOutcome, HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    deps.audit.record(AuditEvent::NotAsked {
+        device: peer.device,
+        label: Some(peer.label.clone()),
+        popup: SuppressedPopup::Session,
+        withdrawn,
+    });
+    let reason = if withdrawn {
+        messages::reject::BUSY
+    } else {
+        messages::reject::POPUP_TIMEOUT
+    };
+    chan.send(&SessionReject::new(reason), None).await?;
+    chan.close().await;
+    Ok(HostOutcome::SessionRejected {
+        device: peer.device,
+        label: peer.label.clone(),
+        reason,
+    })
+}
+
 /// The pairing admission a key this host does not pin takes at its `HELLO`
 /// (signal-protocol-1), held until the pairing is decided. The host-wide
 /// budget paid for it, so every one that ends before anyone could answer it
@@ -2045,8 +2091,12 @@ where
 ///   live session. They write lines of their own: `pair_requested` and
 ///   `REQUESTER_LEFT`, or the `BUSY` refusal.
 ///
-/// An attempt the owner answered, or whose card's time ran out, is not
-/// counted.
+/// So are the ones whose question nobody could answer or that was
+/// withdrawn ([`PairDecision::NotAsked`], [`PairDecision::Withdrawn`]), and
+/// the ones whose card's time ran out: on the terminal a question waits for
+/// the one before it, so a card can run out without ever having come up
+/// (the re-check of the follow-ups). Only an attempt a person answered is
+/// not counted.
 struct HelloAdmission<'a> {
     slot: Option<crate::pairing::InFlight>,
     deps: &'a HostDeps,
@@ -2061,7 +2111,8 @@ enum AdmissionStage {
     Admitted,
     /// Its `PAIR_REQUEST` opened the commitment; nobody answered yet.
     Asked,
-    /// The owner answered, or the card's time ran out.
+    /// A person answered (Allow or Refuse). A card whose time ran out, or
+    /// that nobody could answer, never gets here.
     Answered,
 }
 
@@ -2072,7 +2123,7 @@ impl HelloAdmission<'_> {
         self.stage = AdmissionStage::Asked;
     }
 
-    /// The owner answered, or the card's time ran out.
+    /// A person answered.
     fn answered(&mut self) {
         self.stage = AdmissionStage::Answered;
     }
@@ -2187,12 +2238,39 @@ where
             decision = tokio::time::timeout(timeouts::POPUP, deps.consent.pairing(&peer, &sas)) => decision,
         }
     };
-    if let Some(admission) = &mut admission {
-        admission.answered();
-    }
+    // Only a person's answer is one (the re-check of the follow-ups): a card
+    // whose time ran out may never have come up (the terminal shows one
+    // question at a time), and a question nobody could answer or that was
+    // withdrawn was answered by nobody. Those stay unanswered, so a stranger
+    // holding the slots with them is told to the host's person.
+    let mut answered = || {
+        if let Some(admission) = &mut admission {
+            admission.answered();
+        }
+    };
     match decision {
         Err(_) => pair_refused(chan, refuse(messages::pair_reject::TIMEOUT)).await,
+        // Nobody was asked, or the question was taken down (findings
+        // app-cli-host-1, app-ui-consent-2): never counted toward the
+        // temp-ban, logged as what it was, and the requester is told what is
+        // true: nobody answered, or the host is busy.
+        Ok(decision @ (PairDecision::NotAsked | PairDecision::Withdrawn)) => {
+            let withdrawn = decision == PairDecision::Withdrawn;
+            deps.audit.record(AuditEvent::NotAsked {
+                device: *device,
+                label: pinned.map(str::to_owned),
+                popup: SuppressedPopup::Pairing,
+                withdrawn,
+            });
+            let reason = if withdrawn {
+                messages::pair_reject::BUSY
+            } else {
+                messages::pair_reject::TIMEOUT
+            };
+            pair_refused(chan, reason).await
+        }
         Ok(PairDecision::Reject) => {
+            answered();
             if pinned.is_none() {
                 let until = deps
                     .trusted
@@ -2204,6 +2282,7 @@ where
             pair_refused(chan, refuse(messages::pair_reject::DENIED)).await
         }
         Ok(PairDecision::Accept { label }) => {
+            answered();
             let wanted = match label {
                 Some(l) => normalize_label(&l),
                 None => declared_name.to_owned(),
