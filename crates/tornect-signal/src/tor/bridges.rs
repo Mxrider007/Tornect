@@ -623,7 +623,9 @@ impl Remembered {
     }
 
     /// For `doctor`, when the next `auto` start tries a bridge first: why,
-    /// and how to undo it.
+    /// and how to undo it. The reset tries direct Tor, a Tor handshake a
+    /// censoring network sees (decision M1-40), so the note says that before
+    /// it recommends it to someone who may be censored.
     #[must_use]
     pub fn bridge_note(&self) -> Option<String> {
         if !self.demotes_direct() {
@@ -635,8 +637,9 @@ impl Remembered {
             None => "an earlier start needed a bridge".to_owned(),
         };
         Some(format!(
-            "{why}, so Tor tries {bridge} first and direct Tor last; \
-             `{FORGET_COMMAND}` checks direct Tor and, if it works, forgets the bridge"
+            "{why}, so Tor tries {bridge} first and direct Tor last; if this network \
+             does not block Tor, `{FORGET_COMMAND}` checks direct Tor (the network can \
+             see that attempt) and, if it works, forgets the bridge"
         ))
     }
 }
@@ -1300,6 +1303,19 @@ mod tests {
         let old = memory(Rung::Snowflake, None).bridge_note().unwrap();
         assert!(old.starts_with("an earlier start needed a bridge"), "{old}");
         assert!(old.contains(FORGET_COMMAND), "{old}");
+        // The reset tries direct Tor, which a censoring network sees (decision
+        // M1-40): the note says so before it recommends it.
+        for note in [note, old] {
+            let reset = note.find(FORGET_COMMAND).unwrap();
+            assert!(
+                note[..reset].ends_with("if this network does not block Tor, `"),
+                "{note}"
+            );
+            assert!(
+                note[reset..].contains("(the network can see that attempt)"),
+                "{note}"
+            );
+        }
         assert_eq!(memory(Rung::Obfs4, Some(1)).bridge_note(), None);
         assert_eq!(memory(Rung::Direct, Some(0)).bridge_note(), None);
     }
