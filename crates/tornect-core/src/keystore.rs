@@ -147,11 +147,18 @@ impl FileSecretStore {
     /// once, audit core-storage-4) holds an exclusive lock on its temporary
     /// file from just after creating it until it has written and synced it,
     /// so a file is removed only when its lock can be taken, and only when it
-    /// was last written more than [`TEMPORARY_AGE`] ago, as read both before
-    /// the lock is taken and after it from the locked file, which covers the
-    /// instants between a writer's create and its lock and between its
-    /// unlock and its rename or link (the lock goes first: on Windows it
-    /// would stay on the secret and keep other processes from reading it).
+    /// was last written more than [`TEMPORARY_AGE`] ago, as read before the
+    /// lock is taken and again after it, from the locked file and from the
+    /// name; the age covers the instants between a writer's create and its
+    /// lock and between its unlock and its rename or link (the lock goes
+    /// first: on Windows it would stay on the secret and keep other
+    /// processes from reading it). On Unix the name must also still hold the
+    /// file whose lock was taken (the same device and inode): another
+    /// process's sweep may have removed that one, and a writer given its
+    /// name to a new file. Windows is not compared so, and the name's age
+    /// stands in for it there. The removal itself goes by the name, so a
+    /// file given the name in the instant between these checks and the
+    /// removal would still be removed.
     /// The lock is `flock` on Linux and `LockFileEx` on Windows, both
     /// released by the system when their process ends, so a crashed writer's
     /// file is free; a file whose time lies in the future is kept.
@@ -186,15 +193,41 @@ impl FileSecretStore {
             // link, so the time read above may be the old one of a crashed
             // process's file of the same name that this writer has since
             // truncated and written: read it again from the locked file
-            // (the security review of followups-b3, note 3).
+            // (the security review of followups-b3, note 3). And the name
+            // may hold another file by now, whose lock was never taken:
+            // another process's sweep removed the opened one, and a writer
+            // gave its name to a new file (the QA check of followups-b4).
             if file.try_lock().is_ok()
                 && old(file.metadata())
+                && holds(&path, &file)
+                && old(std::fs::symlink_metadata(&path))
                 && std::fs::remove_file(&path).is_ok()
             {
                 removed += 1;
             }
         }
         removed
+    }
+}
+
+/// Whether the name `path` holds the file `file` was opened from: on Unix,
+/// the same device and inode. Elsewhere this crate cannot compare the two
+/// (the standard library's file index is not stable) and says yes;
+/// [`FileSecretStore::sweep_temporaries`] reads the name's own age as well,
+/// which a writer's new file does not pass.
+fn holds(path: &Path, file: &std::fs::File) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match (file.metadata(), std::fs::symlink_metadata(path)) {
+            (Ok(opened), Ok(named)) => (opened.dev(), opened.ino()) == (named.dev(), named.ino()),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, file);
+        true
     }
 }
 
@@ -971,6 +1004,72 @@ mod tests {
             [9u8; 32],
             "a writer's fresh file was swept"
         );
+    }
+
+    /// The QA check of followups-b4: between the sweep's open and its lock,
+    /// another process's sweep removed the old file, and a writer of the
+    /// same name created, wrote and let go of its own. The sweep's handle
+    /// is still the old, unlinked file, whose lock is free and whose time is
+    /// old; the writer's file at the name must stay.
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_file_that_took_the_opened_ones_name_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let tmp = aged(
+            dir.path(),
+            "host-identity.ed25519-seed.secret.4242-0.tmp",
+            std::time::Duration::from_secs(3600),
+        );
+        let _hook = seam::set(move |point, path| {
+            if point == seam::Point::SweepBeforeLock {
+                std::fs::remove_file(path).unwrap();
+                let writer = write_temporary(path, &[9u8; 32]).unwrap();
+                let _ = writer.file().unlock();
+            }
+        });
+        let removed = store.sweep_temporaries();
+        assert_eq!(
+            std::fs::read(&tmp).ok(),
+            Some(vec![9u8; 32]),
+            "a writer's fresh file was swept (removed = {removed})"
+        );
+    }
+
+    /// The QA check of followups-b4, on its own: the file the name holds
+    /// when the sweep has its lock is not the one it locked, and its time
+    /// is old too (a writer whose clock went back, here a file that holds
+    /// its lock): it stays, since its own lock was never taken.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_lock_the_sweep_never_took_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let name = "host-identity.ed25519-seed.secret.4242-0.tmp";
+        let tmp = aged(dir.path(), name, std::time::Duration::from_secs(3600));
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let _hook = seam::set({
+            let held = std::rc::Rc::clone(&held);
+            move |point, path: &Path| {
+                if point == seam::Point::SweepBeforeLock {
+                    std::fs::remove_file(path).unwrap();
+                    let dir = path.parent().unwrap();
+                    let name = path.file_name().unwrap().to_str().unwrap();
+                    let writer = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(aged(dir, name, std::time::Duration::from_secs(3600)))
+                        .unwrap();
+                    writer.lock().unwrap();
+                    *held.borrow_mut() = Some(writer);
+                }
+            }
+        });
+        assert_eq!(store.sweep_temporaries(), 0);
+        assert!(tmp.exists(), "a file another process holds was swept");
+        if let Some(writer) = held.borrow_mut().take() {
+            let _ = writer.unlock();
+        }
     }
 
     /// The security review of followups-b3, note 3 (point 2): `put_new`'s
