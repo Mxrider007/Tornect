@@ -44,7 +44,7 @@
        @@NOT_REVIEWED_LATER@@ (below); add every later documentation-only commit, once merged, to the appendix of
        packaging/release/NOTES-v0.1.0-slice.3-changes.md (the list that *Security reviews*' paragraph "Not reviewed"
        refers to), and name in that paragraph any that changes the plan or the decisions beside 5a4c3a5b, 9934d574,
-       685e8211 and 4da8bb1e (if a merge changed these hashes, name the new ones);
+       685e8211, 4da8bb1e, 84d854af and 21b940e6 (if a merge changed these hashes, name the new ones);
      - `cargo xtask dist` at that commit, both platforms, clean tree (the trial run of 2026-12-08 at 759c023e does not
        count), with the smoke tests of docs/RELEASING.md step 4
        (Linux natively, Windows under Wine);
@@ -79,7 +79,7 @@
        @@INTEGRATION_REVIEW@@ (the integration security review's last part: its date, the merges and commits it read,
        its verdict, whether it ran the plan's §B.8.16 checklist item by item on the final tree, which lines of the two
        release documents it read, and whether it read the documentation commits after ff91ed42 that change the plan or
-       the decisions (5a4c3a5b, 9934d574, 685e8211, 4da8bb1e and any later one)),
+       the decisions (5a4c3a5b, 9934d574, 685e8211, 4da8bb1e, 84d854af, 21b940e6 and any later one)),
        @@NOT_REVIEWED_LATER@@ (what no review read after 7bd8af2f up to the release commit and the text before it does not
        name: the code commits by hash,
        a merge resolved by hand, and the documentation commits that change the plan or the decisions; and, if the last
@@ -1168,8 +1168,8 @@ linux-host-1's merged code, the merge `7bd8af2f` and `4c74489c`, and the plan's 
 slice.2 as one diff (to `6dbfb840`). No review has read: `bf7d9f44`, `7b451860`, `6154ce8d` and `f8409463` (xtask's tests of
 the release documents) and `0bc9b117` (`tests/live/upgrade-check.py`), none in the zips; the merge `751f1e1f` (the
 group's reviews read its commits on the lane); and the documentation commits after `ff91ed42` that change the plan
-or the decisions, `5a4c3a5b` and `9934d574` (decision M1-141), `685e8211` and `4da8bb1e` (the plan and decision M1-142
-for group integration-1, and the third part's corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
+or the decisions, `5a4c3a5b` and `9934d574` (decision M1-141), `685e8211`, `4da8bb1e`, `84d854af` and `21b940e6` (the
+plan and decisions M1-142 and M1-143 for group integration-1, and corrections); and @@NOT_REVIEWED_LATER@@ The commits since `v0.1.0-slice.2` that change only documentation and
 records need no security review: the commits listed by hash, with what counts as such, in the appendix of
 `packaging/release/NOTES-v0.1.0-slice.3-changes.md` (linked in *What is new since slice.2*); and the merge commits, which brought their branches in
 without a change of their own (the hand-resolved `7bd8af2f` is named above). The code commits that slice.2's notes
