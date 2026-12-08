@@ -1,5 +1,5 @@
 {
- "what": "What the agents of the second build machine returned for the fix groups of 2026-12-06/07 (the security review's follow-ups and the groups that had not run), one entry per agent: 'fix:<group>' is the author, 'review:<group>' the security reviewer who read the range from a snapshot, 'refute:<group>' the second check that took each fix away to see its test fail, 'fixup:<group>' the author of the follow-up fixes and 'recheck:<group>' the reviewer's second reading. Paths are those of the build machine; the lane worktrees named in them no longer exist. For the groups release-tooling-2, r2-windows and portal-token the build machine stopped after the two reviews: 'fixup:<group>' there is the author who went on from the first follow-up author's commits, and answers for all of them.",
+ "what": "What the agents of the second build machine returned for the fix groups of 2026-12-06 to 2026-12-08 (the security review's follow-ups and the groups that had not run), one entry per agent: 'fix:<group>' is the author, 'review:<group>' the security reviewer who read the range from a snapshot, 'refute:<group>' the second check that took each fix away to see its test fail, 'fixup:<group>' the author of the follow-up fixes and 'recheck:<group>' the reviewer's second reading. Paths are those of the build machine; the lane worktrees named in them no longer exist. For the groups release-tooling-2, r2-windows and portal-token the build machine stopped after the two reviews: 'fixup:<group>' there is the author who went on from the first follow-up author's commits, and answers for all of them. The group serde-json (the update of serde_json for three advisories of 2026-12-06/07) has other roles: 'research:serde-json' verified the advisories and the releases against their sources, 'update:serde-json' made the update, 'review:serde-json' is the supply-chain reviewer and 'refute:serde-json' the second reader.",
  "results": {
   "fix:followups-a": {
    "start": "687a90cd1f7b6f4b1608d2380e6e70d2c6004520",
@@ -3656,6 +3656,1187 @@
     }
    ],
    "tree_clean": true
+  },
+  "fix:followups-b3": {
+   "start": "3a89d6cdc4383061479ea60ac25e2daed06d96aa",
+   "head": "df314d3f1f62948748ecfe1965dd5bb74120325b",
+   "outcomes": [
+    {
+     "id": "followups-b2-security-note-2 (item 5: keystore lock held across rename/link on Windows, os error 33)",
+     "outcome": "fixed",
+     "commits": [
+      "3a89d6cd"
+     ],
+     "test": "keystore::tests::the_temporary_files_lock_is_let_go_before_it_is_put_in_place. Before the fix (log target/tmp/logs/followups-b3-i5a.log): \"panicked at crates/tornect-core/src/keystore.rs:745:9: the lock was still held when the secret took its name\". The unchanged two-first-starts test first_run_identity_is_created_once_under_contention passes.",
+     "notes": "This commit was already on the branch when I started (HEAD 3a89d6cd, made after the VM restart by the earlier run of this task). It is the first commit after 20630ae9 and stands on its own. I read it against the brief and against the trial 51c02dd0 and kept it as it is. A helper, staged(), writes and syncs the temporary file under its lock, drops the handle (which releases the lock), and only then renames or links. The commit message explains what protects the file from another process's sweep between the unlock and the rename: the sweep's TEMPORARY_AGE rule (60 s). It also covers the stalled-writer case: the rename then fails with NotFound, or put_new falls back to put; no secret is lost and no other file is removed. I checked put_new's fallback in the code (Err(_) with no path present leads to self.put). The draft's own staged() held the lock across place() and so fixed nothing; that part was thrown away. The Windows behaviour cannot be run on this machine: Wine does not reproduce error 33 (the contention test passed there 7 times of 7). Only GitHub's Windows runner showed the fix shape working (trial run 47783158521)."
+    },
+    {
+     "id": "followups-b2-security-note-5 (item 1: a day's file that cannot be opened stays closed 24 h)",
+     "outcome": "fixed",
+     "commits": [
+      "b9e9f038"
+     ],
+     "test": "telemetry::daily::tests::a_days_file_that_could_not_be_opened_is_tried_again_each_minute. With the retry taken away (followups-b3-i1c.log): \"panicked at crates/tornect-core/src/telemetry/daily.rs:650:9: assertion left == right failed, left: \\\"\\\", right: \\\"a line a minute later\\\\n\\\"\".",
+     "notes": "At the start the tree held an uncommitted daily.rs. It was not the recovery patch the orchestrator named: it was item 1 as the post-restart run had applied it from the draft, the same code with the constant moved above the struct and a doc link. I did not discard it. I checked it against the draft and the brief, saw its test fail with the retry taken out, then restored it and committed it. Kept from the draft unchanged: REOPEN_AFTER = 60 s, the `tried` timestamp, a clock set back counting as due, and the reset at the change of day. Each retry also prunes older days, as the open at the change of day always did (at most once a minute)."
+    },
+    {
+     "id": "followups-b2-security-note-6 (item 2: unbounded wait on the log file lock)",
+     "outcome": "fixed",
+     "commits": [
+      "87f3dec2"
+     ],
+     "test": "telemetry::daily::tests::a_lock_that_is_never_let_go_holds_nothing_up. Before the fix (followups-b3-i2a.log): \"panicked at crates/tornect-core/src/telemetry/daily.rs:690:14: a writer waited for a lock that is never let go: Timeout\" (finished in 20.00s).",
+     "notes": "The draft had only the LOCK_WAIT constant and the test, with no implementation; I wrote the implementation. lock_within() tries try_lock every 2 ms for up to LOCK_WAIT = 100 ms, then goes on without the lock: that is the existing path for a file system that refuses locks. A `contended` flag makes the next lines try once without waiting until the lock is taken again, so a lock that is never released costs one 100 ms wait, not one per line. empty() uses the same bound. Each line is still one append, so lines do not mix. What is given up is the exact cap: each further process can pass it by one line per race, as the module comment already said. On Windows the lock is mandatory, so while a stopped holder keeps it, lines and the emptying fail instead of hanging. Changes to the draft test: Instant is unqualified (the unused-qualifications lint), the bounds are 1 s, and the line-count and emptied checks are cfg(unix) with the reason in a comment. The draft version would have failed on the native Windows CI job, where reads and writes under another handle's lock fail. Not run: a variant without the `contended` flag. By reasoning it fails, because 20 waits of 100 ms are 2 s, above the 1 s bound."
+    },
+    {
+     "id": "followups-b2-security-note-4 (item 3: purge does nothing through a log-folder link; failures unreported)",
+     "outcome": "fixed",
+     "commits": [
+      "68693a2b"
+     ],
+     "test": "telemetry::tests::purging_goes_through_a_log_folder_that_is_a_link and telemetry::tests::a_log_file_that_could_not_be_deleted_is_counted (both unix). With the old behaviour behind the new return type (followups-b3-i3a.log): \"left: PurgedLogs { purged: 0, failed: 0 } right: PurgedLogs { purged: 2, failed: 0 }\" and \"left: PurgedLogs { purged: 0, failed: 0 } right: PurgedLogs { purged: 0, failed: 2 }\".",
+     "notes": "The draft had only the folder-link test; I kept it, adapted to the new return type, and wrote the rest. purge_log_files now follows a folder link (std::fs::metadata instead of symlink_metadata), as the writer does. Entries are still checked with entry.file_type() and the exact daily name, so a link in a file's place, its target and every other name stay. It returns a new public tornect_core::telemetry::PurgedLogs { purged, failed }. Callers, with the fewest lines: rotate.rs (the field type and its test), main.rs cmd_rotate_id (one extra eprintln when failed > 0), ui/backend.rs rotate_at_close (one extra say() on stdout when failed > 0). The failure test makes the folder 0500; it skips itself where the account can still write (root). Left as before: a read_dir failure on the folder still returns zero counts."
+    },
+    {
+     "id": "followups-b2-second-check-note-4 (item 4: check-then-open link race in open_day and daily::empty, inaccurate doc line)",
+     "outcome": "fixed",
+     "commits": [
+      "f8634edb"
+     ],
+     "test": "telemetry::daily::tests::a_link_swapped_in_after_the_check_is_refused (unix). With the post-open check taken away (followups-b3-i4a.log): \"panicked at crates/tornect-core/src/telemetry/daily.rs:879:9: the link was followed\".",
+     "notes": "I did not use O_NOFOLLOW. tornect-core has no libc dependency, std has no constant for it, and the value differs by system and processor (Linux x86-64 and arm64 differ). No dependency may be added. Instead, open_regular() keeps the check before the open and adds one after it: the handle must be a regular file and, on Unix, must have the same (dev, ino) as what the name holds once the open has returned. A swapped-in link or a replaced file is refused before anything is written or emptied. Residue: an open with create can leave an empty file where a dangling link pointed, with nothing written into it. On Windows only the check before the open applies, as before. The doc of empty() now says what the code does. Kept from the draft: open_regular's closure shape and the test, minus its pointless set_len and with a check that the link's target is untouched. The draft's open_regular only moved the old check and did not close the race; I added the check after the open."
+    },
+    {
+     "id": "followups-b2-second-check-note-2 + security-note-9 + second-check-note-3 (item 6: missing tests)",
+     "outcome": "fixed",
+     "commits": [
+      "df314d3f"
+     ],
+     "test": "keystore::tests::a_writers_temporary_file_is_locked_against_the_sweep: with the lock taken out of write_temporary (followups-b3-i6-nolock.log) it panicked at keystore.rs:776:9 with left: 1 (expected 0). unattended::tests::qa_blank_lines_before_a_genuine_outcome_line_still_count: with the blank-line skip in outcomes_beyond taken away (followups-b3-i6-noblank.log) it panicked at tests.rs:7259:5 with [(UnattendedAuthSucceeded, None), (UnattendedAuthFailed, Some(\"abandoned\"))], left: 2. unattended::tests::qa_a_torn_line_before_a_genuine_outcome_line_still_counts: with `prev = hash;` for a torn line taken away (followups-b3-i6-notorn.log) it panicked at tests.rs:7231:5 with the same two lines. In each run with one piece taken away, the other two tests passed; all three pass as-is (followups-b3-i6-as-is.log).",
+     "notes": "All three tests are kept exactly as the draft or the second check wrote them; only rustfmt layout differs. store.rs itself is unchanged. It was edited only for the take-away runs and restored with git checkout; the final status was clean apart from the two test files that were committed."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add row: \"Keystore: two first starts at once on Windows end with one identity, and neither fails with os error 33 (followups-b2 security note 2, commit 3a89d6cd) — NEEDS-DEVICE(windows). Recipe: on native Windows 10/11, in the repository, run `for /L %i in (1,1,20) do cargo test -p tornect-core --lib keystore::tests::first_run_identity_is_created_once_under_contention` and expect 20 passes. Then, with an empty folder C:\\t\\race, run in PowerShell `$env:TORNECT_HOME='C:\\t\\race'; 1..2 | % { Start-Process -NoNewWindow -FilePath .\\tornect.exe -ArgumentList 'id' }`: both processes must print the same 56-character ID and no error. The native Windows CI job runs the first part on every push (trial run 47783158521 green); Wine on the build VM does not reproduce the failure.\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add row: \"Log file: a lock never released costs one 100 ms wait, not a hang (followups-b2 security note 6, commit 87f3dec2) — CI (native Windows job runs telemetry::daily::tests::a_lock_that_is_never_let_go_holds_nothing_up; on Windows only its time bounds are asserted, since the mandatory lock makes the unlocked writes fail). VERIFIED on Linux by the same test.\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add row: \"Rotate ID purges through a log folder that is a link, and reports files it could not delete (followups-b2 security note 4, commit 68693a2b) — VERIFIED on Linux (telemetry::tests::purging_goes_through_a_log_folder_that_is_a_link, a_log_file_that_could_not_be_deleted_is_counted); NEEDS-DEVICE(windows). Recipe: move the folder `tornect doctor` names on its `log file:` line to D:\\tlogs, then `mklink /J <old folder> D:\\tlogs`. Start and close `tornect host` once so a day's file exists, and copy it to an earlier day's name (tornect.2026-11-01.log). Open that copy without sharing in PowerShell: `$f=[System.IO.File]::Open('D:\\tlogs\\tornect.2026-11-01.log','Open','Read','None')`. Run `tornect rotate-id --yes` and expect both stderr lines: \\\"deleted this computer's daily log files, which could name the old ID (1 file(s))\\\" and \\\"1 of this computer's daily log files could not be deleted, and they can name the old ID: delete them by hand (tornect doctor names their folder)\\\". Then `$f.Close()`, run it again, and expect the file gone.\""
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "Add row: \"Log file: a day's file that could not be opened at the change of day is tried again each minute (followups-b2 security note 5, commit b9e9f038) — VERIFIED (telemetry::daily::tests::a_days_file_that_could_not_be_opened_is_tried_again_each_minute; CI on Windows and macOS).\""
+    },
+    {
+     "file": "packaging/release/ (the slice.3 notes)",
+     "change": "Under fixes, add: \"The daily log file is tried again each minute when it could not be opened at midnight UTC, instead of staying closed for the day. A Tornect process stopped while it held the log file's lock (a terminal host suspended with Ctrl+Z) no longer stops the other processes' logging or Rotate ID: they wait at most 100 ms, then go on (on Windows those lines are dropped until the stopped process goes on). Rotate ID now deletes the daily log files when the log folder is a link to another folder, and says how many it could not delete. On Windows, a second Tornect started at the same moment as the first on a new home no longer fails with 'another process has locked a portion of the file' (os error 33).\" Under known limits, keep the lines for security-review notes 1 and 7 and the earlier open items, and add: \"On Windows, a link swapped into the daily log file's place between Tornect's check and its open would be followed; only the account that owns the log folder can do that.\""
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "In the followups-b2 review notes table: security note 2 fixed in lane F (3a89d6cd); note 4 fixed (68693a2b); note 5 fixed (b9e9f038); note 6 fixed (87f3dec2); note 8(e), the inaccurate doc line of daily::empty, fixed in code (f8634edb), so drop it from the orchestrator's documentation list; note 9's first test gap closed (df314d3f). Second check: note 2 closed (df314d3f), note 3 closed with its two tests as written (df314d3f), note 4 fixed with a check after the open rather than O_NOFOLLOW (f8634edb; the reason is in the commit)."
+    }
+   ],
+   "behaviour_changes": "Log file (every process with a log file, Linux and Windows): a day's file that could not be opened is tried again at most once a minute, where before it stayed closed until the next UTC day; each try also prunes older days. The writer and Rotate ID's emptying of today's file wait at most 100 ms for the file lock and then go on without it. On Unix such lines are written, and the day's cap can be passed by one line per race. On Windows the mandatory lock makes those lines, or the emptying, fail while the holder keeps the lock. After one wait runs out, later lines do not wait until the lock is taken again. On Unix, open_day and empty refuse a handle that is not the regular file the name holds after the open (a link swapped in). The error text for a non-regular file is now \\\"not a regular file\\\"; only its kind reaches the user. Rotate ID: a log folder that is a link is now purged through the link, where before nothing was deleted. tornect_core::telemetry::purge_log_files now returns PurgedLogs { purged, failed } instead of usize. `tornect rotate-id` prints a new stderr line when files could not be deleted: \\\"N of this computer's daily log files could not be deleted, and they can name the old ID: delete them by hand (tornect doctor names their folder)\\\". The window's Rotate ID prints the same on stdout as \\\"Rotate ID: N daily log file(s) could not be deleted, ...\\\". Neither names a path. Keystore (commit 3a89d6cd): the temporary file's lock is released before the rename or link, so on Windows a concurrent reader of a newly stored secret no longer fails with os error 33. A writer stopped for over 60 s exactly between that release and its rename can lose its temporary file to another process's sweep; put then returns an error, or put_new falls back to put. No change to anything sent to a peer or to the format of any stored file.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (on df314d3f, log target/tmp/logs/followups-b3-full.log)",
+     "result": "test-exit=0; sumtests: 3076 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (on df314d3f)",
+     "result": "Finished `dev` profile [optimized] target(s) in 8m 09s; winlint-exit=0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps (on df314d3f)",
+     "result": "FAILED, doc-exit=101: \"error: public documentation for `sweep_temporaries` links to private item `is_temporary_name` --> crates/tornect-core/src/keystore.rs:145:24\". The line comes from the branch's base (d8dada4b) and is already fixed on main by cbfa5118, which this lane does not carry. Applying that one-line fix temporarily (by sed; git apply refused the patch because its context overlaps commit 3a89d6cd's hunk) gave \"Generated .../doc/tornect/index.html and 11 other files\", doc-exit=0. The file was restored and the tree is clean. Main's line 145 and this lane's changes at lines 148-156 are two lines apart, so a merge should not conflict."
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings and cg fmt --all -- --check, before each commit (check.sh logs i1d, i2c, i3b, i4b, plus each commit's pre-commit hook)",
+     "result": "clippy-exit=0, fmt-exit=0 every time; every commit's hook ended with \"Finished `dev` profile\" and commit-exit=0"
+    },
+    {
+     "command": "filtered runs per item: cg test --workspace -- telemetry:: rotate::tests; keystore::tests::a_writers... qa_a_torn... qa_blank...",
+     "result": "all green with the fixes (e.g. i4b: 30 passed telemetry tests; i3b: 3 rotate tests ok); each new test failed with its fix taken away, failing lines listed in outcomes"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com> on every commit"
+    }
+   ],
+   "open_items": [
+    "Windows runtime of all six items is unverified: Wine on this VM does not reproduce the os error 33 failure, and the native Windows CI job is the only runtime evidence for item 5 (trial run 47783158521). Recipes are in doc_changes_needed.",
+    "Start state: the orchestrator expected no commits and the recovery patch in the tree. The branch already had commit 3a89d6cd (item 5, made after the restart by the earlier run of this task) and an uncommitted daily.rs that held item 1 as applied from the draft, not the recovery patch. I kept and reviewed both instead of restoring daily.rs: its test failed with the fix taken away. No other file was modified.",
+    "The doc step fails on this branch because of the base's keystore.rs:145 private intra-doc link. Main fixed it in cbfa5118. It passes with that fix applied, so expect it green after the merge onto main.",
+    "Item 2: a variant without the `contended` flag was not run. By reasoning the test fails (20 waits of 100 ms are 2 s, above the 1 s bound). The second check should confirm it.",
+    "Item 4 on Windows: the check-then-open race remains, since only the check before the open applies there. On Unix, a dangling link swapped in can leave an empty file at its target; nothing is written into it. O_NOFOLLOW was not used: no libc in tornect-core, and the value differs by architecture.",
+    "Item 3: a log folder that exists but cannot be listed (read_dir fails) still yields PurgedLogs { 0, 0 } with no report.",
+    "Not-yours items (security notes 1, 3, 7, 8 and the earlier open items) were left alone; none turned out to be a two-line change while I read the code."
+   ]
+  },
+  "review:followups-b3": {
+   "verdict": "No blocking findings for followups-b3 (20630ae9..df314d3f). Read statically from a detached snapshot at df314d3f, which has since been removed. Each of the six items closes the scenario in its finding on Linux/Unix, with one gap: the Windows window does not show the purge-failure report (nonblocking 1). Each new test fails when its piece is taken away. I checked the author's logs i5a, i1c, i2a, i3a, i4a, i6-nolock, i6-noblank and i6-notorn: each shows the named test FAILED at the cited line. followups-b3-full.log sums to 3076 passed, 0 failed, 23 ignored. Nothing unrelated changed: 7 .rs files, no Cargo.toml or Cargo.lock change. The b2533193 contention test is unchanged (keystore.rs:551-591). Nothing is reachable by a remote peer: no wire change, no new per-attempt line, and the new terminal and window lines are triggered only by a local Rotate ID and name no path.\n\nPer item:\n- (5) Keystore, 3a89d6cd. staged() (keystore.rs:356-363) drops the locked handle before rename/hard_link. put (238-241) and put_new (255-268) both go through it. Between the unlock and the place step, only the sweep's age rule guards the file (170-177). Slice.2 also closed the file before its rename, so this is no regression against the published build.\n- (1) Reopen, b9e9f038. write_line (daily.rs:144-161) retries at most once per REOPEN_AFTER = 60 s. tried is reset to the latest read, so a clock set back costs one extra try, not one per line.\n- (2) Lock wait, 87f3dec2. lock_within (205-216) is bounded at 100 ms plus one 2 ms sleep. The contended flag (165-171) limits the wait to once while a holder never lets go. empty() (320) uses the same bound. write() swallows errors (190-191), so the test's unwrap holds on Windows.\n- (3) Purge, 68693a2b. telemetry.rs:308 now uses metadata, which follows a folder link. Entries are still filtered by entry.file_type().is_file() and is_daily_name (319), with no recursion, so only exact daily names are removed.\n- (4) Swapped link, f8634edb. open_regular (daily.rs:421-441) checks before the open, and on Unix checks again after it: the handle's dev/ino must match the name's lstat. chmod and writes happen only after that check. Before, open_day's fchmod could reach a swapped link's target.\n- (6) Tests, df314d3f. They are meaningful.\n\nChecklist:\n1. Consent gating: N/A (no session or capture code touched).\n2. Envelope: N/A.\n3. Pairing: N/A.\n4. §B.8 unattended: N/A for code. unattended/store.rs is unchanged; only tests were added (tests.rs:7201-7260).\n5. Key material: PASS. The temporary file is still created 0600 under lock and synced before the place step (keystore.rs:324-343). No secret reaches an error or log text; the new texts are counts only.\n6. Transport: N/A.\n7. Unsafe: N/A (tornect-core forbids unsafe; none added).\n8. Abuse/UX: N/A. Indicator, panic and view-only are untouched, and sessions.log writing is unchanged.\n9. Fuzz: N/A (no new parser; the note-9 fuzz gap for outcomes_beyond stays open).\n10. Dependencies: PASS by diff (no manifest change). cargo deny was not run, since the review was static.\n11. §B.8.16: the Store bullet (\"atomic writes, single writer, 0600/ACL\") is PASS for FileSecretStore, since write, sync, then rename/link is kept. The Logs bullet is N/A, as sessions.log is untouched. The other bullets are N/A.\n\nFiles read in full or in part: keystore.rs 1-460 plus the test diffs; daily.rs 1-470 plus all test diffs; telemetry.rs 200-489 plus the test diffs; rotate.rs 40-89; main.rs 1180-1330; ui/backend.rs 3600-3690; host.rs 1673-1684; unattended/store.rs outcomes_beyond 670-730; tests.rs head and 370-390; PLAN §B.8.16; decisions M1-100 to M1-110; the brief; and the followups-b2 notes. Not read: session_log.rs (append_chained), the rest of store.rs, the trial branch 51c02dd0 and CI run 47783158521, hostile-store.rs, and the other lanes' files.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "Low: the Windows window never shows the purge-failure count, so the proposed release note overclaims",
+     "detail": "apps/tornect/src/ui/backend.rs:3657-3663 reports logs.failed only through say(), which writes to stdout (host.rs:1676). The release binary is windows_subsystem = \"windows\" (main.rs:16). A window started from Explorer or the Start menu, which is how the beta's Windows tester starts it, has no stdout. The finding's named case (an antivirus holding a file on Windows) therefore stays unreported where the beta runs, and the window still never says how many files were deleted, which the brief asked for. The proposed release note says Rotate ID 'says how many it could not delete', which is true only for the command line or a window started from a terminal. Accept either: correct the release note and known limits to say so, or also write a pathless tracing::warn with the count (it reaches the daily log the tester attaches), or show a card before closing."
+    },
+    {
+     "title": "Low: on Windows the bounded wait turns a slow but live holder into dropped log lines",
+     "detail": "daily.rs:165-176 and 205-216. Before this change, a writer on Windows waited until the holder released and then wrote the line. Now any hold over 100 ms (an I/O stall, an antivirus filter) sends the line down the unlocked path, where the mandatory LockFileEx makes the write fail, so the line is dropped. After one timeout, the contended flag makes the next line try at zero wait, so a line that meets another process's normal microsecond-long hold is also dropped until this writer takes the lock once. Only the stopped-holder case is disclosed. Only the diagnostic daily file is affected; sessions.log is not. Suggested: in contended mode on Windows, still wait a few ms; or add the slow-holder case to the behaviour notes and the pending decision row."
+    },
+    {
+     "title": "Low: the keystore drops the lock before the rename/link on Unix too, which leaves a narrow path back to two identities",
+     "detail": "keystore.rs:356-363 plus the put_new fallback at 263-266. Only Windows needed the early unlock; on Unix flock is advisory and blocks no reader. Between the unlock and the hard_link, only the age read before try_lock (170-181) guards the file. If a sweep in another process judges the temporary file old, it removes it. Two ways it can: (a) a crashed earlier process with the same pid left a temporary file of the same name with counter 0, and the sweep read its mtime before this writer truncated it (the second check's note 5, now with a wider window); (b) the home is on a network file system whose server clock lags the local one by more than 60 s, so every fresh temporary file looks old. Then hard_link fails with NotFound, path.exists() is false, and put_new falls back to the non-atomic put. If a concurrent first start linked its seed in between, our rename overwrites it, giving two identities (the core-storage-4 case), within microseconds. Hardening I would accept, cheapest first: (1) in sweep_temporaries, after try_lock succeeds, re-read the age from the locked handle (file.metadata()?.modified()) and skip the file if it is fresh; (2) in put_new, on a NotFound link error retry staged plus link once instead of falling back to put; (3) keep the lock across place() under cfg(not(windows)); (4) on Windows call f.file().unlock() explicitly before the drop. The LockFileEx documentation says locks released at close are freed in a time that 'depends upon available system resources' and recommends an explicit unlock."
+    },
+    {
+     "title": "Low: the comment on daily::empty overclaims on Windows, and a dependency-free fix for the Windows residual exists",
+     "detail": "daily.rs:313-316 says empty() never empties 'what a link in its place points to'. On Windows, open_regular has no check after the open (435-436), so a link swapped in between the check and the open is still followed and its target truncated. The open_regular comment (418-420) states this correctly. The second check's note 4 was itself about an inaccurate comment here. The Windows race can be closed on stable Rust with no dependency: std::os::windows::fs::OpenOptionsExt::custom_flags(0x0020_0000) (FILE_FLAG_OPEN_REPARSE_POINT, the same value on every Windows architecture, unlike O_NOFOLLOW on Unix) in both open_day and empty. The handle is then the link itself, and opened.is_file() refuses it. Accept either that change or rewording the comment on empty()."
+    },
+    {
+     "title": "Low: qa_a_torn_line_before_a_genuine_outcome_line_still_counts pins the behaviour that security note 1 asks to change",
+     "detail": "unattended/tests.rs:7208-7231 asserts one outcome line when a torn fragment sits before the genuine outcome line. Note 1's suggested fix ('do not count an outcome line whose predecessor on the walk is a torn fragment, or stop the walk at the first fragment') makes this test return two lines (success plus 'abandoned'), which the note's reviewer called the conservative outcome. The test therefore guards the code shape that note 1 calls exploitable (the replayed pair 'x\\nL\\n'). Add a comment to the test, and a line to the note-1 row of the audit README, saying its expected count flips when note 1 is fixed."
+    },
+    {
+     "title": "Low: a file removed by another process in mid-purge is reported as one the user must delete by hand",
+     "detail": "telemetry.rs:322-332 counts every remove_file or empty error as failed, including ErrorKind::NotFound. If another process's prune or purge (for example, at the change of day) removes the file between read_dir and remove_file, Rotate ID prints 'N ... could not be deleted ... delete them by hand' for a file that is already gone. Treat NotFound as purged, or count it as neither."
+    },
+    {
+     "title": "Low: a log folder link whose target cannot be reached is still purged silently",
+     "detail": "telemetry.rs:308-313. A folder link whose target is unavailable (the other disk unplugged, or a junction to a missing drive) or that cannot be listed returns PurgedLogs {0, 0}. Rotate ID then says nothing, and the old files come back with the disk. The author disclosed this. A fix: when the folder's name exists (symlink_metadata is Ok) but metadata or read_dir fails, report it (for example failed = 1, or a separate flag) and print the same line."
+    },
+    {
+     "title": "Low: proposed verification and decision text claims CI evidence this branch does not have, and omits the decision row",
+     "detail": "The proposed VERIFICATION row for item 1 says 'VERIFIED (...; CI on Windows and macOS)', and the row for item 2 says CI runs it on native Windows. No CI run of fix/slice3-f is reported; only the trial run 47783158521 for item 5 is. Mark these CI rows pending until the push's run is green. Also, the orchestrator-owned amendment row for M1-100 (followups-b2 note 8(b)) must now record: LOCK_WAIT = 100 ms with the weakened cap (one line per race once a wait runs out); REOPEN_AFTER = 60 s, with a prune at each retry; the purge through a folder link and the PurgedLogs report; the check after the open in open_regular; and the keystore's unlock before the place step, with the age rule as the only guard in that window. The author's doc_changes_needed has no decisions.md entry."
+    },
+    {
+     "title": "Info: the branch's doc gate is red until main is merged",
+     "detail": "keystore.rs:145 (the public sweep_temporaries comment links to the private is_temporary_name) fails RUSTDOCFLAGS=-D warnings. The fix, cbfa5118, is not an ancestor of df314d3f; I checked with merge-base. That line is two unchanged lines away from 3a89d6cd's hunk (148-156), so a 3-way merge should be clean. The gate must still be run on the merge commit, not taken from this branch."
+    },
+    {
+     "title": "Info: edge case where the post-open check refuses an honest log file",
+     "detail": "open_regular compares the handle's (dev, ino) with lstat(name) (daily.rs:428-434). On overlayfs before Linux 4.19, an open file referred to the real upper inode, so fstat and lstat disagreed and every open would be refused. The effect is no daily log for the run: init warns and Tornect goes on, retrying once a minute after a day change. Edge case only; worth one line in the known limits if containers on old kernels matter."
+    }
+   ],
+   "requested_checks": [
+    "Native Windows, on this branch's own CI push, not only the trial run: run keystore::tests:: (including first_run_identity_is_created_once_under_contention, the_temporary_files_lock_is_let_go_before_it_is_put_in_place, a_writers_temporary_file_is_locked_against_the_sweep) and telemetry::daily::tests::; on a Windows 10/11 device, run the author's recipe of two `tornect id` at once on an empty TORNECT_HOME (both print one ID, no os error 33).",
+    "Take-away the author did not run: force `contended` to stay false in DailyFile::write_line (always wait LOCK_WAIT) and run telemetry::daily::tests::a_lock_that_is_never_let_go_holds_nothing_up; it must fail (about 2 s for 20 lines, above the 1 s bound).",
+    "Take-away for item 1's lower bound: make `due` always true (retry on every line) and run a_days_file_that_could_not_be_opened_is_tried_again_each_minute; the at(30) assertion 'tried again within the minute' must fail.",
+    "Live Linux, two processes of one home: while `tornect host` runs with a log file, hold the day's lock with `flock -x <log_dir>/tornect.<UTC date>.log sleep 600` (flock(1) uses flock(2), as the writer does), then run `tornect rotate-id --yes` in the same home. Expect rotate-id to finish within about 1 s, today's file emptied, and the host's later lines still appended. Repeat with `kill -STOP` on a second host process instead of flock.",
+    "Native Windows: in PowerShell take a byte-range lock on today's file from another handle (`$f=[IO.File]::Open($p,'Open','ReadWrite','ReadWrite'); $f.Lock(0,[long]::MaxValue)`), then run `tornect rotate-id --yes`. Expect no hang. Record whether SetEndOfFile succeeds under another handle's lock, which decides whether the 'could not be deleted' line appears. Then run the author's junction recipe for the purge through a folder link with a FileShare.None handle.",
+    "Native Windows, window started from the Start menu (not a terminal): Rotate ID at close with one daily file held open by FileShare.None. Confirm that no surface shows the failure count, and correct the slice.3 release note accordingly.",
+    "macOS CI job: confirm the three new #[cfg(unix)] tests pass there (purging_goes_through_a_log_folder_that_is_a_link, a_log_file_that_could_not_be_deleted_is_counted, a_link_swapped_in_after_the_check_is_refused); macOS temporary folders sit under /var -> /private/var.",
+    "Gate on the merge of fix/slice3-f into main: `cargo xtask verify` including the -D warnings doc step (cbfa5118 present), the Windows lint, and a check that keystore.rs lines 142-156 merged without conflict.",
+    "Audit README: record that qa_a_torn_line_before_a_genuine_outcome_line_still_counts must flip to expecting two lines when security note 1 (the replayed torn pair) is fixed."
+   ]
+  },
+  "refute:followups-b3": {
+   "verdict": "The author's two claims hold for followups-b3 (20630ae9..df314d3f). Every product fix has a test that passed three times as-is and failed, at the assertion that states its finding, when its fix was taken away. Nothing else broke: my own whole-workspace run on df314d3f gave 3076 passed, 0 failed, 23 ignored, exit 0, the same count as the author's. Seven throw-away hostile tests all passed, so none showed a defect. No blocking findings. Four limits remain. (1) The gate's doc step is red on this branch. The cause is base commit d8dada4b, outside this range; main fixed it in cbfa5118, and `git merge-tree` merges main and HEAD with no conflict. (2) The item 5 test calls `staged()` directly, so on Linux no test fails if `put` or `put_new` stop using it. (3) The new caller lines that report files Rotate ID could not delete have no test, and on Windows the window's line goes to stdout, which a GUI-subsystem build does not show. (4) None of this ran on Windows. I did not re-run the Windows lint: the author's log `/home/mx/Tornect/target/tmp/logs/followups-b3-winlint.log` was written after df314d3f was committed and ends `winlint-exit=0`. The tree is clean at df314d3f.",
+   "commits": [
+    {
+     "commit": "3a89d6cd fix(core): let the keystore's temporary-file lock go before the rename or link",
+     "tests": "keystore::tests::the_temporary_files_lock_is_let_go_before_it_is_put_in_place (new); keystore::tests::first_run_identity_is_created_once_under_contention (unchanged, must still pass)",
+     "passes_with_fix": "3 of 3 runs ok for both tests (log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-asis.log; tornect-core lib: 43 passed, 0 failed each run)",
+     "fails_without_fix": "yes",
+     "evidence": "I changed `staged` back to holding the lock across `place` (`let held = write_temporary(..)?; let placed = place(tmp); drop(held); Ok(placed)`). Result: \"panicked at crates/tornect-core/src/keystore.rs:757:9: the lock was still held when the secret took its name\" (log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-t1.log).",
+     "notes": "The test calls `staged()` directly, not `put` or `put_new`. If either of those were rewritten to hold the lock across the rename or link (the old shape), no Linux test would fail: flock is advisory and `get` takes no lock. I did not run that variant; this is from reading the code. Only the Windows CI contention test guards `put_new`, and nothing guards `put` (Rotate ID's put during a concurrent get). The Windows behaviour itself cannot be run here."
+    },
+    {
+     "commit": "b9e9f038 fix(core): try a day's log file that could not be opened again each minute",
+     "tests": "telemetry::daily::tests::a_days_file_that_could_not_be_opened_is_tried_again_each_minute",
+     "passes_with_fix": "3 of 3 runs in the as-is set, plus 10 of 10 runs alone (log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-timing10.log: \"test result: ok. 2 passed\" each time)",
+     "fails_without_fix": "yes",
+     "evidence": "Retry removed (`let due = self.tried.is_none();`, the old once-a-day behaviour): \"panicked at crates/tornect-core/src/telemetry/daily.rs:703:9: assertion `left == right` failed left: \\\"\\\" right: \\\"a line a minute later\\\\n\\\"\" (followups-b3-qa-t1.log). Rate limit removed instead (`let due = true;`): \"panicked at .../daily.rs:708:9: tried again within the minute\" (followups-b3-qa-t2.log). The test therefore guards both the retry and the once-a-minute limit.",
+     "notes": "Two hostile tests passed. One checks that repeated failures are tried at 0, 61 and 122 s, not at 150 s, and that a clock set back is tried at once. The other checks that a new day is tried at once even within a minute of the last try."
+    },
+    {
+     "commit": "87f3dec2 fix(core): wait at most 100 ms for the log file's lock",
+     "tests": "telemetry::daily::tests::a_lock_that_is_never_let_go_holds_nothing_up",
+     "passes_with_fix": "3 of 3 runs in the as-is set, plus 10 of 10 runs alone (followups-b3-qa-timing10.log)",
+     "fails_without_fix": "yes",
+     "evidence": "lock_within changed back to a blocking `file.lock()`: \"panicked at crates/tornect-core/src/telemetry/daily.rs:751:14: a writer waited for a lock that is never let go: Timeout\", finished in 20.03s (followups-b3-qa-t2.log). I also ran the variant the author left unrun, without the `contended` flag (`let wait = LOCK_WAIT;`): \"panicked at .../daily.rs:749:9: 2.034682724s for 20 lines\" (followups-b3-qa-t3.log). That confirms the author's reasoning.",
+     "notes": "Two hostile tests passed. In one, a lock released within the wait (after 30 ms) is taken in under 100 ms. In the other, the writer waits again once the lock comes back (`contended` resets), and all three lines are written in order. The time bounds were not tried on Windows."
+    },
+    {
+     "commit": "68693a2b fix(core): purge the log files through a log folder that is a link, and count what stays",
+     "tests": "telemetry::tests::purging_goes_through_a_log_folder_that_is_a_link; telemetry::tests::a_log_file_that_could_not_be_deleted_is_counted; rotate::tests (updated)",
+     "passes_with_fix": "3 of 3 runs ok (followups-b3-qa-asis.log; the rotate tests: 3 passed in the app binary each run)",
+     "fails_without_fix": "yes",
+     "evidence": "`metadata` reverted to `symlink_metadata` for the folder, and the `failed` count removed: \"panicked at crates/tornect-core/src/telemetry.rs:899:9: left: PurgedLogs { purged: 0, failed: 0 } right: PurgedLogs { purged: 2, failed: 0 }\" and \"panicked at .../telemetry.rs:940:9: left: PurgedLogs { purged: 0, failed: 0 } right: PurgedLogs { purged: 0, failed: 2 }\" (followups-b3-qa-t1.log).",
+     "notes": "Both new tests are cfg(unix), so Windows has no test of a junction. The caller lines in main.rs cmd_rotate_id (the stderr line) and ui/backend.rs rotate_at_close (the say() line) are untested: grep finds no test that refers to them, so removing either fails nothing. A hostile test passed: a chain of folder links (link to link) purged 2 files and emptied today's file through the chain, and a dangling folder link gave PurgedLogs::default()."
+    },
+    {
+     "commit": "f8634edb fix(core): refuse a log file whose handle is not the file its name holds",
+     "tests": "telemetry::daily::tests::a_link_swapped_in_after_the_check_is_refused (unix)",
+     "passes_with_fix": "3 of 3 runs ok (followups-b3-qa-asis.log)",
+     "fails_without_fix": "yes",
+     "evidence": "Post-open (dev, ino) check removed (`let same = true;` on unix): \"panicked at crates/tornect-core/src/telemetry/daily.rs:881:9: the link was followed\" (followups-b3-qa-t1.log).",
+     "notes": "A hostile test passed: a dangling link swapped in is refused, and its target is left as an empty file with nothing written. This confirms the residue the author described. Windows has only the check before the open, as the author states; no test runs there."
+    },
+    {
+     "commit": "df314d3f test(core): the keystore's temporary-file lock and the outcome walk's torn and blank lines",
+     "tests": "keystore::tests::a_writers_temporary_file_is_locked_against_the_sweep; unattended::tests::qa_a_torn_line_before_a_genuine_outcome_line_still_counts; unattended::tests::qa_blank_lines_before_a_genuine_outcome_line_still_count",
+     "passes_with_fix": "3 of 3 runs ok for all three (followups-b3-qa-asis.log)",
+     "fails_without_fix": "yes",
+     "evidence": "Lock removed from write_temporary: \"panicked at crates/tornect-core/src/keystore.rs:775:9: left: 1 right: 0\". Blank-line skip removed from outcomes_beyond: \"panicked at crates/tornect-core/src/unattended/tests.rs:7259:5: [(UnattendedAuthSucceeded, None), (UnattendedAuthFailed, Some(\\\"abandoned\\\"))] left: 2 right: 1\", with the torn test passing in the same run (followups-b3-qa-t2.log). `prev = hash;` removed for a torn line: \"panicked at .../unattended/tests.rs:7231:5\" with the same two lines, with the blank test passing in that run (followups-b3-qa-t3.log).",
+     "notes": "This commit adds tests only; store.rs is unchanged in it. A hostile stress test also passed: 4 writers each doing 100 rounds of put plus 2 put_new on fresh names, against 2 readers doing get and sweep_temporaries. No mixed secret was read, every sweep returned 0, and no .tmp file was left over."
+    }
+   ],
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "The gate's doc step is red on this branch (inherited from the base)",
+     "detail": "I ran `RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps` on df314d3f and it ended: \"error: public documentation for `sweep_temporaries` links to private item `is_temporary_name` --> crates/tornect-core/src/keystore.rs:145:24 ... doc-exit=101\" (log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-doc.log). `git blame` puts line 145 on d8dada4b, which is an ancestor of 20630ae9, so it is outside this range. Main fixed it in cbfa5118, which the lane does not carry. `git merge-tree --write-tree main HEAD` gave tree 3f584ff1 with no conflicts, and in that tree line 145 already reads (`is_temporary_name`) without a link. The lane must not be released alone; it must go through the merge onto main."
+    },
+    {
+     "title": "The item 5 test does not guard put or put_new on Linux",
+     "detail": "the_temporary_files_lock_is_let_go_before_it_is_put_in_place calls `staged()` directly. If put or put_new went back to holding the lock across the rename or link, no Linux test would fail, because flock is advisory and get takes no lock. Only the native Windows CI job's first_run_identity_is_created_once_under_contention guards put_new, and nothing guards put (Rotate ID's put during a concurrent get). I did not run that variant; this is from reading the code. Possible fix: a cfg(unix) test that, from inside the place step, opens the destination path after the rename or link and checks that try_lock succeeds, run through put and put_new by injecting place."
+    },
+    {
+     "title": "The two callers' new 'could not be deleted' lines have no test, and the window's line is invisible on Windows",
+     "detail": "apps/tornect/src/main.rs cmd_rotate_id (eprintln when logs.failed > 0) and apps/tornect/src/ui/backend.rs rotate_at_close (say() when logs.failed > 0) are not referenced by any test (grep). The window's line goes to stdout through host::say. main.rs line 16 sets `windows_subsystem = \"windows\"` for non-test Windows builds, so a window user on Windows, where an antivirus holding the file is the named cause, never sees it. Rotate ID runs as the window closes, so there is no card to show it on either. The release notes or a later UI item should say so."
+    },
+    {
+     "title": "purge_log_files counts a file another process deleted first as 'could not be deleted'",
+     "detail": "remove_file failing with NotFound adds to `failed`. A concurrent prune by another process's writer (at its change of day, or on a once-a-minute retry, which is new in b9e9f038) between read_dir and remove_file would then print the false line \"N of this computer's daily log files could not be deleted\". This is a narrow race and reasoned only: there is no hook to inject it, so I did not run it. Fix: treat ErrorKind::NotFound as purged, or skip it."
+    },
+    {
+     "title": "A log file that fails to open at process start is never tried again",
+     "detail": "The retry in b9e9f038 covers only a DailyFile that already exists. telemetry::log_file at init returns Err when DailyFile::open fails at start, and file logging is then off for the life of the process (with a stderr line). This predates the range and is outside the brief's item 1. It is the same failure class as security note 5, so it could be listed as an open item."
+    },
+    {
+     "title": "The keystore's residual window between unlock and rename depends on the wall clock",
+     "detail": "Between staged()'s drop and its rename or link, only TEMPORARY_AGE protects the temporary file. A wall-clock step forward of over 60 s at that instant (an NTP step at boot, when two first starts happen) together with a concurrent sweep would remove the file. put would then return an error, and put_new would fall back to put. The commit message names only the stalled-writer case; this is the same outcome by a different trigger. No secret is lost. Reasoned, not run."
+    },
+    {
+     "title": "Nothing in the group ran on Windows",
+     "detail": "Items 2, 4 and 5 behave differently on Windows: a mandatory lock, no dev/ino check, LockFileEx. Only the native Windows CI job can exercise them. The author's NEEDS-DEVICE recipes in doc_changes_needed are the only plan for this."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-f && git status --porcelain && git rev-parse HEAD (start)",
+     "result": "empty; df314d3f1f62948748ecfe1965dd5bb74120325b"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tmp/followups-b3-qa/asis.sh: cg test --workspace -- keystore::tests:: telemetry:: rotate::tests unattended::tests::qa_a_torn... unattended::tests::qa_blank... (3 runs, log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-asis.log)",
+     "result": "run-1-exit=0, run-2-exit=0, run-3-exit=0; each run: app binary 3 passed, tornect-core lib 43 passed, 0 failed; each of the 10 named tests ok 3 of 3"
+    },
+    {
+     "command": "cg test --workspace -- telemetry::daily::tests::a_lock_that_is_never_let_go_holds_nothing_up telemetry::daily::tests::a_days_file, 10 times (log followups-b3-qa-timing10.log)",
+     "result": "10 x \"test result: ok. 2 passed; 0 failed\""
+    },
+    {
+     "command": "Take-away build T1 (staged holds lock; retry removed; purge symlink_metadata + no failed count; no post-open dev/ino check): cg test --workspace -- keystore::tests:: telemetry:: (log followups-b3-qa-t1.log)",
+     "result": "t1-exit=101; \"FAILED. 36 passed; 5 failed\": keystore.rs:757 'the lock was still held when the secret took its name'; daily.rs:703 left \"\" right \"a line a minute later\\n\"; daily.rs:881 'the link was followed'; telemetry.rs:940 failed 0 vs 2; telemetry.rs:899 purged 0 vs 2"
+    },
+    {
+     "command": "Take-away build T2 (blocking lock_within; no lock in write_temporary; no blank-line skip; retry without rate limit): cg test --workspace -- keystore::tests:: telemetry:: unattended::tests::qa_ (log followups-b3-qa-t2.log)",
+     "result": "t2-exit=101; \"FAILED. 39 passed; 4 failed; finished in 20.03s\": keystore.rs:775 left 1 right 0; daily.rs:708 'tried again within the minute'; tests.rs:7259 left 2 right 1; daily.rs:751 'a writer waited for a lock that is never let go: Timeout'; qa_a_torn... ok"
+    },
+    {
+     "command": "Take-away build T3 (no contended flag; torn-line prev link removed): cg test --workspace -- telemetry::daily:: unattended::tests::qa_ (log followups-b3-qa-t3.log)",
+     "result": "t3-exit=101; \"FAILED. 13 passed; 2 failed\": daily.rs:749 '2.034682724s for 20 lines'; tests.rs:7231 left 2 right 1; qa_blank... ok"
+    },
+    {
+     "command": "Hostile build: 7 throw-away qa_hostile_* tests in daily.rs, telemetry.rs and keystore.rs (texts kept in /home/mx/Tornect/target/tmp/followups-b3-qa/h_daily.rs, h_tel.rs, h_ks.rs), cg test --workspace -- qa_hostile (log followups-b3-qa-hostile.log)",
+     "result": "h-exit=0; \"test result: ok. 7 passed; 0 failed\"; the tests were then removed with git checkout HEAD -- ."
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps on df314d3f (log followups-b3-qa-doc.log)",
+     "result": "doc-exit=101: \"error: public documentation for `sweep_temporaries` links to private item `is_temporary_name` --> crates/tornect-core/src/keystore.rs:145:24\"; git blame puts the line on d8dada4b, an ancestor of 20630ae9"
+    },
+    {
+     "command": "git merge-tree --write-tree --name-only main HEAD",
+     "result": "3f584ff104b280e383020336a66346f20a3a1f24, no conflicted paths; keystore.rs:145 in that tree carries main's unlinked (`is_temporary_name`)"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace on df314d3f (log /home/mx/Tornect/target/tmp/logs/followups-b3-qa-full.log); sumtests",
+     "result": "test-exit=0; 3076 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets); 0 FAILED/panicked lines"
+    },
+    {
+     "command": "Windows lint (/home/mx/Tornect/target/tools/winlint)",
+     "result": "not run by me. The author's log /home/mx/Tornect/target/tmp/logs/followups-b3-winlint.log was written at 03:06, after df314d3f was committed at 02:24, and ends \"Finished `dev` profile [optimized] target(s) in 8m 09s / winlint-exit=0\""
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-f && git status --porcelain && git rev-parse HEAD (end)",
+     "result": "empty; df314d3f1f62948748ecfe1965dd5bb74120325b"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fix:tor": {
+   "start": "dac8aa0262ca336e9f4abaf6c284afcff6c1a938",
+   "head": "ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57",
+   "outcomes": [
+    {
+     "id": "tor-embedding-1",
+     "outcome": "fixed",
+     "commits": [
+      "c53599fae93c1ca3b9e2bbf3d6299c592800c1f3",
+      "dac8aa0262ca336e9f4abaf6c284afcff6c1a938",
+      "defcb82626b4ff0adc6a55a79e3214b2e0a52f50"
+     ],
+     "test": "Tests: media_and_services_streams_do_not_pause_the_idle_clock, a_long_tor_session_keeps_its_circuit_through_its_signaling_stream, a_stranger_reopening_signaling_streams_is_ended_by_the_circuit_budget, a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most, the_circuit_budget_holds_an_honest_session_and_ends_a_longer_one (the earlier authors' tests), plus mine: an_honest_sessions_streams_follow_one_another_within_arti_s_retention. I took the fix out myself in mutation run A2: media streams pausing the idle clock again (pauses_idle_clock -> true) and the budget never ending a circuit (`if !budget.spend(port) && false`). Failures: media_and_services_streams_do_not_pause_the_idle_clock 'panicked at listener.rs:1747:9: 120s'; a_long_tor_session_keeps_its_circuit_through_its_signaling_stream 'assertion failed: media.guard.is_none() && services.guard.is_none()'; a_stranger_reopening_signaling_streams_is_ended_by_the_circuit_budget '20 signaling streams, one every 15s, and the circuit is still served'; a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most 'held for 1399.993s, more than 430s'. All pass with the fix. My guard test is a guard on an assumption, not a fix: it fails only if someone raises the client's handshake timeouts past half of Arti's 10-minute retention.",
+     "notes": "Earlier authors' work. c53599fa was committed before the stop. dac8aa02 was committed after the restart by a second author the orchestrator's note does not mention; it adds the 430 s bound test and the first-frame bound to the docs. I reviewed both against the brief and the code. (1) Topology, checked by reading the code. Every signaling connect uses a fresh Isolation (tor_cmd.rs 809/1118, ui/backend.rs 3930/4197, node.rs connect). A session's media streams (at most two on the Tor path: the pre-open and one fresh, Preopen::take) and its one services stream use the session's isolation, and none is reopened mid-session. v0.1.0-slice.2's client (a141b29d) does the same. Arti 0.49 hands a group's streams to the group's open circuit and refreshes last_used each time (tor-hsclient state.rs 304-335). It drops the circuit 10 min after the last use (104). The longest gap is the client's handshake before the media stream opens at the accept: 20+90+30+110 = 250 s. The docs stated this only as 'within its accept and bind waits'; my commit defcb826 adds the numbers and a test that holds them to half of the retention. On the direct path the signaling stream stays on Tor for the whole session. (2) An honest client opens 1 signaling stream and at most 4 streams in all per circuit. The budget allows 2 and 8. connect_on retries only before a BEGIN goes out. The live tests open one signaling stream per circuit; session_ports opens 3 and then an unserved 4th. (3) A stranger's signaling stream is bounded as follows. No first frame: dropped 30 s after the take, and both accept loops take every stream at once and drop it at once when their slots are full, so queue time is short. Invalid first frame: ERROR plus one stallable write, 60 s. Ping: session_deadline counts from the take, at most 120 s plus one stalled write. Handshake: HELLO 30 + PAIR_REQUEST 20 + POPUP 60 + 2 x 30 stalled writes (a peer can stall from the first byte with XOFF) = 170 s. Per rendezvous that gives 3 x 30 + 2 x 170 = 430 s. A stranger cannot make the host end an honest client's circuit, because only that client can send BEGIN on it. (4) Live tests run here, all three passed."
+    },
+    {
+     "id": "tor-embedding-2",
+     "outcome": "fixed",
+     "commits": [
+      "bf5966c30b2b7e85b394dcb43ae3ea34f56a2f10",
+      "ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57"
+     ],
+     "test": "bridges.rs: auto_order_rules, the_run_of_direct_failures_grows_resets_and_carries, the_memory_round_trips_and_an_old_file_still_reads, auto_counts_off_forgets_and_a_forced_bridge_keeps_the_memory, private_lines_skip_direct_tor_whatever_the_memory, the_bridge_note_counts_the_starts_and_names_the_reset, and the updated the_last_rung_that_worked_goes_first_and_direct_goes_last. main.rs: doctor_explains_a_remembered_bridge_only_where_it_turns_direct_off. Mutation results. M1, count check out (one failure demotes direct Tor, the old behaviour): auto_order_rules 'left: [Obfs4, Snowflake, Direct] right: [Direct, Obfs4, Snowflake]'; the_run_of_direct_failures 'assertion failed: !one.demotes_direct()'; auto_counts fails on the same order; the_bridge_note and the doctor test 'left: Some(\"1 starts in a row needed a bridge ...\") right: None'. M2, an old file read as no failures: the_memory_round_trips 'assertion `left == right` failed: \"obfs4\" left: false right: true'; private_lines 'Remembered { rung: Obfs4, direct_failures: None }'; auto_order_rules, auto_counts and the_bridge_note fail too, and the doctor test panics with 'a file an earlier version wrote'. M3, off no longer forgets: auto_counts 'left: Some(Remembered { rung: Obfs4, direct_failures: Some(2) }) right: None'. M4, doctor note shown whatever the configuration: the doctor test fails on private bridge lines. M6, a count of another rung accepted: round_trips 'left: ...Some(1) right: ...None'. Doc-link commit: with the old link, rustdoc says 'public documentation for `FORGET_COMMAND` links to private item `Ladder::reached`'.",
+     "notes": "Kept: the whole working-tree draft. It was newer than the recovery patch: the second author kept working after the copy, and it derives direct_failed from the ladder order instead of threading a flag through start_auto, which is correct because every rung before the one reached was tried and failed. This includes the two-file design (tor-transport keeps one word, so slice.2 still reads it; the count goes in tor-transport-failures as '<rung> <n>'), the order rules, off forgetting, private lines and the doctor note. Changed: (a) bridges.rs was left in a mutated state. The second author's mutation run (target/tmp/tor/mut/run.sh, 'm1-one-failure-demotes') was cut off before it restored the file, so Remembered::demotes_direct ignored the count. I restored it from that run's saved original (target/tmp/tor/mut/m1-one-failure-demotes.orig), and the only difference was those three lines. (b) The draft's test in main.rs was not rustfmt-clean; I formatted it. (c) FORGET_COMMAND's comment linked the crate-private Ladder::reached, which fails rustdoc -D warnings; fixed in ca9f6302. Thrown away: nothing from the working tree; the older recovery patch's variant was superseded. Decision on an old one-word file: it counts as 2, so direct Tor stays last. Tornect cannot tell a censored user's file from one left by a passing failure, and trying direct Tor first would show a censor Tor's handshakes. The owner's test machines with such a file see doctor's note and reset with `tornect --bridges off tor-check`. Cost: a newly censored user's second start tries direct Tor once more than before, unless private bridge lines are set."
+    },
+    {
+     "id": "tor-note-3",
+     "outcome": "fixed",
+     "commits": [
+      "6d7deff39b1764331a79b250c322e0168c52a090"
+     ],
+     "test": "Arithmetic: the_nine_kinds_firing_all_day_take_under_a_quarter_of_the_warnings_reserve. With WARN_EVERY = 60 s it fails: '3320064 bytes a day, more than a quarter of 1572864'. Per-kind tests, one each, all nine sites reachable: a_budget_full_again_and_again_is_counted_not_written_each_time, failed_rendezvous_are_counted_not_written_each, rendezvous_that_time_out_are_counted_not_written_each, streams_refused_on_a_full_queue_are_counted_not_written_each, refusals_that_time_out_are_counted_not_written_each, streams_the_queue_filled_up_under_are_counted_not_written_each, streams_whose_accept_fails_are_counted_not_written_each, streams_whose_accept_times_out_are_counted_not_written_each, plus the existing a_flood_of_dropped_requests_is_counted_not_written_each. With every site's throttle bypassed (`X.now()` -> `Some(0u64)`) all nine fail, e.g. 'rendezvous failed: 0 of 20 left out', 'accept queue filled up meanwhile: 0 of 10 left out', 'rendezvous budget full: 0 of 10 left out'. With the throttles in place they pass. Also renamed: a_throttle_writes_once_per_interval_with_the_count_left_out.",
+     "notes": "WARN_EVERY changed from 60 s to 600 s. The first line of a kind is still written at once, and the next written line carries left_out. Arithmetic: 145 lines per kind per day. The longest line is 221 bytes (the INFO 'rendezvous budget full' line at its widest count); warning lines are at most 173 bytes, and the error texts are Arti's fixed strings. At 256 bytes per line, nine kinds write 334,080 bytes a day, about 326 KiB, about a fifth of the warnings' 1.5 MiB. The two rendezvous sites were reachable only after moving the handshake timeout and its two lines into a small generic function, complete_rendezvous, which serve_rendezvous calls. telemetry/daily.rs is untouched. The tests read each throttle's left_out count rather than capturing log lines. The FSM tests already install the binary's one global subscriber in fsm/tests.rs (lane A's directory), and a second global subscriber cannot be installed."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-4, Decision cell. Replace 'accepted `OnionStream`s carry a guard that pauses the idle clock;' with 'accepted signaling streams (port 4000) carry a guard that pauses the idle clock, media and services streams none (amended 2026-12-08, audit tor-embedding-1);'. At the end of the Decision cell append: ' **Amended 2026-12-08 (audit tor-embedding-1; `c53599fa`, `dac8aa02`, `defcb826`):** a circuit's whole life is bounded too. It may open at most 2 signaling streams (`MAX_SIGNALING_BEGINS_PER_CIRCUIT`) and 8 streams on the served ports in all (`MAX_BEGINS_PER_CIRCUIT`); the `BEGIN` beyond either destroys it. Only signaling streams pause the idle clock. An honest session'\\''s media and services streams take its signaling stream'\\''s isolation group, so Arti'\\''s client opens them on that stream'\\''s circuit while each opens within 10 minutes of the one before (`RETAIN_CIRCUIT_AFTER_LAST_USE`); the longest gap, the client'\\''s handshake before the media stream opens at the accept, is 250 s. The session ends with its signaling stream, so a session over the Tor path keeps its circuit for as long as it lasts. An honest client opens one signaling stream per circuit (every signaling connect is a fresh isolation group, and a reconnect is a new circuit) and at most four streams in all; v0.1.0-slice.2'\\''s client opens the same.' Rationale cell: replace 'Now a slot costs its holder one full rendezvous per session budget (≤ 120 s), silent or chatty.' with 'That held per stream, never per circuit: the circuit outlived its stream and was reused, so a stranger who opened a stream on any served port every 30 s kept one slot for the host'\\''s whole life, and 64 of them locked every client out (audit tor-embedding-1). Since 2026-12-08 one rendezvous holds a slot for at most 3 × 30 s of idle clock + 2 × 170 s = 430 s, whatever its peer does. 170 s is the longest a stranger'\\''s signaling stream lives: `HELLO` 30 s + `PAIR_REQUEST` 20 s + the popup 60 s + two stalled writes of 30 s.' Replace '(the circuit budget needs ≈ 0.5 rendezvous/s, 64 per 120 s)' with '(the circuit budget needs ≈ 0.15 rendezvous/s, 64 per 430 s)'. Alternatives cell: after 'a total-lifetime cap on every circuit inside the listener (would cut legitimate long sessions until authenticated promotion exists)' insert ' — the 2026-12-08 bound counts `BEGIN`s, not time, and an honest session opens at most four'."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-40, append to the Decision cell: ' **Amended 2026-12-08 (audit tor-embedding-2, `bf5966c3`):** direct Tor goes last only once it has failed on 2 starts in a row that a bridge then completed (`DEMOTE_DIRECT_AFTER`). After one such failure direct Tor stays first and the bridge that worked comes second. A start that reaches the network directly resets the count, and a bridged start that did not try direct Tor keeps it. The count lives in `<state>/tor-transport-failures` (`<rung> <n>`), beside the one-word `tor-transport` that every version reads. A `tor-transport` with no count of its own rung counts as 2, so an existing bridge order holds: one written by v0.1.0-slice.2 or earlier, or left by private bridge lines, which never try direct Tor. A start in `off` mode (`--bridges off` or `bridges = \"off\"`) that reaches the network deletes both files, so `tornect --bridges off tor-check` is the reset. Forced obfs4 or Snowflake runs still leave the memory alone.'"
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-86, final text item (4): replace '`doctor` predicts the state from the configuration and the rung that worked last.' with '`doctor` predicts the state from the configuration and the rung the next `auto` start tries first (a remembered bridge only once it demotes direct Tor, M1-40 as amended 2026-12-08). Where that remembered bridge alone turns direct connections off, it adds under its `direct connections:` line how many starts in a row needed a bridge (or that an earlier start did) and that `tornect --bridges off tor-check` resets it (audit tor-embedding-2).'"
+    },
+    {
+     "file": "README.md",
+     "change": "Privacy section, the 'Staying on Tor' bullet: after 'Direct connections are also off while Tor uses a bridge, unless `direct_with_bridges = true` is set under `[network]`.' add: 'Tornect puts a bridge first only after plain Tor failed on two starts in a row; `tornect doctor` then says so, and `tornect --bridges off tor-check` tries plain Tor and, if it works, puts it first again.'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "In the 'PoW DoS defense + rate limits on' row, replace '≈ 0.5 rendezvous/s the circuit budget' with '≈ 0.15 rendezvous/s the circuit budget (64 per 430 s; audit tor-embedding-1 bounded each circuit to 2 signaling and 8 streams over its life)'. New row: '| Rendezvous circuits bounded per circuit, bridge memory, listener throttles (audit tor-embedding-1, tor-embedding-2 and the throttle review; `c53599fa`, `dac8aa02`, `defcb826`, `bf5966c3`, `6d7deff3`, `ca9f6302`) | VERIFIED the build VM 2026-12-08 | The three Tor live tests by exact name with `--test-threads=1` (2026-12-08 03:48–03:59 UTC): `test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 109.21s`. backpressure: three clients served, gaps 7.6 s and 7.6 s, `0 Tor-side connect failure(s) retried`. session ports: `port 4003 destroyed the circuit and its streams`. roundtrip: pings 382/382/402 ms. `cargo test --workspace` on the lane: 3059 passed, 0 failed, 23 ignored. Each new test was seen failing with its fix taken out (mutation runs). |'"
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Row tor-embedding-1: 'planned: main-tree group tor' -> 'fixed: c53599fa, dac8aa02, defcb826 (only signaling streams pause a circuit'\\''s idle clock; at most 2 signaling and 8 streams per circuit; a stranger'\\''s rendezvous holds a slot ≤ 430 s; live tests passed 2026-12-08)'. Row tor-embedding-2: -> 'fixed: bf5966c3, ca9f6302 (a bridge goes first only after 2 direct failures in a row; an old one-word file keeps its bridge order; `tornect --bridges off tor-check` resets; doctor explains)'. Row premortem-e2e-2: -> 'fixed with tor-embedding-2 (bf5966c3)'."
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md (when written)",
+     "change": "For testers: 'If a start of an earlier version ever needed a bridge, Tornect may still start with that bridge and keep sessions on Tor. Run `tornect doctor`: if a line under `direct connections:` says a start needed a bridge, run `tornect --bridges off tor-check` once. When plain Tor works, the bridge is forgotten and direct connections come back. From this version on, one slow start no longer does this; two in a row still do.'"
+    }
+   ],
+   "behaviour_changes": "Host, seen by a peer: a rendezvous circuit is now ended 30 s after its last signaling stream closed, even when media or services streams are still open on it, because only signaling streams pause the idle clock. A circuit that sends a 3rd BEGIN on port 4000, or a 9th BEGIN on the served ports, is destroyed. Honest Tornect viewers, this version and v0.1.0-slice.2, open at most 1 and 4, so their sessions are unaffected. No wire format changes.\n\nFiles on disk: a new `<state>/tor-transport-failures` holding '<rung> <n>\\n' sits beside `<state>/tor-transport`, which still holds one word. A start in `off` mode that reaches the network deletes both files.\n\nTor start order in auto mode: after one start on which direct Tor failed and a bridge worked, the next start still tries direct Tor first, then that bridge. From the second such start in a row, the bridge goes first and direct Tor last, as before. A direct success resets this. A `tor-transport` holding a bridge, written by slice.2, keeps the bridge first until the reset command or a start on which direct Tor works. A newly censored user's second start tries direct Tor once more than before, which the network can see, unless private bridge lines are set.\n\n`tornect doctor`: the `direct connections:` line is predicted from the rung the next start tries first. A single slow start, or a forced off configuration, no longer shows 'off while Tor uses a bridge'. Where the remembered bridge alone turns direct connections off, a new indented line follows, e.g. '  2 starts in a row needed a bridge (direct Tor failed), so Tor tries obfs4 bridges first and direct Tor last; `tornect --bridges off tor-check` checks direct Tor and, if it works, forgets the bridge'. For an old file it begins 'an earlier start needed a bridge'.\n\nLog file and terminal: each of the listener's nine per-request lines is now written at most once per 10 minutes (was once per minute). The first is still immediate, and the next carries left_out.",
+   "checks": [
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- tor:: doctor_explains (the item 2 draft restored, before my commits)",
+     "result": "79 passed, 0 failed, 0 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "python3 -I target/tmp/tor/mut2/run.py a2 (item 1 rules out, bridges M1 and M6, all nine throttles bypassed; WARN_EVERY still 60 s)",
+     "result": "exit=101 as intended: tornect-signal 'test result: FAILED. 52 passed; 19 failed'; app 'FAILED. 17 passed; 1 failed'. Every expected test failed with the messages quoted in outcomes; the item 1 guard test and the budget unit test passed; files restored byte for byte"
+    },
+    {
+     "command": "python3 -I target/tmp/tor/mut2/run.py b (bridges M3, main.rs M4; item 3 fix in place)",
+     "result": "exit=101 as intended: only auto_counts_off_forgets_and_a_forced_bridge_keeps_the_memory and the doctor test failed ('70 passed; 1 failed', '17 passed; 1 failed'). All nine per-kind throttle tests and the arithmetic test ok; restored"
+    },
+    {
+     "command": "python3 -I target/tmp/tor/mut2/run.py c (bridges M2: an old file read as no failures)",
+     "result": "exit=101 as intended: 'test result: FAILED. 18 passed; 5 failed' plus the doctor test; restored, tree clean"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg fmt --all -- --check",
+     "result": "first fmt_exit=1 (the draft's main.rs test was unformatted); after rustfmt on main.rs (only that file changed): fmt_exit=0"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 51s, exit=0. The pre-commit hook's fmt and clippy also passed on all four of my commits"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1",
+     "result": "2026-12-08 03:48–03:59 UTC over real Tor: 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 109.21s'. backpressure: 'every client was served (0 Tor-side connect failure(s) retried)', gaps 7.6 s / 7.6 s. session ports: 'port 4003 destroyed the circuit and its streams'. roundtrip: pings 382/382/402 ms"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (log target/tmp/logs/tor-full.log; built from the tree of ca9f6302, the FORGET_COMMAND comment fix compiled in before it was committed)",
+     "result": "exit=0; sumtests: '3059 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)'; tornect 951 passed, tornect_signal 382 passed. No flaky test seen"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "FAILED (exit=101) in tornect-core, not in my files: 'error: public documentation for `sweep_temporaries` links to private item `is_temporary_name`' at crates/tornect-core/src/keystore.rs:145. The link comes from d8dada4b in the lane's base; main already has the fix cbfa5118"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --exclude tornect-core --no-deps",
+     "result": "exit=0: every other crate documents cleanly ('Generated .../doc/tornect/index.html and 10 other files')"
+    },
+    {
+     "command": "the same doc build with FORGET_COMMAND's old link put back (then restored)",
+     "result": "exit=101: 'error: public documentation for `FORGET_COMMAND` links to private item `Ladder::reached`'. This confirms the claim of ca9f6302"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint",
+     "result": "Finished `dev` profile [optimized] target(s) in 2m 05s, exit=0"
+    }
+   ],
+   "open_items": [
+    "The documentation gate fails in this lane on crates/tornect-core/src/keystore.rs:145 (sweep_temporaries links the private is_temporary_name). It comes from d8dada4b in the lane's base and is fixed on main by cbfa5118, so the lane's doc step passes only after the merge.",
+    "Outside my files (lane A, lane D), peer-provoked lines written once per attempt: tor_cmd.rs's host loop prints 'client connected over Tor but 64 streams are already being served; closing it' for each refused signaling stream; tor_cmd::dispatch prints host::describe_media's 'media stream closed: it did not prove a live session' / 'media bind refused ...' for each stranger media stream; ui/backend.rs notes the same and the services outcome lines. Item 1's budget caps these at 8 streams per rendezvous but not per hour.",
+    "Only `tornect doctor` explains a remembered bridge and its reset. The window's Settings > Connection BRIDGE_NOTE (lane D, ui/) does not, and `tornect --bridges off tor-check` prints 'TOR OK via direct' without saying it forgot the bridge (tor_cmd.rs, lane A).",
+    "The doctor wiring itself (cmd_doctor passing `leading` instead of `last_good`, and printing the note under the direct line) has no unit test, because it prints to stdout. The decision it relies on (remembered_bridge_note, Remembered::leading) is tested.",
+    "Workspace note: this session's environment named /home/mx/Tornect/target/wt/lane-d (branch fix/slice3-d) as its working directory. The task and the brief name lane-b, and lane-b held exactly the described draft, so I worked only in lane-b and never wrote to lane-d.",
+    "Per the orchestrator's note, I did not restore the four modified files at start. Also, crates/tornect-signal/src/tor/bridges.rs was in a mutated state left by the second author's interrupted mutation run; I restored it from that run's saved original before reviewing."
+   ]
+  },
+  "review:tor": {
+   "verdict": "PASS: no blocking findings. All three outcomes hold against the code at ca9f6302 (snapshot /home/mx/Tornect/target/wt/review-tor, now removed). Only documentation and follow-up items remain, none critical, high or medium.\n\ntor-embedding-1: FIXED. Only port-4000 streams get a StreamGuard (listener.rs:1139-1141, 1188). The lifetime budget is checked before any handling (listener.rs:983-993, 1060-1067; constants 289, 299).\n- I traced the honest topology myself and it matches the module docs. Every signaling connect takes Isolation::new(): tor_cmd.rs:809/1118, ui/backend.rs:3930/4197, node.rs:560. A session's media streams (Preopen::start/take, at most 2) and its services stream (run_services, opened once after BindOk) use the session's isolation (tor_cmd.rs:1946, 1510). No code path reopens either mid-session. Once the direct bind has succeeded, a broken direct path ends the session instead of falling back to Tor. Published v0.1.0-slice.2 (a141b29d) does the same.\n- The host holds the signaling stream from HELLO to the end of the session: serve_host -> established (fsm/host.rs:1121-1700). So a long session over the Tor path keeps its circuit through that stream. Arti 0.49's hsclient gives a group's streams to its open tunnel and refreshes last_used each time (checked in the registry source, tor-hsclient-0.49.0/src/state.rs 104, 304-335). Arti's connect_with_prefs does not retry a BEGIN (arti-client-0.49.0 client.rs 1601-1630).\n- An honest circuit opens 1 signaling stream and at most 4 in all, against limits of 2 and 8. Only the client can send a BEGIN on its own rendezvous circuit, so a stranger cannot make the host end an honest client's circuit.\n- I re-derived the stranger's bound: first_frame 30 s, HELLO_ACK write, PAIR_REQUEST 20 s, popup timeout 60 s, PAIR_REJECT write. That is 170 s per signaling stream (fsm/mod.rs:50-86, fsm/host.rs:1139-1217, 1934-2008, 2124-2137, dispatch.rs:74). Ping and malformed first frames end sooner.\n- The live log /home/mx/Tornect/target/tmp/logs/tor-live2.log (end 2026-12-08T03:59:49Z, built from lane-b) shows `3 passed; 0 failed`, `port 4003 destroyed the circuit and its streams` and `0 Tor-side connect failure(s) retried`.\n\ntor-embedding-2: FIXED as the brief's plan specifies. Remembered::after, demotes_direct and auto_order (bridges.rs:521-640) are correct for every transition I traced:\n- one failure, two in a row, a reset on a direct success, and a carry when direct Tor was not tried;\n- an old one-word file counts as 2, and private bridge lines never try direct Tor;\n- a write cut short between the two files fails toward keeping the bridge order (remember 963, forget 980).\n- Off mode forgets and the forced bridge modes leave the memory alone (Ladder::reached, 476; node.rs:231).\n- The window rebuilds the ladder on every start (ui/backend.rs:2691), so the memory snapshot is never stale.\n- A censored user with a count of 2 or more, or with an old file, is never moved to direct-first by a working bridge. The cost is one extra direct Tor try for a newly censored user, as the author states.\n- The doctor wiring only changes the bridge lines (main.rs:1351-1359, 1431-1442).\n\ntor-note-3: FIXED. WARN_EVERY is 600 s and every one of the nine sites still writes its first line at once. I checked that Arti's ClientError texts are fixed strings (tor-hsservice-0.49.0 err.rs), so the 256-byte line assumption holds. The mutation log /home/mx/Tornect/target/tmp/logs/tor-mut-a2.log confirms that every new test fails with its fix removed.\n\nChecklist:\n1. Consent gating: N/A, no consent, capture or session-start code changed.\n2. Envelope: N/A above the Tor layer. PASS at the Tor layer: port admission is unchanged (listener.rs:1124-1131) and runs before the budget (1054-1058).\n3. Pairing: N/A. Its timeouts are only read to derive the 170 s bound.\n4. Unattended: N/A.\n5. Key material: N/A. The new tor-transport-failures file holds no secret.\n6. Transport: N/A for QUIC. The Tor fallback's auth is unchanged.\n7. Unsafe: N/A. tornect-signal is forbid(unsafe_code) and no unsafe was added.\n8. Abuse/UX: indicator, panic key, view-only and sessions.log are N/A, untouched. The only new peer-caused line is a debug line, once per rendezvous (listener.rs:1061).\n9. Fuzz: N/A. No new wire parser; the new file parser reads a local state file only.\n10. Dependencies: PASS. No manifest or lock changed in the range.\n11. §B.8.16: N/A. No unattended, PAKE, grant, keystore or mutation-guard code changed.\n\nNot read: lane A/C/D files beyond the lines quoted, docs/PLAN.md outside §B.3/§B.6 grep hits, VERIFICATION.md/README as currently committed beyond the rows named, Arti's DataWriter close path. I ran no cargo command, as instructed.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "LOW (docs): decision M1-2 contradicted without an amendment",
+     "detail": "M1-2 (docs/notes/decisions.md:19) accepts 'a rendezvous circuit with no stream is torn down after CIRCUIT_IDLE_TIMEOUT' as one of three deviations from stock Arti. Since c53599fa the rule is 'no signaling stream', and there is a fourth deviation: the circuit is destroyed on its 3rd signaling or 9th served-port BEGIN. listener.rs:210-220 already cites M1-2 for both, but doc_changes_needed amends only M1-4, M1-40 and M1-86. Fix: add an M1-2 amendment of one sentence ('Amended 2026-12-08, tor-embedding-1: the idle clock counts only signaling streams, and a circuit is destroyed by the BEGIN beyond MAX_SIGNALING_BEGINS_PER_CIRCUIT = 2 or MAX_BEGINS_PER_CIRCUIT = 8. These are DoS trade-offs that only a peer holding the address can see, like the others').  Also adjust docs/research/bridges.md:55 ('remembered and tried first next time': a bridge counted once now goes second)."
+    },
+    {
+     "title": "LOW (docs): the 430 s slot bound leaves out the rendezvous handshake, during which the circuit permit is already held",
+     "detail": "serve_rendezvous (listener.rs:845-863) takes the Slot, circuit permit included, before `complete_rendezvous(request.accept())`, which may run up to RENDEZVOUS_TIMEOUT (30 s). A stranger who controls the slowness of its rendezvous point (for example by running the relay it names) can make that wait last. The true per-rendezvous slot hold is therefore 30 s + 3 × 30 s + 2 × 170 s = 460 s, and the cost of filling all 64 slots is about 0.14 rendezvous/s, not 0.15. Fix in the module docs (listener.rs:144-163), the proposed M1-4 text and the proposed VERIFICATION row: '≤ 460 s (the 30 s handshake included)'. A related nit: the retention guard test (listener.rs `an_honest_sessions_streams_follow_one_another_within_arti_s_retention`) sums the client's deadlines to 250 s. A first pairing actually waits HELLO_ACK 20 + PAIR_ACCEPT 90 + the viewer's code check (unbounded on the client, cut by the host's SESSION_REQUEST 60 s) + SESSION_ACCEPT 110 = 280 s, and AUTH_CHALLENGE never comes in the same handshake as a first pairing. 280 × 2 = 560 s is still within the 600 s retention, so the guard holds. The docs should name the worst case as 280 s."
+    },
+    {
+     "title": "LOW-MEDIUM (residual of the finding): premortem-e2e-2 is only partly closed, but the README row proposes 'fixed'",
+     "detail": "The audit's own trigger is a boot-time race: a host started at login before the NAT, DNS or Wi-Fi is up. On a given machine that race tends to repeat at every boot, so two boots in a row reach DEMOTE_DIRECT_AFTER. Direct Tor is then never tried again while a bridge works: there is no expiry and no periodic retry (Remembered::demotes_direct, bridges.rs:585). The only explanation is in `tornect doctor`. The premortem verdict also asked for the host's notice line and the window's Home or Connection text to explain it, and audit1 missed-note 5 points out that a systemd-started host has no terminal to show anything. The author lists this as open item 3 (it is outside lane B's files). The '2 in a row' rule is the plan the brief mandated, so this does not block. Change the audit README row for premortem-e2e-2 to 'partly fixed by tor-embedding-2 (bf5966c3): one slow start no longer demotes direct Tor; a repeated boot race still does after two starts; in-app explanation tracked for lane A/D'. Also keep the slice.3 release note telling testers to check `doctor` after the first start."
+    },
+    {
+     "title": "LOW (privacy wording): the doctor note and the proposed README sentence recommend a direct-Tor probe with no caveat for censored users",
+     "detail": "The note from Remembered::bridge_note (bridges.rs:628-640) is shown to every auto-mode user whose bridge demoted direct Tor. That includes a genuinely censored user, for whom `tornect --bridges off tor-check` shows the censor one more Tor handshake from this address, which is the exposure decision M1-40's rationale names. The proposed README sentence and release-note text say the same with no warning. Suggested wording: '...if this network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge'. Users with private bridge lines never see the note (main.rs:1356), which is correct."
+    },
+    {
+     "title": "LOW (docs): stale 'minute' wording after WARN_EVERY became 600 s",
+     "detail": "listener.rs:684 ('the count written with the next line of the kind after the minute'), 686 ('each kind keeps its own minute'), 793 ('written once a minute'), and the test comments at 2339 and 2358 still say 'minute'. The idle_expired doc (listener.rs:1074-1075, 'whenever the last open stream closes') should also say 'signaling stream'. Code is unaffected."
+    },
+    {
+     "title": "INFO: idle deadline and accept race, unchanged by this group",
+     "detail": "drive_circuit awaits `handle(request, port)` (up to ACCEPT_TIMEOUT 10 s) without polling the idle future. If the idle deadline passes meanwhile and a signaling guard is then created, idle_expired's unbiased select can still end the circuit (listener.rs:1068, 1081-1088). The pre-fix code had the same structure (dae4d00b listener.rs:842-850), and an honest client's only exposure is its first BEGIN arriving at about 29.9 s after the rendezvous. Recorded here so it is not credited to or blamed on this group; a `biased;` select with the reopen branch first would remove it."
+    },
+    {
+     "title": "INFO: doctor wiring untested; doctor's predicted direct-connections state is not shown in the window",
+     "detail": "cmd_doctor passes `leading` and prints the note under the line that starts with `direct connections:` (main.rs:1431-1442). This has no unit test, because it prints to stdout. It depends on direct_line's prefix (direct.rs:759, `direct connections: {state}`), which matches today. `tornect --bridges off tor-check` prints only `TOR OK via direct` and does not say that it forgot the remembered bridge (tor_cmd.rs:296-300, lane A). Both are the author's open items."
+    }
+   ],
+   "requested_checks": [
+    "A long Tor-path session over real Tor, the one honest case the unit tests only simulate. Two homes; host: `tornect host --capture test-card`; viewer: `tornect connect <id> --tor-only` for at least 5 minutes, through at least 10 idle periods. Expect `ROUTE tor ...`, continuous MEDIA lines and no `MEDIA ENDED`/`SESSION ENDED (connection lost)` until Ctrl-C. Repeat once with the window viewer (services stream opened) for 5 minutes.",
+    "The same, with a first pairing in the handshake and the viewer waiting about 50 s at its code-check prompt before answering. The media stream must still open on the signaling circuit: the session lives past 60 s and the host log shows no `rendezvous circuit closed` with reason Idle before the session's end.",
+    "The workspace gate on the merged tree (`cargo xtask verify` with RUST_TEST_THREADS=4). Confirm that the doc step passes once cbfa5118 (keystore.rs:145 private link) is merged, and that tor::listener and tor::bridges are green with --test-threads=4. The throttle tests share process-global statics, so check them for flakes in 3 consecutive runs.",
+    "Live `tornect --bridges off tor-check` on a home whose state/tor-transport holds `obfs4` and tor-transport-failures holds `obfs4 2`. Expect `TOR OK via direct`, then both files gone, then `tornect doctor` showing `direct connections: on ...` with no note under it. Then `printf obfs4 > state/tor-transport` with no failures file: doctor must print `an earlier start needed a bridge ...` under the direct line.",
+    "Simulated boot race on the build VM, the residual of premortem-e2e-2: in auto mode, block direct Tor for one start (for example a firewall rule on the guards, or a bogus pt-free network namespace if available in CI) so obfs4 completes. Check `tor-transport-failures` = `obfs4 1` and that the next unblocked start reaches `ready (via direct Tor)` first and resets the file to nothing with `tor-transport` = `direct`."
+   ]
+  },
+  "refute:tor": {
+   "verdict": "The author's claims mostly hold, with one gap. Every product fix in dae4d00b..ca9f6302 has a test that passes 3 times out of 3 at HEAD, and once more in the whole-workspace run. Each of those tests fails in its own assertion when its fix is taken out (13 hand mutations in 4 rebuilds, plus one rustdoc mutation). Nothing else broke at exactly ca9f6302: `cargo test --workspace` gave 3059 passed, 0 failed, 23 ignored. The Windows lint and fmt --check are clean. The documentation step fails, but only in tornect-core (keystore.rs:145, from d8dada4b in the lane's base; no commit in this range touches tornect-core), and every other crate documents cleanly. The gap is blocking: part of the tor-embedding-2 fix has no test. `tornect doctor` now predicts its `direct connections:` line from `Remembered::leading` instead of `last_good`. I put `last_good` back and all 30 doctor and tor tests of the app still passed. My hostile tests found no defect in the new code; one older timing detail is noted under nonblocking. I restored the tree after every run; it is clean at ca9f6302.",
+   "commits": [
+    {
+     "commit": "c53599fae93c1ca3b9e2bbf3d6299c592800c1f3",
+     "tests": "tor::listener::tests::media_and_services_streams_do_not_pause_the_idle_clock, a_long_tor_session_keeps_its_circuit_through_its_signaling_stream, a_stranger_reopening_signaling_streams_is_ended_by_the_circuit_budget, the_circuit_budget_holds_an_honest_session_and_ends_a_longer_one, plus a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most (added in dac8aa02)",
+     "passes_with_fix": "3/3 runs of `cg test --workspace --lib --bins -- tor:: doctor_explains` at HEAD (71 passed in tornect-signal, 18 in tornect each run; log target/tmp/logs/tor-qa-3x.log), and passed in the whole-workspace run",
+     "fails_without_fix": "yes",
+     "evidence": "The tests need the PeerRequest seam this commit adds, so a checkout of c53599fa^ would not compile; I edited the fix out by hand instead. P1 (pauses_idle_clock always true): media_and_services panicked at listener.rs:1754 (the `after < IDLE + IDLE/2` assert); a_long_tor_session panicked at listener.rs:1780 `assert!(media.guard.is_none() && services.guard.is_none())`. B1 (budget never ends a circuit): '20 signaling streams, one every 15s, and the circuit is still served'; 'held for 1229.994s, more than 430s'. S1 (signaling sub-limit ignored): reopening test 'left: 9 right: 3'; budget unit test 'assertion failed: !budget.spend(SIGNALING_PORT)'; stranger test 'held for 829.995s, more than 430s'. Logs: target/tmp/logs/tor-qa-mut1.log, tor-qa-mut2.log, tor-qa-mut3.log",
+     "notes": "With P1 alone, a_stranger_holds_... still passes, because the budget caps the stranger it plays. The per-port rule is held by the other two tests, not by that one."
+    },
+    {
+     "commit": "dac8aa0262ca336e9f4abaf6c284afcff6c1a938",
+     "tests": "a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most",
+     "passes_with_fix": "3/3 plus the whole-workspace run",
+     "fails_without_fix": "not-product-code",
+     "evidence": "Only a test and module docs change. Its test fails when the budget is removed (B1: 'held for 1229.994s, more than 430s') or when the signaling sub-limit is removed (S1: 'held for 829.995s').",
+     "notes": "I checked the 170 s per stranger's signaling stream against the code. HELLO is 30 s, PAIR_REQUEST 20 s and POPUP 60 s; send_pair_reject writes once and then calls chan.close(). After a flushed send, Arti's poll_close only flushes an empty buffer, so it adds no third stallable write. A ping ends within 120 s of the take (host.rs 1828)."
+    },
+    {
+     "commit": "defcb82626b4ff0adc6a55a79e3214b2e0a52f50",
+     "tests": "an_honest_sessions_streams_follow_one_another_within_arti_s_retention",
+     "passes_with_fix": "3/3 plus the whole-workspace run",
+     "fails_without_fix": "not-product-code",
+     "evidence": "A guard on an assumption, not a fix. It can fail only if the fsm client timeouts change, and its first assertion pins their sum at 250 s.",
+     "notes": "It keeps its own copy of Arti's RETAIN_CIRCUIT_AFTER_LAST_USE (10 min), so an Arti update that lowers the real constant would not make it fail."
+    },
+    {
+     "commit": "bf5966c30b2b7e85b394dcb43ae3ea34f56a2f10",
+     "tests": "bridges.rs: auto_order_rules, the_run_of_direct_failures_grows_resets_and_carries, the_memory_round_trips_and_an_old_file_still_reads, auto_counts_off_forgets_and_a_forced_bridge_keeps_the_memory, private_lines_skip_direct_tor_whatever_the_memory, the_bridge_note_counts_the_starts_and_names_the_reset, the_last_rung_that_worked_goes_first_and_direct_goes_last; main.rs: doctor_explains_a_remembered_bridge_only_where_it_turns_direct_off",
+     "passes_with_fix": "3/3 plus the whole-workspace run",
+     "fails_without_fix": "yes",
+     "evidence": "D1 (one failure demotes direct Tor): auto_order_rules 'left: [Obfs4, Snowflake, Direct] right: [Direct, Obfs4, Snowflake]'; the doctor test and the note test 'left: Some(\"1 starts in a row needed a bridge ...\") right: None'; the run-of-failures test and auto_counts fail too. D2 (an old file read as no failures): round_trips 'left: false right: true' for \"obfs4\"; private_lines 'Remembered { rung: Obfs4, direct_failures: None }'; the doctor test panics with 'a file an earlier version wrote'. F1 (off forgets nothing): auto_counts 'left: Some(Remembered { rung: Obfs4, direct_failures: Some(2) }) right: None'. N1 (doctor note shown whatever the configuration): the doctor test fails on private bridge lines. R1 (direct failure never counted): auto_counts 'left: ...None right: ...Some(1)'. C1 (count of another rung accepted): round_trips 'left: ...Some(1) right: ...None'. O1 (no second place for the bridge): auto_order_rules 'left: [Obfs4, Direct, Snowflake]'. W1 (cmd_doctor fed last_good again): NO test failed; tornect ran 30 doctor and tor tests, all ok (target/tmp/logs/tor-qa-mut4.log).",
+     "notes": "Every decision function is covered. The doctor wiring in cmd_doctor (main.rs 1431-1442) is not; see the blocking finding."
+    },
+    {
+     "commit": "6d7deff39b1764331a79b250c322e0168c52a090",
+     "tests": "the_nine_kinds_firing_all_day_take_under_a_quarter_of_the_warnings_reserve; a_budget_full_again_and_again_is_counted_not_written_each_time; failed_rendezvous_are_counted_not_written_each; rendezvous_that_time_out_are_counted_not_written_each; streams_refused_on_a_full_queue_are_counted_not_written_each; refusals_that_time_out_are_counted_not_written_each; streams_the_queue_filled_up_under_are_counted_not_written_each; streams_whose_accept_fails_are_counted_not_written_each; streams_whose_accept_times_out_are_counted_not_written_each; a_flood_of_dropped_requests_is_counted_not_written_each",
+     "passes_with_fix": "3/3 plus the whole-workspace run (the throttles are global statics shared by tests running at once; no flake seen in 4 runs)",
+     "fails_without_fix": "yes",
+     "evidence": "T60 (WARN_EVERY back to 60 s): '3320064 bytes a day, more than a quarter of 1572864'; also 'rendezvous handshake timed out: 0 of 5 left out'. TB (all nine sites write every line): each of the nine per-kind tests fails on its own static, e.g. 'rendezvous failed: 0 of 20 left out', 'rendezvous budget full: 0 of 10 left out', 'accept queue filled up meanwhile: 0 of 10 left out', 'accepting stream timed out: 0 of 5 left out'; the flood test fails with '0 left out'.",
+     "notes": "Each static is touched by one site only, so bypassing all nine at once still shows each test failing on its own fix. The 256-byte line bound holds: the error texts of ClientError (tor-hsservice 0.49 err.rs 118-131) are fixed strings, and %e does not print their sources."
+    },
+    {
+     "commit": "ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57",
+     "tests": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --exclude tornect-core --no-deps",
+     "passes_with_fix": "exit=0 ('Generated .../doc/tornect/index.html and 10 other files')",
+     "fails_without_fix": "yes",
+     "evidence": "With the old link put back: 'error: public documentation for `FORGET_COMMAND` links to private item `Ladder::reached`' at bridges.rs:557:45, exit=101 (target/tmp/logs/tor-qa-doc-mut.log)",
+     "notes": "Changes a doc comment only."
+    }
+   ],
+   "blocking": [
+    {
+     "title": "doctor's direct-connections prediction (the wiring of tor-embedding-2) has no test",
+     "file": "/home/mx/Tornect/target/wt/lane-b/apps/tornect/src/main.rs",
+     "detail": "The fix changes cmd_doctor to pass `remembered.and_then(|r| r.leading())` to direct::doctor_lines instead of `tornect_signal::tor::last_good(paths)`. It also prints the bridge note under the `direct connections:` line. Both are needed for the documented change that one slow start no longer makes doctor say direct connections are off. I ran mutation W1: `let leading = tornect_signal::tor::last_good(paths);` put back, then `cg test --workspace --lib --bins --no-fail-fast -- tor:: doctor`. tornect still printed 'test result: ok. 30 passed; 0 failed' (every doctor test in tornect, doctor_explains_... included). No test calls cmd_doctor (grep). Reverting it would bring back the silent misreport that audit tor-embedding-2 and premortem-e2e-2 are about, with no failing check. The author lists this as an open item.",
+     "fix": "Move the wiring into a pure function, for example `fn doctor_tor_lines(cfg: &Config, remembered: Option<Remembered>, router_dir: &Path) -> Vec<String>`. It applies the Auto filter, passes `leading` to direct::doctor_lines and inserts `  {note}` right after the line that starts with `direct connections:`. cmd_doctor only prints what it returns. Add a test with Config::default() and a temp router dir. memory(Obfs4, Some(1)): lines[0] == direct::direct_line(&cfg.network, false) and no note line. memory(Obfs4, Some(2)): lines[0] == direct_line(&cfg.network, true) and lines[1] starts with '  2 starts in a row'. bridges = Off with memory(Obfs4, Some(2)): no note. The test must fail under mutation W1."
+    }
+   ],
+   "nonblocking": [
+    {
+     "title": "The idle deadline is not checked while a BEGIN is being answered (pre-existing, about 10 s per answer)",
+     "detail": "drive_circuit awaits handle() inline, so the idle future is not polled while a stream is being accepted or refused. Each answer is bounded by ACCEPT_TIMEOUT (10 s). Throw-away test (stand-in harness, paused clock): a MEDIA BEGIN whose answer hangs, sent 1 ms before the deadline, ends an idle circuit at 39.999 s instead of 30 s: 'the idle deadline fired late: 39.999s'. Test text: `let mut circuit = Circuit::start(IDLE); circuit.close_each_after(Duration::from_millis(1)); let tick = Duration::from_millis(1); assert_eq!(circuit.ended_within(IDLE - tick).await, None); let _ = circuit.requests.unbounded_send(Fake { port: MEDIA_PORT, answer: Answer::Hang }); let (end, after) = circuit.ended_within(IDLE * 4).await.expect(\"ends\"); assert!(after <= IDLE + tick, \"the idle deadline fired late: {after:?}\");`. A second throw-away test played a stranger that puts 3 hanging media BEGINs before each signaling BEGIN, over 40 trials. Its worst hold was 269.998 s, within the 430 s bound. This behaviour was there before the range. A real peer would have to stall Arti's CONNECTED/END send, which I did not check. It is not a defect of this range."
+    },
+    {
+     "title": "The lane's documentation gate is red because of its base, not this range",
+     "detail": "`RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps` at ca9f6302 fails with 'error: public documentation for `sweep_temporaries` links to private item `is_temporary_name`' at crates/tornect-core/src/keystore.rs:145:24, exit=101. The link comes from d8dada4b, and no commit in dae4d00b..ca9f6302 touches tornect-core. Without tornect-core, exit=0. Per the author, main fixes it in cbfa5118, so the doc step passes only after the merge. Run it again on the merge."
+    },
+    {
+     "title": "The author's full-suite log predates the HEAD commit; my rerun at exact HEAD agrees",
+     "detail": "target/tmp/logs/tor-full.log ends at 04:19:55Z, before ca9f6302 was committed at 04:22:24Z. ca9f6302 changes only a doc comment. My run on exact HEAD with a clean tree (target/tmp/logs/tor-qa-full.log, 05:12-05:37Z): exit=0, sumtests '3059 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)'."
+    },
+    {
+     "title": "Hostile cases for the bridge memory and the circuit budget found no defect",
+     "detail": "Throw-away tests, all passed and then deleted. (1) Counts at the edges: 'obfs4 4294967295' reads as u32::MAX and demotes direct Tor; one more failure saturates; 'obfs4 4294967296' reads as no count and demotes; 'obfs4 0' does not demote and is never written by the code. (2) A censored user's count file that cannot be written (its path is a directory) keeps the bridge order, and the off reset still works. (3) A censored user's starts: D->obfs4 twice, obfs4->Snowflake twice, then a forced obfs4 run; direct Tor is never first after the second start. (4) Two signaling streams open at once keep the circuit until both close; it then idles out exactly IDLE later. Log: target/tmp/logs/tor-qa-hostile.log."
+    }
+   ],
+   "checks": [
+    {
+     "command": "cd lane-b && git status --porcelain && git rev-parse HEAD (step 0)",
+     "result": "empty; ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/cg test --workspace (log target/tmp/logs/tor-qa-full.log, header shows head ca9f6302 with an empty status)",
+     "result": "exit=0; sumtests: 3059 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "3x cg test --workspace --lib --bins -- tor:: doctor_explains (target/tmp/logs/tor-qa-3x.log)",
+     "result": "each run: 'test result: ok. 18 passed; 0 failed' (tornect) and 'test result: ok. 71 passed; 0 failed' (tornect-signal); all 25 named tests ok 3/3"
+    },
+    {
+     "command": "mutation run 1: P1 + D1 + T60 (tor-qa-mut1.log)",
+     "result": "exit=101; tornect 'FAILED. 17 passed; 1 failed'; tornect-signal 'FAILED. 63 passed; 8 failed'; every expected test failed (messages under commits)"
+    },
+    {
+     "command": "mutation run 2: B1 + D2 + TB (tor-qa-mut2.log)",
+     "result": "exit=101; tornect '17 passed; 1 failed'; tornect-signal 'FAILED. 55 passed; 16 failed': all nine throttle tests, the flood test, both budget tests and five bridges tests"
+    },
+    {
+     "command": "mutation run 3: S1 + F1 + N1 (tor-qa-mut3.log)",
+     "result": "exit=101; tornect '17 passed; 1 failed' (doctor test, private lines); tornect-signal 'FAILED. 67 passed; 4 failed'"
+    },
+    {
+     "command": "mutation run 4: R1 + C1 + O1 + W1, filter `tor:: doctor` (tor-qa-mut4.log)",
+     "result": "exit=101; tornect-signal 'FAILED. 68 passed; 3 failed' (R1, C1, O1 each caught); tornect 'ok. 30 passed; 0 failed': W1 caught by nothing"
+    },
+    {
+     "command": "throw-away hostile tests, cg test --workspace --lib -- qa_ --nocapture (tor-qa-hostile.log), then deleted",
+     "result": "'FAILED. 5 passed; 1 failed'. The failure is the pre-existing idle-deadline delay ('the idle deadline fired late: 39.999s'); worst hold for the hanging-answer stranger 269.998 s against a 430 s bound"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps (tor-qa-doc.log)",
+     "result": "exit=101: 'error: public documentation for `sweep_temporaries` links to private item `is_temporary_name`' at crates/tornect-core/src/keystore.rs:145:24 (base d8dada4b; 0 commits in the range touch tornect-core)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --exclude tornect-core --no-deps (tor-qa-doc-nocore.log)",
+     "result": "exit=0, 'Generated /home/mx/Tornect/target/wt-target/lane-b/doc/tornect/index.html and 10 other files'"
+    },
+    {
+     "command": "the same doc build with FORGET_COMMAND's old link put back (tor-qa-doc-mut.log), then restored",
+     "result": "exit=101: 'error: public documentation for `FORGET_COMMAND` links to private item `Ladder::reached`' at bridges.rs:557:45"
+    },
+    {
+     "command": "/home/mx/Tornect/target/tools/winlint (tor-qa-winlint.log, header shows head ca9f6302 with an empty status)",
+     "result": "'Finished `dev` profile [optimized] target(s) in 1m 50s', exit=0"
+    },
+    {
+     "command": "cg fmt --all -- --check",
+     "result": "fmt_exit=0"
+    },
+    {
+     "command": "final git status --porcelain; git rev-parse HEAD",
+     "result": "empty; ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57"
+    }
+   ],
+   "tree_clean": true
+  },
+  "fixup:tor": {
+   "start": "ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57",
+   "head": "7e75ced51fa7c5ebdc70d64ae967e14985690b96",
+   "outcomes": [
+    {
+     "id": "doctor's direct-connections prediction (the wiring of tor-embedding-2) has no test",
+     "outcome": "fixed",
+     "commits": [
+      "3f7d27ae"
+     ],
+     "test": "apps/tornect/src/main.rs tests::doctor_predicts_direct_connections_from_the_rung_tried_first. It failed under mutation W1, which I applied inside the new function as `let leading = remembered.map(|r| r.rung);` placed before the Auto filter, the same as passing last_good(paths): \"assertion `left == right` failed: Some(Remembered { rung: Obfs4, direct_failures: Some(1) })  left: \\\"direct connections: off while Tor uses a bridge (network.direct_with_bridges to override)\\\"  right: \\\"direct connections: on (local network and internet)\\\"\" (test result: FAILED. 13 passed; 1 failed). With the fix: test result: ok. 14 passed; 0 failed (every doctor_ test of the app).",
+     "notes": "The wiring moved into `fn doctor_direct_lines(cfg: &Config, remembered: Option<tornect_signal::tor::Remembered>, router_dir: &Path) -> Vec<String>` in apps/tornect/src/main.rs. I named it for the direct path's lines it returns, not the suggested doctor_tor_lines. It drops the memory outside auto mode, passes Remembered::leading to direct::doctor_lines, and inserts `  {note}` right after the line that starts with `direct connections:`. cmd_doctor now only prints what it returns. The test uses Config::default() and a temporary router directory. It checks: no memory, Direct 0 and Obfs4 1 give lines[0] == direct_line(.., false) and no note; Obfs4 2 and an old count-less Snowflake file give lines[0] == direct_line(.., true) with the note as lines[1] (`  2 starts in a row` / `  an earlier start needed a bridge`), exactly once; bridges = Off with Obfs4 2 gives direct_line(.., false) and no note. In main.rs I changed only doctor's bridge lines."
+    },
+    {
+     "id": "LOW (privacy wording): the doctor note and the proposed README sentence recommend a direct-Tor probe with no caveat for censored users",
+     "outcome": "fixed",
+     "commits": [
+      "4c0051d7"
+     ],
+     "test": "crates/tornect-signal/src/tor/bridges.rs tests::the_bridge_note_counts_the_starts_and_names_the_reset now checks that the condition comes right before the command and the caveat after it. Before the fix: panicked at bridges.rs:1307 with '3 starts in a row needed a bridge (direct Tor failed), so Tor tries obfs4 bridges first and direct Tor last; `tornect --bridges off tor-check` checks direct Tor and, if it works, forgets the bridge'. After: bridges:: test result: ok. 23 passed; 0 failed.",
+     "notes": "Remembered::bridge_note now reads '..., so Tor tries <bridge> first and direct Tor last; if this network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge'. Users with private bridge lines still never see the note (main.rs remembered_bridge_note is unchanged). The README and release-note wording is in doc_changes_needed."
+    },
+    {
+     "id": "LOW (docs): stale 'minute' wording after WARN_EVERY became 600 s",
+     "outcome": "fixed",
+     "commits": [
+      "70010ee3"
+     ],
+     "test": "No test: comments only, behaviour unchanged. The listener tests still pass (tor::listener:: 34 passed at that commit).",
+     "notes": "Changed in listener.rs: the Throttle doc ('once the interval has passed', 'keeps its own interval'), the 'rendezvous budget full' comment ('written once per WARN_EVERY'), the two test comments, and the idle_expired doc ('the last open signaling stream'). The WARN_EVERY doc still says 'Once a minute' on purpose: it describes the old interval as history."
+    },
+    {
+     "id": "LOW (docs): the 430 s slot bound leaves out the rendezvous handshake, during which the circuit permit is already held",
+     "outcome": "partly",
+     "commits": [
+      "b421f9df"
+     ],
+     "test": "No behaviour change, so nothing failed before. a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most now asserts (bound, bound + RENDEZVOUS_TIMEOUT) == (430 s, 460 s). an_honest_sessions_streams_follow_one_another_within_arti_s_retention now asserts the first-pairing sum HELLO_ACK + PAIR_ACCEPT + SESSION_REQUEST + SESSION_ACCEPT == 280 s, that 2 x 280 <= 600, that unattended (160 s) < 280, and that 280 + AUTH_CHALLENGE < 600. tor::listener:: test result: ok. 34 passed.",
+     "notes": "Both claims hold. serve_rendezvous destructures the Slot, circuit permit included, before complete_rendezvous (up to RENDEZVOUS_TIMEOUT = 30 s). A first pairing waits HELLO_ACK 20 + PAIR_ACCEPT 90 + the client's unbounded confirm (fsm/client.rs pair(), cut by the host's SESSION_REQUEST 60 s) + SESSION_ACCEPT 110 = 280 s. The app sends an unattended request only to a paired host: tor_cmd.rs prepare_unattended bails without a pin. Module docs now give 430 s for the circuit, 460 s for the slot, 0.14 rendezvous/s, and 280 s for the honest gap. They also note that the protocol would allow pairing followed by unattended (310 s plus PAKE work, still under 600 s). The M1-4 text and the VERIFICATION row proposed in the first round are outside my files, so I could not change them: the edits are in doc_changes_needed."
+    },
+    {
+     "id": "INFO: idle deadline and accept race, unchanged by this group",
+     "outcome": "fixed",
+     "commits": [
+      "7e75ced5"
+     ],
+     "test": "crates/tornect-signal/src/tor/listener.rs tests::a_signaling_stream_answered_across_the_idle_deadline_keeps_its_circuit: 32 trials, each on a fresh circuit, of a signaling BEGIN sent 1 ms before the idle deadline and answered 2 ms later (Answer::After). Before the fix: \"assertion `left == right` failed: trial 3  left: Some((Idle, 30.001s))  right: None\". After: tor::listener:: test result: ok. 35 passed; 0 failed. Without the fix the test passes only if all 32 random picks favour the stream, about 1 in 4 billion.",
+     "notes": "idle_expired now uses a `biased;` select with the open-stream branch first. A signaling stream that is already open when the expired deadline is first seen keeps the circuit. A stranger gains nothing it could not get by opening the stream a moment earlier: every signaling stream still spends the circuit's BEGIN budget (2), and the 430/460 s bound is unchanged (the stranger test still passes). drive_circuit's own select (request vs idle) is still unbiased. Nothing changes on the wire or on disk."
+    },
+    {
+     "id": "The idle deadline is not checked while a BEGIN is being answered (pre-existing, about 10 s per answer)",
+     "outcome": "not-fixed",
+     "commits": [
+      "b421f9df"
+     ],
+     "test": "none added",
+     "notes": "I left the behaviour as it is and only documented it in the module docs (b421f9df): the idle deadline is checked between BEGINs, and each answer goes through the circuit reactor's control channel, bounded by ACCEPT_TIMEOUT. It is not small or clearly right to change. Polling idle while handle() runs (drive_circuit) would let the deadline cut a signaling stream in the middle of its accept, before its guard exists. Avoiding that means taking the guard before accept, a structural change to tor-embedding-1's accounting. The delay is bounded: at most ACCEPT_TIMEOUT per answer, and the budget allows at most 8 BEGINs per circuit. It also needs Arti to stall its own CONNECTED/END, and a stranger's signaling streams carry far too little data to fill the circuit window. Both reviewers say it predates this range."
+    },
+    {
+     "id": "LOW (docs): decision M1-2 contradicted without an amendment",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none (docs only)",
+     "notes": "Correct. docs/notes/decisions.md and docs/research/bridges.md are not mine to edit, so the exact text is in doc_changes_needed. listener.rs already cites M1-2 for both deviations."
+    },
+    {
+     "id": "LOW-MEDIUM (residual of the finding): premortem-e2e-2 is only partly closed, but the README row proposes 'fixed'",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "I agree. A boot race that repeats on two starts in a row still demotes direct Tor, with no expiry and no periodic retry (Remembered::demotes_direct). The only explanation is in doctor, plus the note wording from 4c0051d7. The in-app explanation (host notice line, window Home/Connection text) belongs to lane A/D files I may not touch. The audit README row and release-note text are in doc_changes_needed."
+    },
+    {
+     "id": "The lane's documentation gate is red because of its base, not this range",
+     "outcome": "not-fixed",
+     "commits": [],
+     "test": "none",
+     "notes": "Confirmed at 7e75ced5. RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps gives exit=101 with 'error: public documentation for `sweep_temporaries` links to private item `is_temporary_name` --> crates/tornect-core/src/keystore.rs:145:24'. With --exclude tornect-core it gives exit=0 (my crates' docs are clean). The cause is tornect-core from d8dada4b, which main fixes in cbfa5118. Rerun it on the merge."
+    }
+   ],
+   "doc_changes_needed": [
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "M1-2 row. In the Decision cell, right after '... and `tornect host` closes its 65th session after `CONNECTED`', append: ' Amended 2026-12-08 (audit tor-embedding-1, c53599fa): the idle clock counts only signaling streams, so a rendezvous circuit with no open signaling stream is torn down after `CIRCUIT_IDLE_TIMEOUT` (a media or services stream proves nothing before its `Bind` and no longer keeps it), and a fourth difference is accepted: a circuit is destroyed by the `BEGIN` beyond `MAX_SIGNALING_BEGINS_PER_CIRCUIT` = 2 signaling streams or `MAX_BEGINS_PER_CIRCUIT` = 8 streams on the served ports over its life. Like the others, these are DoS trade-offs that only a peer holding the address can see.' In the Rationale cell, change 'The three accepted differences are DoS trade-offs' to 'The accepted differences are DoS trade-offs'."
+    },
+    {
+     "file": "docs/notes/decisions.md",
+     "change": "Wherever the M1-4 correction proposed by the tor group's first round states the stranger's bound, use: 'one rendezvous keeps its circuit at most 3 x CIRCUIT_IDLE_TIMEOUT + 2 x 170 s = 430 s once it is up, and its slot, taken before the rendezvous handshake (RENDEZVOUS_TIMEOUT, 30 s), at most 460 s; filling all 64 slots takes about 0.14 rendezvous per second'. Replace '430 s' with '460 s (the 30 s handshake included)', and '0.15' with '0.14'. Where it names the honest gap between a session's signaling stream and its media stream, replace '250 s' with '280 s (a first pairing: HELLO_ACK 20 + PAIR_ACCEPT 90 + the viewer's code check, cut by the host's SESSION_REQUEST 60, + SESSION_ACCEPT 110; within half of Arti's 600 s circuit retention)'. Optionally add: 'A signaling stream answered as the idle deadline passes keeps its circuit (7e75ced5).'"
+    },
+    {
+     "file": "docs/VERIFICATION.md",
+     "change": "In the tor-embedding-1 row proposed by the tor group's first round, use the same numbers: '<= 460 s per rendezvous slot (the 30 s handshake included; the circuit itself <= 430 s), test a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most', and add 'a signaling stream answered across the idle deadline keeps its circuit: a_signaling_stream_answered_across_the_idle_deadline_keeps_its_circuit (7e75ced5)'. In the tor-embedding-2 row add 'doctor wiring: doctor_predicts_direct_connections_from_the_rung_tried_first (3f7d27ae); note wording with the censorship caveat: the_bridge_note_counts_the_starts_and_names_the_reset (4c0051d7)'. Live Tor run on 7e75ced5 (2026-12-08): live_tor_roundtrip, live_session_ports, live_rendezvous_backpressure, 'test result: ok. 3 passed; 0 failed; ... finished in 119.51s'."
+    },
+    {
+     "file": "docs/research/bridges.md",
+     "change": "Line 55. Replace 'The rung that works is written to `<state_dir>/tor-transport` and tried first next time (Tor Browser does the same).' with: 'The rung that works is written to `<state_dir>/tor-transport` (Tor Browser does the same). Direct Tor that worked goes first next time. A bridge goes first, and direct Tor last, only once direct Tor has failed on `DEMOTE_DIRECT_AFTER` = 2 starts in a row that a bridge then completed. That run is counted in `<state_dir>/tor-transport-failures` (`obfs4 1`). After one such failure direct Tor stays first and the bridge that worked goes second (audit tor-embedding-2). A `tor-transport` with no count of its own rung, as v0.1.0-slice.2 and earlier wrote it, counts as two, so a censored user's bridge order holds. A start in `off` mode that reaches the network forgets both files (`tornect --bridges off tor-check`).'"
+    },
+    {
+     "file": "docs/audit/2026-12-05/README.md",
+     "change": "Line 172, the premortem-e2e-2 status cell: 'partly fixed by tor-embedding-2 (bf5966c3): one slow start no longer demotes direct Tor; a repeated boot race still does after two starts; in-app explanation tracked for lane A/D'. Line 72, tor-embedding-2: 'fixed (bf5966c3; doctor wiring tested 3f7d27ae; note wording 4c0051d7)'. Line 71, tor-embedding-1: 'fixed (c53599fa, dac8aa02, defcb826; docs b421f9df; idle race 7e75ced5)'."
+    },
+    {
+     "file": "README.md",
+     "change": "In the sentence the tor group's first round proposed about a remembered bridge and its reset, use the caveat wording: '... if this network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge.'"
+    },
+    {
+     "file": "packaging/release/NOTES-v0.1.0-slice.3.md",
+     "change": "When written, add for testers: 'After the first start, run `tornect doctor`. If its `direct connections:` line says off while Tor uses a bridge, the line under it says how many starts in a row needed a bridge. If your network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge. Two starts in a row that needed a bridge, for example a host started at login before the network is up on two boots, still put the bridge first and turn direct connections off until then.'"
+    }
+   ],
+   "behaviour_changes": "`tornect doctor`: the note under `direct connections:` (shown only in auto mode, when a remembered bridge alone turns direct connections off) now reads '..., so Tor tries <bridge> first and direct Tor last; if this network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge'. Doctor's lines and their order are otherwise unchanged; the wiring only moved into a tested function. Host listener: a signaling stream whose BEGIN arrived before a circuit's idle deadline and was answered just after it now always keeps the circuit (before, the circuit ended under it about half the time). Nothing a peer receives and nothing on disk changes, so compatibility with v0.1.0-slice.2 is unaffected. The other changes are comments and test precision.",
+   "checks": [
+    {
+     "command": "git status --porcelain (at start)",
+     "result": "clean; START=ca9f6302d5594a24fdfb565ba92fba3ea0ba4b57; nothing restored"
+    },
+    {
+     "command": "cg test --workspace --bins -- doctor_ (with mutation W1 applied)",
+     "result": "test tests::doctor_predicts_direct_connections_from_the_rung_tried_first ... FAILED; test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 938 filtered out"
+    },
+    {
+     "command": "cg test --workspace --bins -- doctor_ (fix restored)",
+     "result": "test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 938 filtered out; finished in 0.04s"
+    },
+    {
+     "command": "cg test --workspace --lib -- the_bridge_note_counts (before the wording fix)",
+     "result": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 381 filtered out"
+    },
+    {
+     "command": "cg test --workspace --lib --bins -- the_bridge_note_counts doctor_ bridges:: (after)",
+     "result": "test result: ok. 23 passed; 0 failed (signal lib); test result: ok. 14 passed; 0 failed (app bin)"
+    },
+    {
+     "command": "cg test --workspace --lib -- a_signaling_stream_answered_across (before the biased select)",
+     "result": "assertion `left == right` failed: trial 3  left: Some((Idle, 30.001s))  right: None; test result: FAILED. 0 passed; 1 failed"
+    },
+    {
+     "command": "cg test --workspace --lib -- tor::listener:: (after)",
+     "result": "test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.64s"
+    },
+    {
+     "command": "cg fmt --all -- --check (before each commit)",
+     "result": "fmt=0 each time"
+    },
+    {
+     "command": "cg clippy --workspace --all-targets -- -D warnings (before commits, and in each commit's hook)",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 50s; clippy=0; every hook ended with Finished"
+    },
+    {
+     "command": "cg test --workspace (on 7e75ced5) > target/tmp/logs/tor-full.log; sumtests",
+     "result": "exit=0; 3061 passed, 0 failed, 23 ignored (24 test binaries and doc-test sets)"
+    },
+    {
+     "command": "winlint",
+     "result": "Finished `dev` profile [optimized] target(s) in 1m 39s; exit=0"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps",
+     "result": "exit=101: error: public documentation for `sweep_temporaries` links to private item `is_temporary_name` --> crates/tornect-core/src/keystore.rs:145:24 (from the base, d8dada4b; main fixes it in cbfa5118)"
+    },
+    {
+     "command": "RUSTDOCFLAGS=\"-D warnings\" cg doc --workspace --no-deps --exclude tornect-core",
+     "result": "Generated .../doc/tornect/index.html and 10 other files; exit=0"
+    },
+    {
+     "command": "cg test --workspace -- --ignored live_tor_roundtrip live_session_ports live_rendezvous_backpressure --nocapture --test-threads=1",
+     "result": "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 119.51s; exit=0"
+    },
+    {
+     "command": "git log -1 --format='%an <%ae>'",
+     "result": "Mxrider007 <34582896+Mxrider007@users.noreply.github.com>"
+    }
+   ],
+   "open_items": [
+    "premortem-e2e-2 residual: a boot race that repeats on two starts in a row still demotes direct Tor, with no expiry and no periodic retry (Remembered::demotes_direct). Only `doctor` explains it. The host's notice line and the window's Home/Connection text are lane A/D files, and a host started by systemd has no terminal.",
+    "`tornect --bridges off tor-check` prints only 'TOR OK via direct' and does not say that it forgot the remembered bridge (apps/tornect/src/tor_cmd.rs, lane A).",
+    "The idle deadline is not checked while one BEGIN is answered (drive_circuit awaits handle inline, at most ACCEPT_TIMEOUT each). It predates this group and is now documented in the module docs. A structural fix would mean taking the signaling guard before accept and polling the idle clock during the answer.",
+    "The documentation gate step stays red in this lane until it is merged with main's cbfa5118 (tornect-core keystore link). Run it again on the merge.",
+    "The doc-file edits in doc_changes_needed (M1-2 amendment, M1-4/VERIFICATION numbers 460 s / 280 s / 0.14, bridges.md line 55, the audit README rows, the README sentence, the slice.3 release note) are for the orchestrator to apply.",
+    "The security-reviewer has not been run on this pass's diff (ca9f6302..7e75ced5)."
+   ]
+  },
+  "recheck:tor": {
+   "verdict": "PASS: no blocking findings. The QA refuter's blocking finding (doctor wiring for tor-embedding-2 had no test) is completely closed by 3f7d27ae. The cmd_doctor wiring moved into apps/tornect/src/main.rs doctor_direct_lines (about lines 1366-1382). cmd_doctor now only prints what that function returns (about line 1454), and behaviour is the same as before. The new test doctor_predicts_direct_connections_from_the_rung_tried_first (about lines 1745-1794) can fail. Reading the code statically, four mutations each break an assertion. (a) Mutation W1 in its in-function form (leading = remembered.map(|r| r.rung), which is the same as passing last_good): Obfs4 Some(1) gives bridged=true and direct_line(true), but the test asserts lines[0]==on. (b) Dropping the Auto filter on `leading`: with bridges=Off and Obfs4 Some(2), bridged() sees rung!=Direct and the test asserts direct_line(false). (c) Inserting the note anywhere but right after the direct line: the test asserts lines[1].starts_with(why), and with defaults stun/router lines follow the direct line. (d) Inserting the note twice: the test asserts exactly one note. The original W1 text (last_good(paths)) cannot be put back without changing the function's signature, so the in-function equivalent is the right mutation to try. The four LOW/INFO follow-ups also hold up. 4c0051d7's note now carries the condition and the caveat that the network sees the attempt, and its test checks the order on both sides of FORGET_COMMAND for both memory shapes. 70010ee3 changes comments only. b421f9df's sums match fsm/mod.rs: HELLO_ACK 20 + PAIR_ACCEPT 90 + SESSION_REQUEST 60 + SESSION_ACCEPT 110 = 280; AUTH_CHALLENGE is 30. In 7e75ced5, idle_expired is a persistent pinned future, so the `biased;` arm order only decides ties when both arms are already ready. It cannot starve the sleep, because wait_for(>0) stays pending while the count is 0. The stranger gains nothing beyond sending the BEGIN a moment earlier, and the BEGIN budget of 2 signaling streams still bounds it. The new test runs 32 independent trials on fresh circuits under paused time, so a false pass has odds of about 2^-32. Nothing changes on the wire or on disk, so an older peer cannot hang on these changes. No peer-triggerable log line was added, and no name reaches a log. The diff touches only main.rs, bridges.rs and listener.rs, with nothing unrelated. Checklist: 1 N/A (no consent or session-start path touched). 2 N/A (no envelope change). 3 N/A. 4 N/A (no unattended, PAKE, grant or keystore code touched, so the §B.8.16 checklist in item 11 is N/A). 5 N/A (no key material). 6 PASS: the Tor listener's DoS accounting is unchanged except the tie-break at the idle deadline, and the stranger bound test is unchanged and still asserted. 7 N/A (signal and app code add no unsafe). 8 N/A. 9 N/A (no parser changed). 10 N/A (no new dependency).",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "LOW (docs): the '430 s ... whatever its peer does' bound leaves out the answer time, and 7e75ced5 makes that time reliably usable",
+     "detail": "In crates/tornect-signal/src/tor/listener.rs, the signaling guard is created only after request.connect() completes (StreamGuard::new at about line 1204, inside tokio::time::timeout(ACCEPT_TIMEOUT = 10 s, request.connect())). The stranger's 170 s handshake clock starts only when the app reads the stream it was handed. Arithmetic: if a peer can make an answer slow, a BEGIN sent just before the idle deadline adds up to ACCEPT_TIMEOUT to each of the two signaling holds. That gives at most 3x30 + 2x(10 + 170) = 450 s for the circuit and 480 s for the slot, not 430/460. Before 7e75ced5 the unbiased select gave this case about a 50% chance; with `biased;` it always succeeds. The module docs (b421f9df) do mention 'bounded by ACCEPT_TIMEOUT besides', but the numeric bound, the 0.14 rendezvous/s figure and the stranger test (Answer immediate) leave it out. Whether a stranger can actually stall Arti's CONNECTED is unproven, and the author argues it cannot. This is not a new attack surface, only a precision issue in the stated bound. Fix: either state the bound as 3 x CIRCUIT_IDLE_TIMEOUT + 2 x (ACCEPT_TIMEOUT + 170 s) = 450 s (480 s slot, about 0.13/s), or say explicitly that 430/460 assume a prompt answer, and carry the same wording into the M1-4 and VERIFICATION text in doc_changes_needed."
+    },
+    {
+     "title": "LOW (pre-existing, informational): an open-and-close of a signaling stream between two polls of idle_expired does not restart the idle clock",
+     "detail": "idle_expired uses watch::Receiver::wait_for, which reads only the current value (borrow_and_update). A signaling stream that opens and closes while the idle future is not polled, for example while drive_circuit is inside handle() for a later BEGIN, is never seen, so the original deadline still fires. This only shortens a circuit's life; it never lengthens it, so it is not a DoS lever. It matches the documented 'checked between BEGINs' behaviour and predates this range. Record it only if the idle-during-answer item is reopened."
+    },
+    {
+     "title": "Open items the author lists remain for the orchestrator (not code defects in this range)",
+     "detail": "(1) The doc_changes_needed edits are outside the lane's files and must be applied before the beta's docs are accurate: the M1-2 amendment, the M1-4 and VERIFICATION numbers (adjusted per the LOW finding above), bridges.md line 55, the audit README rows for tor-embedding-1/2 and premortem-e2e-2 ('partly fixed', not 'fixed'), the README sentence, and the slice.3 release note. (2) The residual of premortem-e2e-2 stays: two consecutive boot races still demote direct Tor, with no expiry, and only doctor explains it. (3) `tornect --bridges off tor-check` does not say that it forgot the bridge (lane A). (4) The documentation gate is red only because of the base's tornect-core keystore link, and must be rerun on the merge with main's cbfa5118. I did not re-run any of these; this review was static."
+    }
+   ],
+   "requested_checks": [
+    "On the merge with main (cbfa5118): RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps must exit 0.",
+    "Re-apply mutation W1 in its in-function form (`let leading = remembered.map(|r| r.rung);`) and confirm that doctor_predicts_direct_connections_from_the_rung_tried_first fails, then restore it. Also try removing `.filter(|_| cfg.tor.bridges == BridgeMode::Auto)` from doctor_direct_lines and confirm the forced-Off assertion fails.",
+    "Revert `biased;` in idle_expired and run a_signaling_stream_answered_across_the_idle_deadline_keeps_its_circuit at least 3 times: it must fail each time; restore it and run tor::listener:: (35 tests) green.",
+    "Decide the stated stranger bound (430/460 s with a prompt answer vs 450/480 s with ACCEPT_TIMEOUT counted) before the M1-4 and VERIFICATION rows are written."
+   ]
+  },
+  "research:serde-json": {
+   "advisory": "RUSTSEC-2026-0659. Read from the advisory-db file crates/serde_json/RUSTSEC-2026-0659.md in the fetched database c12b32d91533 (2026-12-08T09:22:59+01:00), from https://rustsec.org/advisories/RUSTSEC-2026-0659 and from https://github.com/serde-rs/json/issues/1364, all on 2026-12-08.\n- Dates: reported 2026-12-06, issued 2026-12-08, keyword undefined-behavior.\n- Versions: patched >= 1.0.156, unaffected < 1.0.105.\n- What is undefined behaviour: deserializing JSON text directly into a map with a bool key type (for example HashMap<bool, _>) when an object key begins with a non-ASCII character. Going through serde_json::Value first is not affected.\n- Mechanism (issue 1364, opened 2026-10-29, closed 2026-12-06 by PR #1371): MapKey::deserialize_bool consumed the key's first byte with next_char(). For any byte other than t/f it then called parse_str one byte late. A multi-byte character therefore makes parsing start on a UTF-8 continuation byte, and StrRead builds the &str with from_utf8_unchecked, so the error message holds invalid UTF-8. The issue reports a later panic when the error is formatted.\n- Trigger: {\"éx\": 1} into HashMap<bool, i32>.\n- Side effects: an ASCII key loses its first character in the error (\"yes\" is reported as \"es\"), and an empty key gives \"EOF while parsing a string\".\n- Fix: commit 54ccea4805, \"Peek MapKey bool hints without consuming the key string\". next_char() becomes peek(), and eat_char() moves into the t and f arms. Released in 1.0.156.\n\nThe same database also carries two more advisories against the lock:\n- RUSTSEC-2026-0649 (issue 1382, issued 2026-12-07, patched >= 1.0.157, unaffected < 1.0.131): a RawValue deserialized from a Map that holds the key \"$serde_json::private::RawValue\" was not validated. This needs the raw_value feature.\n- RUSTSEC-2026-0650 (issue 1383, issued 2026-12-07, denial of service, patched >= 1.0.157, unaffected < 1.0.29): nested RawValue tokens bypass the recursion limit when parsing into Value. This also needs raw_value: KeyClass::RawValue is cfg(feature = \"raw_value\") in 1.0.154.\nBoth were fixed in PR #1384, released as 1.0.157.",
+   "other_new_advisories": [
+    "RUSTSEC-2026-0649 serde_json 1.0.154: Deserializing RawValue from Map skips JSON validation; solution: upgrade to >=1.0.157 (raw_value feature only; announcement https://github.com/serde-rs/json/issues/1382)",
+    "RUSTSEC-2026-0650 serde_json 1.0.154: Parsing Value from untrusted input can overflow stack (denial of service); solution: upgrade to >=1.0.157 (raw_value feature only; announcement https://github.com/serde-rs/json/issues/1383)",
+    "Correction to the hand-over: today's CI run 48030430038 (Linux gate job 147353736993, same database c12b32d91533) also reported all three errors (log lines 18372, 18481, 18576), not only RUSTSEC-2026-0659",
+    "No yanked crate and no other advisory reported; bans, licenses and sources ok (only the usual duplicate and license-not-encountered warnings)",
+    "Not an advisory finding: fuzz/Cargo.lock (outside the workspace, not checked by cargo deny) also locks serde_json 1.0.154 at fuzz/Cargo.lock:3821-3824"
+   ],
+   "deny_output": "cargo-deny fetch: exit 0. Database ~/.cargo/advisory-dbs/advisory-db-3157b0e258782691, HEAD c12b32d91533e8987f841fbe08cb8b77da0058fb 2026-12-08T09:22:59+01:00 \"Assigned RUSTSEC-2026-0659 to serde_json\".\n\ncargo-deny --offline check advisories: exit 1. Full log: /home/mx/Tornect/target/tmp/logs/serde-json-advisories.log. Excerpt:\nerror[vulnerability]: Deserializing RawValue from Map skips JSON validation\n    ├ ID: RUSTSEC-2026-0649\n    ├ Solution: Upgrade to >=1.0.157 (try `cargo update -p serde_json`)\nerror[vulnerability]: Parsing Value from untrusted input can overflow stack\n    ├ ID: RUSTSEC-2026-0650\n    ├ Solution: Upgrade to >=1.0.157 (try `cargo update -p serde_json`)\nerror[vulnerability]: Deserialization of `bool` in a map key can produce non-UTF-8 error message\n    ├ ID: RUSTSEC-2026-0659\n    ├ Solution: Upgrade to >=1.0.156 (try `cargo update -p serde_json`)\n    ├ serde_json v1.0.154\n      ...\n      └── tracing-subscriber v0.3.23\n          ├── (dev) tornect v0.1.0 (*)\n          ├── tornect-core v0.1.0 (*)\n          ├── (dev) tornect-net v0.1.0 (*)\n          ├── (dev) tornect-signal v0.1.0 (*)\n          └── tracing-appender v0.2.5\n              └── tornect-core v0.1.0 (*)\n\nadvisories FAILED\n\ncargo-deny --offline check (all four): exit 1. Full log: /home/mx/Tornect/target/tmp/logs/serde-json-check-all.log. It shows the same three errors plus warning[duplicate] and warning[license-not-encountered] lines. Last line:\nadvisories FAILED, bans ok, licenses ok, sources ok",
+   "releases": [
+    {
+     "version": "1.0.155",
+     "published": "2026-12-06T18:51:19Z",
+     "checksum": "55fc80767b026ad62432ef142936098b9297efbfe558536166115ac263415999",
+     "yanked": false,
+     "changes": "Release notes list two changes: \"Preserve arbitrary precision during deserialization of Number from Value\" (#1355; arbitrary_precision only, which also moves the doc-hidden Number::from_string_unchecked into a NumberTestingExt trait) and \"Buffer small writes in Display for Value\" (#1361; a 128-byte buffer, and the repository adds a test that the output stays the same). The build.rs now writes private.rs into OUT_DIR. rust-version 1.71. The crate file was not downloaded."
+    },
+    {
+     "version": "1.0.156",
+     "published": "2026-12-06T19:34:09Z",
+     "checksum": "5ff6772e1658675ee7446b4443a9723add91340a1081c4e31432767c910f7cc3",
+     "yanked": false,
+     "changes": "\"Fix invalid UTF-8 in error message when deserializing bool in a map key\" (#1371, commit 54ccea4805: MapKey::deserialize_bool peeks the key's first byte instead of consuming it). This fixes RUSTSEC-2026-0659 and adds tests/regression/issue1364.rs. rust-version 1.71. The crate file was not downloaded."
+    },
+    {
+     "version": "1.0.157",
+     "published": "2026-12-07T03:08:15Z",
+     "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+     "yanked": false,
+     "changes": "\"Validate RawValue contents are valid JSON when deserializing from Map\" and \"Prevent stack overflow when deserializing nested RawValue\" (#1382, #1383, PR #1384). These fix RUSTSEC-2026-0649 and -0650; the changed code is all raw_value-gated (RawValue::from_borrowed and from_owned validate, plus new ignore_raw_value, starts_with_ascii_token, and the NestedRawValue and RawValueWhitespace error codes). Also \"Delete unreachable code in ignore_value\" (the scratch.pop() fallback). Same dependencies, features and rust-version (1.71) as 1.0.154. It is the newest version on crates.io."
+    }
+   ],
+   "recommended": "serde_json 1.0.157: set the workspace pin to serde_json = \"1.0.157\" and lock 1.0.157 (checksum debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc).\n- It is the newest release and is not yanked.\n- 1.0.156 is not enough. It fixes RUSTSEC-2026-0659, but RUSTSEC-2026-0649 and -0650 need >= 1.0.157, so cargo deny would stay red.\n- Low risk: its dependency requirements, feature list and rust-version (1.71) match 1.0.154's.\n- `cargo update -p serde_json --precise 1.0.157 --dry-run` printed only \"Updating serde_json v1.0.154 -> v1.0.157\" and nothing else moves (the lock was not written).\n- The published 1.0.157 crate matches the repository exactly. Its SHA-256 equals crates.io's checksum, its .cargo_vcs_info sha1 is fb0e0849a5 (tag v1.0.157), and applying the tag diff v1.0.154...v1.0.157 to the unpacked 1.0.154 reproduces the unpacked 1.0.157 sources byte for byte. Only cargo-generated files differ (the normalized Cargo.toml, the bundled Cargo.lock and .cargo_vcs_info.json). Nothing in the crate is left unexplained by the repository.\n- The updater decides whether fuzz/Cargo.lock moves too.",
+   "behaviour_changes": "With the features Tornect's graph enables (default, std, alloc; raw_value, arbitrary_precision and preserve_order are off on every target), the compiled changes are:\n1. MapKey::deserialize_bool peeks instead of consuming. This only matters for JSON text going into a bool-keyed map, which nobody does here. The error text for such a key now names the whole key.\n2. Display for Value buffers its writes. The output should be byte-identical according to the repository's test_value_display, which was not run here. Tornect uses it in apps/tornect/src/main.rs:1100 for `tornect id --json`.\n3. ignore_value loses a scratch.pop() branch. My reading of src/de.rs:1102-1194 is that the branch is reached only when scratch is empty, so nothing changes.\n4. build.rs now writes private.rs and private_test.rs into OUT_DIR, and lib.rs includes a hidden module __private157. This is a build-script change only.\n\nEverything else is raw_value- or arbitrary_precision-gated and is not compiled: the RawValue validation and nesting check, the new error codes, the Number deserialize_any change and the NumberTestingExt move.\n\nUnchanged:\n- src/ser.rs is not in the diff, so the serializer output behind sessions.log (session_log.rs:1357, to_string) is the same.\n- Number parsing does not change without arbitrary_precision.\n- No Tornect test compares a serde_json error text (only a TOML check and a CLI parse test turned up).\n- Dependencies, features and MSRV 1.71 are the same.\n\nWhat was read:\n- Tornect: session_log.rs (930, 1357, 1477, tests), unattended/store.rs:729, id.rs:436, apps/tornect main.rs, services.rs and unattended.rs.\n- Dependents: tor-dirmgr-0.49.0 sqlite.rs:1012/1035 (ProtoStatuses cache), tor-persist-0.49.0 load_store.rs:53/76 (generic state files) and tracing-subscriber-0.3.23 fmt/format/json.rs:175/410 (Value and BTreeMap<&str, Value>). None uses RawValue, arbitrary_precision or bool keys.\n- Nothing was built or tested with 1.0.157.",
+   "exposure": "Not exposed, as far as text searches reach.\n\nSearches:\n1. Tornect workspace: `git grep -nE '(HashMap|BTreeMap|IndexMap|Map|HashSet|BTreeSet)\\s*<\\s*bool' -- '*.rs'` found nothing. I also read the JSON-deserialized types (SessionRecord, PathSummary, PathCounts, BlockEvidence; no maps), Value, and TornectId (a test).\n2. Every package in the resolved graph, all targets (825 package directories from cargo metadata), grepped for `(HashMap|BTreeMap|IndexMap|HashSet|BTreeSet|IndexSet|EnumMap|Map|Set)\\s*<\\s*bool\\s*[,>]`. There were 6 hits, none on a JSON path: asn1-rs-0.7.2 debug.rs:232 (DER test), rangemap-1.9.0 map.rs:1237 and inclusive_map.rs:1362 (tests, no serde), and serde_with-3.25.0 tests/serde_as/lib.rs:929, 943, 964 (that crate's tests). A Linux-only pass over 685 packages found the same six.\n3. Bool newtypes in the tor-*/arti-* 0.49.0 crates and in Tornect: tor-netdoc NumericBoolean (no serde derive; netdoc router-descriptor fields) and tornect-session tests.rs:544 TwoScreens (a test VideoSource). Neither is a map key.\n4. Callers of .deserialize_bool( across the graph: only serde/serde_core (bool itself), forwarding deserializers (quick-xml, toml, toml_edit, zbus, serde_ignored) and serde_json raw.rs.\n\nLimit: a text search does not see a bool key reached through a generic parameter or a type alias.\n\nRUSTSEC-2026-0649 and -0650 are also not exposed: raw_value is not enabled anywhere in the graph (cargo tree -e features with --all-features shows only default and std).",
+   "note_file": "/home/mx/Tornect/target/wt/lane-e/docs/research/update-2026-12-serde-json.md",
+   "sources": [
+    "advisory-db c12b32d91533 (local ~/.cargo/advisory-dbs/advisory-db-3157b0e258782691/crates/serde_json/RUSTSEC-2026-0649.md, -0650.md, -0659.md), read 2026-12-08",
+    "https://rustsec.org/advisories/RUSTSEC-2026-0659 (2026-12-08)",
+    "https://rustsec.org/advisories/RUSTSEC-2026-0649 (2026-12-08)",
+    "https://rustsec.org/advisories/RUSTSEC-2026-0650 (2026-12-08)",
+    "https://github.com/serde-rs/json/issues/1364 (2026-12-08)",
+    "https://github.com/serde-rs/json/issues/1382 (2026-12-08)",
+    "https://github.com/serde-rs/json/issues/1383 (2026-12-08)",
+    "https://github.com/serde-rs/json/releases (2026-12-08)",
+    "https://api.github.com/repos/serde-rs/json/compare/v1.0.154...v1.0.157 and https://github.com/serde-rs/json/compare/v1.0.154...v1.0.157.diff (2026-12-08)",
+    "https://api.github.com/repos/serde-rs/json/commits/v1.0.154 .. v1.0.157 (2026-12-08)",
+    "https://crates.io/api/v1/crates/serde_json, /versions?per_page=8, /1.0.154, /1.0.157, /1.0.154/dependencies, /1.0.157/dependencies (2026-12-08)",
+    "https://crates.io/api/v1/crates/serde_json/1.0.154/download and /1.0.157/download (2026-12-08), unpacked in /home/mx/Tornect/target/tmp/research/serde-json/",
+    "CI run 48030430038, job 147353736993 log via gh api (saved as /home/mx/Tornect/target/tmp/logs/serde-json-ci-gate.log)",
+    "/home/mx/Tornect/target/tmp/logs/serde-json-advisories.log and serde-json-check-all.log",
+    "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/{tor-dirmgr-0.49.0,tor-persist-0.49.0,tracing-subscriber-0.3.23,tor-netdoc-0.49.0}"
+   ],
+   "not_verified": [
+    "Nothing was built or tested with 1.0.157: cargo check, the gate, the session_log tests and the `tornect id --json` output were NOT RUN. The claim that the output is unchanged rests on the source diff and the repository's test_value_display, which was not run here",
+    "The 1.0.155 and 1.0.156 crate files were not downloaded or diffed; their checksums come from the crates.io API only",
+    "Only the first 80 lines of the bundled Cargo.lock diff (1.0.154 vs 1.0.157) were read; that file is cargo-generated and cargo ignores it for dependents",
+    "The exposure result rests on text searches; there was no type-level analysis of keys reached through generic parameters or type aliases",
+    "The 'unreachable' ignore_value branch removal is my reading of src/de.rs, not tested",
+    "The rustsec.org and GitHub issue and release pages were read through a page summarizer; the exact advisory texts are quoted from the advisory-db files on disk and cargo-deny's output",
+    "Today's CI run: the macOS and Windows test jobs were still in progress when read; only the Linux gate log was read",
+    "The note was not committed, and docs/DEPENDENCIES.md, Cargo.toml and Cargo.lock were not changed (as instructed)"
+   ]
+  },
+  "update:serde-json": {
+   "head": "c6f18435",
+   "commits": [
+    "62f1e1ba fix(deps): serde_json 1.0.154 -> 1.0.157 for RUSTSEC-2026-0659 (Cargo.toml, Cargo.lock)",
+    "c6f18435 docs: serde_json 1.0.157 for RUSTSEC-2026-0659, -0649 and -0650 (docs/DEPENDENCIES.md, docs/VERIFICATION.md, docs/research/update-2026-12-serde-json.md)"
+   ],
+   "lock_diff": "git diff --stat 5b863474 62f1e1ba:\n Cargo.lock | 4 ++--\n Cargo.toml | 2 +-\n 2 files changed, 3 insertions(+), 3 deletions(-)\n\nCargo.lock:\n@@ -5591,9 +5591,9 @@ dependencies = [\n \n [[package]]\n name = \"serde_json\"\n-version = \"1.0.154\"\n+version = \"1.0.157\"\n source = \"registry+https://github.com/rust-lang/crates.io-index\"\n-checksum = \"e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6\"\n+checksum = \"debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc\"\n dependencies = [\n\nCargo.toml: -serde_json = \"1.0.154\" / +serde_json = \"1.0.157\"\n\ncargo update -p serde_json --precise 1.0.157 printed: \"Updating serde_json v1.0.154 -> v1.0.157\" (plus \"note: pass `--verbose` to see 23 unchanged dependencies behind latest\"); no other package moved. The new checksum equals crates.io's for 1.0.157 (crates.io API read 2026-12-08: checksum debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc, yanked False, rust_version 1.71, created 2026-12-07T03:08:15Z; max_version = newest_version = 1.0.157).",
+   "checks": [
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny --offline check",
+     "result": "Exit 0 against database c12b32d91533e8987f841fbe08cb8b77da0058fb (2026-12-08T09:22:59+01:00, 'Assigned RUSTSEC-2026-0659 to serde_json'). Last line: 'advisories ok, bans ok, licenses ok, sources ok'. 0 error lines, no serde_json or RUSTSEC line; 51 warning[duplicate] and 7 warning[license-not-encountered], the same counts as in the log from before the change, which had 3 error[vulnerability] (RUSTSEC-2026-0649, -0650, -0659). The first attempt failed with 'failed to download serde_json v1.0.157 ... --offline was specified'; after 'cargo fetch' (Downloaded serde_json v1.0.157) it passed. Log: /home/mx/Tornect/target/tmp/logs/serde-json-after-check-all.log. 'check advisories' alone: exit 0, 'advisories ok' (serde-json-after-advisories.log)."
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/cg test -p tornect-core",
+     "result": "Exit 0. 'Compiling serde_json v1.0.157'; unit tests: 'test result: ok. 399 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.05s' (27 session_log tests, 14 id tests among them); doc-tests: 'test result: ok. 0 passed; 0 failed; 0 ignored'. Log: /home/mx/Tornect/target/tmp/logs/serde-json-test-core.log"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/cg test -p tornect",
+     "result": "Exit 0. 'test result: ok. 976 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 497.54s' (tests::id_prints_each_form_as_designed and tests::id_shows_the_link_and_prints_an_invitation ok, and the services log-record tests ok). Log: /home/mx/Tornect/target/tmp/logs/serde-json-test-app.log"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/cg clippy --workspace --all-targets -- -D warnings",
+     "result": "Exit 0, 0 warning/error lines; 'Checking serde_json v1.0.157' ... 'Finished `dev` profile [optimized] target(s) in 2m 53s'. Log: serde-json-clippy.log"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/winlint",
+     "result": "Exit 0, 0 warning/error lines; 'Compiling serde_json v1.0.157' ... 'Finished `dev` profile [optimized] target(s) in 2m 48s'. Log: serde-json-winlint.log"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && RUSTDOCFLAGS=\"-D warnings\" /home/mx/Tornect/target/tools/cg doc --workspace --no-deps",
+     "result": "Exit 0, 0 warning/error lines; 'Finished `dev` profile [optimized] target(s) in 1m 57s', 'Generated /home/mx/Tornect/target/wt-target/lane-e/doc/tornect/index.html and 11 other files'. Log: serde-json-doc.log"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && cargo fmt --all -- --check",
+     "result": "Exit 0, no output"
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && cargo tree -i serde_json",
+     "result": "One version: the tree's root is 'serde_json v1.0.157' (dependents tor-dirmgr, tor-persist 0.49.0, tracing-subscriber 0.3.23, tornect-core, tornect); with --target all -e normal,build,dev also only 'serde_json v1.0.157'. Log: serde-json-tree.log"
+    },
+    {
+     "command": "cargo metadata (resolve nodes, Linux and all targets) and cargo tree -e features -i serde_json --target all --all-features",
+     "result": "serde_json@1.0.157 features ['alloc', 'default', 'std'] in both; feature tree shows only 'default' and 'std': raw_value is not enabled"
+    },
+    {
+     "command": "git grep -nE '(HashMap|BTreeMap|IndexMap|Map|HashSet|BTreeSet)\\s*<\\s*bool' -- '*.rs'",
+     "result": "No match (exit 1): the research's workspace search, reproduced"
+    },
+    {
+     "command": "cargo xtask verify / CI on the new commits / other crates' tests / tornect id --json byte comparison / fuzz targets",
+     "result": "NOT RUN"
+    }
+   ],
+   "documents": [
+    {
+     "file": "/home/mx/Tornect/target/wt/lane-e/docs/DEPENDENCIES.md",
+     "what_changed": "The serde / serde_json row: version 1.0.229 / 1.0.157, with the history 1.0.154 from 2026-12-05 until 2026-12-08 and 1.0.151 before, and the note 'RUSTSEC-2026-0659, -0649 and -0650 fixed'. It describes the three advisories and their patched ranges, and says that only this crate's lock entry changed. Exposure is stated as searched, not proven: text searches found no bool-keyed map deserialized from JSON text, a text search cannot see a key type reached through a generic parameter or alias, and raw_value is enabled nowhere (resolved features alloc, default, std). It records the Display buffering, with the id --json output parsed back equal and its bytes not compared, the serializer unchanged, and the same dependencies, features and rust-version. The Verified column gains '1.0.157 on 2026-12-08 (cargo-deny with the database of 2026-12-08, the tornect-core and app tests, clippy, the Windows lint, the documentation step; not the full gate)', and the sources gain the three advisories and the research note."
+    },
+    {
+     "file": "/home/mx/Tornect/target/wt/lane-e/docs/VERIFICATION.md",
+     "what_changed": "A new row in 'The pre-beta work of December 2026' table, after the M1-105 refresh row: 'serde_json 1.0.154 → 1.0.157 for RUSTSEC-2026-0659, -0649 and -0650 (62f1e1ba on 5b863474, branch fix/slice3-e; added 2026-12-08; under decision M1-105)'. Status: VERIFIED 2026-12-08 on the build VM for what is listed; the full gate and CI NOT RUN; not on main; no security review. Evidence: the CI failure that triggered it (run 48030430038, database c12b32d91533) and the update command and lock diff with its checksum. It also records cargo-deny (advisories ok, warning counts unchanged), core 399 passed and app 976 passed (0 failed), clippy, the Windows lint, doc and fmt clean, and one version in the tree. It lists what was not run, notes that fuzz/Cargo.lock still holds 1.0.154, and gives the exposure as searched."
+    },
+    {
+     "file": "/home/mx/Tornect/target/wt/lane-e/docs/research/update-2026-12-serde-json.md",
+     "what_changed": "Committed as the research agent wrote it, with no corrections: none of my checks contradicted it. I confirmed the lock change and checksum, that the advisories and their dates match the database files and rustsec.org, the CI log lines 18372/18481/18576/18707 and the database revision, the features, the workspace grep, the serde_json call sites and fuzz/Cargo.lock:3821-3824."
+    },
+    {
+     "file": "/home/mx/Tornect/target/wt/lane-e/docs/notes/decisions.md",
+     "what_changed": "Not changed. The update is a patch update in answer to an advisory, so it falls under M1-105 (the last dependency refresh, made under the owner's 2026-12-05 instruction 'update the dependecies fix cves' that M1-97 records), with the advisory check itself governed by M1-52 (4) and M1-115. No rule changes."
+    },
+    {
+     "file": "/home/mx/Tornect/target/wt/lane-e/docs/audit/2026-12-05/README.md",
+     "what_changed": "Not changed. Its advisory sentences (supply-chain-release-1 and -7) are not made wrong by this update."
+    }
+   ],
+   "release_note": "serde_json is updated from 1.0.154 to 1.0.157 for RUSTSEC-2026-0659. That advisory concerns deserializing JSON text directly into a map with a boolean key type: it is undefined behaviour when a key begins with a non-ASCII character. The same update fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, which affect only serde_json's raw_value feature. Text searches of Tornect and of the crates it depends on found no code that deserializes JSON into a boolean-keyed map and no crate that enables raw_value, so no use of the affected code is known; a search of this kind is not proof.",
+   "open_items": [
+    "Other advisories from today's database against the old lock: only RUSTSEC-2026-0649 and RUSTSEC-2026-0650, both against serde_json 1.0.154 and both patched >= 1.0.157. Taking 1.0.157 instead of 1.0.156 closes them inside this same one-crate change (1.0.156 would have left cargo deny red). The database reports nothing else: no other advisory and no yanked crate.",
+    "fuzz/Cargo.lock (outside the workspace, not read by cargo deny) still locks serde_json 1.0.154 (lines 3821-3824). Moving it is a separate one-line lock change (cd fuzz && cargo update -p serde_json --precise 1.0.157), and the nightly fuzz targets would have to be rebuilt to check it. Not done, so this change stays narrow.",
+    "The full gate (cargo xtask verify) was NOT RUN on 62f1e1ba/c6f18435: the tests of tornect-signal, -net, -proto, -session, -capture, -codec, -platform and xtask did not run with 1.0.157. CI has not run either (nothing pushed). The orchestrator's gate on the merge should cover both.",
+    "The bytes of `tornect id --json` (Display for Value, now buffered in 1.0.157) were not compared with 1.0.154's output; only the app's test that parses the output back into an equal Value ran.",
+    "No security review of 62f1e1ba. Under CLAUDE.md, dependency changes in the Tor and crypto path get one; serde_json sits under tor-dirmgr and tor-persist.",
+    "The daily Advisories workflow (.github/workflows/advisories.yml) still has no run on GitHub: 'gh run list --workflow advisories.yml' listed none. That is why this advisory came to light only through the push to main (supply-chain-release-7 stays partly fixed).",
+    "CI run 48030430038 on 5b863474: when read, the macOS and Windows test jobs were still in progress, the Gate (Linux) job had failed at cargo deny, and the Windows gnullvm lint had passed."
+   ]
+  },
+  "review:serde-json": {
+   "verdict": "I found nothing blocking. The update is what it says it is. Commits 62f1e1ba and c6f18435 change only Cargo.toml, Cargo.lock and three documents. The lock changes the serde_json entry alone: 1.0.154 becomes 1.0.157, and the new checksum equals crates.io's, read today. 1.0.157 is not yanked and is the newest release. The crate file I downloaded has that SHA-256 and is byte-identical to cargo's unpacked copy. It matches the GitHub tag v1.0.157 (commit fb0e0849a5, a verified tag) except for files cargo generates or leaves out of a package. The diff from 1.0.154 holds the advisory fix and the changes the release notes list, and nothing else. cargo-deny passes against today's database (c12b32d91533, which is also the newest commit upstream), and deny.toml did not change. The documents' sentences about the advisories, the versions and the exposure hold, and the exposure is correctly called \"as searched, not proven\". Seven nonblocking items follow, mostly stale or incomplete wording. The full gate, CI and the fuzz build were not run by the author or by me.\n\nThe 11-item security checklist from my charter does not apply to this change, because it touches no Tornect code. Each item is N/A, with these reasons:\n1 consent gating: no code changed.\n2 envelope rules: no wire code changed.\n3 pairing: not touched.\n4 unattended access: not touched.\n5 key material: not touched.\n6 transport: not touched.\n7 unsafe: no Tornect unsafe changed. The unsafe block that changed inside serde_json is covered in nonblocking item 2.\n8 abuse and indicator: not touched.\n9 fuzz targets: not run; fuzz/Cargo.lock still locks 1.0.154 (nonblocking item 4).\n10 dependencies: PASS. cargo-deny check is clean and the DEPENDENCIES.md row is updated.\n11 the §B.8.16 checklist: the diff touches no unattended code, PAKE, grants, keystore or mutation guard.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "The committed research note still describes the tree from before the update",
+     "detail": "The note was committed exactly as the research agent wrote it, before the update existed. It still says nothing was built (lines 4-5), that the resolve node is serde_json@1.0.154 (line 223), that the workspace pin is `Cargo.toml:47 serde_json = \"1.0.154\"` (line 225), and that 'No build or test was run with 1.0.157' (lines 338-340). A reader of the note alone gets the state before the update. The VERIFICATION.md row has the later checks, so nothing is claimed that was not done, but the note does not point there. Lines 81-82 are also a broken sentence ('For a multi-byte first character that starts inside a UTF-8 sequence, and StrRead builds ...').",
+     "evidence": "/home/mx/Tornect/target/wt/lane-e/docs/research/update-2026-12-serde-json.md:4-5, 81-82, 223, 225, 338-340",
+     "fix": "Add one line under the title: 'Written before the update; for the update (62f1e1ba) and its checks see the serde_json row of docs/VERIFICATION.md.' Fix the sentence at lines 81-82."
+    },
+    {
+     "title": "The Display for Value change rewrites an unsafe block, and the documents do not say so",
+     "detail": "In 1.0.157 (src/value/mod.rs) the call `str::from_utf8_unchecked` no longer runs on each serializer write. It now runs on a 128-byte buffer of whole writes joined together. A write larger than the buffer goes straight to the formatter after a flush. The new SAFETY comment says: 'only whole writes are buffered'. I read the code and the argument holds. Valid UTF-8 slices joined together are valid UTF-8, and the serializer cuts strings only at ASCII escape bytes, which always fall on character boundaries. The research note (section 6.2 item 2) and DEPENDENCIES.md describe the buffering but not that an unsafe block changed. Tornect compiles this code (`tornect id --json`, apps/tornect/src/main.rs:1100), so it should be recorded.",
+     "evidence": "/home/mx/Tornect/target/tmp/research/serde-json/review/src-154-157.diff (value/mod.rs hunk: `let s = unsafe { str::from_utf8_unchecked(buf) };` moved into `fn write_str`, called from `flush` and for writes over 128 bytes)",
+     "fix": "Add a sentence to research note 6.2 item 2, and optionally to the DEPENDENCIES row: the unsafe from_utf8_unchecked now runs on the buffered joined writes; reviewed, sound for the reason above."
+    },
+    {
+     "title": "The DEPENDENCIES.md row's list of what else changed is incomplete",
+     "detail": "The row says 'Besides the fix, 1.0.157 buffers the writes of Display for Value'. Two other changes are compiled in Tornect's builds and are not named there. First, build.rs now writes private.rs and private_test.rs into OUT_DIR. It reads only OUT_DIR and CARGO_PKG_VERSION_PATCH and does no network or other file access, and lib.rs `include!`s the result. Second, a branch was deleted from ignore_value; I confirm it could not be reached, because `enclosing` is None only on the first pass, right after `scratch.clear()`. The research note covers both (6.2 items 3-4), so this is only an omission. Separately, the orchestrator's brief says 'serde_json has no build script in recent versions'. That is wrong: 1.0.154 and 1.0.157 both have build.rs (the fast_arithmetic cfg), and it changed in this update.",
+     "evidence": "diff un154/serde_json-1.0.154/build.rs un157/serde_json-1.0.157/build.rs: adds `fs::write(out_dir.join(\"private.rs\"), module)` and `private_test.rs`; src/de.rs hunk at 1153 removes `None => match self.scratch.pop()`",
+     "fix": "Change the row to: 'Besides the fix: Display for Value buffers its writes; build.rs writes a hidden private module into OUT_DIR; an unreachable branch of ignore_value is removed (research note 6.2).'"
+    },
+    {
+     "title": "fuzz/Cargo.lock still locks serde_json 1.0.154",
+     "detail": "The fuzz lock is outside the workspace and cargo deny does not read it. The fuzz targets therefore still build against a version with three advisories. The author records this as open. Nothing ships from fuzz/, so it is a follow-up, not a defect of this change.",
+     "evidence": "/home/mx/Tornect/target/wt/lane-e/fuzz/Cargo.lock:3821-3824 (`version = \"1.0.154\"`, checksum e7e9cc8b...)",
+     "fix": "In a separate commit run `cd fuzz && cargo update -p serde_json --precise 1.0.157`, then build the nightly fuzz targets to check it."
+    },
+    {
+     "title": "The VERIFICATION.md row mislabels the diff stat",
+     "detail": "The row says 'Cargo.lock diff: 2 files changed, the serde_json entry alone'. The '2 files changed' figure is the stat of Cargo.toml and Cargo.lock together, not of the lock. The fact behind it is true: the lock's only hunk is the serde_json version and checksum.",
+     "evidence": "git diff --stat 5b863474 62f1e1ba: `Cargo.lock | 4 ++--`, `Cargo.toml | 2 +-`, `2 files changed`",
+     "fix": "Change the wording to 'git diff: Cargo.toml (the pin) and Cargo.lock (the serde_json entry alone: version and checksum)'."
+    },
+    {
+     "title": "The release note credits a text search for the raw_value result",
+     "detail": "The release note says: 'Text searches ... found ... no crate that enables raw_value'. That result comes from cargo's feature resolution (cargo tree -e features and cargo metadata), not a text search. It is a stronger result than a search and I reproduced it. The bool-key result is the one that rests on a text search, and the note says so correctly.",
+     "evidence": "cargo tree -e features -i serde_json --target all [--all-features]: only `serde_json feature \"default\"` and `\"std\"`",
+     "fix": "Change the wording to: 'Cargo's feature resolution shows no crate enabling raw_value; text searches found no code deserializing JSON into a boolean-keyed map (a search of this kind is not proof).'"
+    },
+    {
+     "title": "Neither the full gate nor CI has run on the new commits",
+     "detail": "This is already stated honestly in VERIFICATION.md. The tests of tornect-signal, -net, -proto, -session, -capture, -codec, -platform and xtask did not run with 1.0.157. The bytes of `tornect id --json` were not compared with 1.0.154's output. I did not run them either. Reading the source, I expect identical output.",
+     "evidence": "Author's checks list: 'cargo xtask verify / CI on the new commits / other crates' tests / tornect id --json byte comparison / fuzz targets: NOT RUN'",
+     "fix": "The gate and CI on the merge must be green before this goes into main."
+    }
+   ],
+   "checks": [
+    {
+     "command": "git -C /home/mx/Tornect/target/wt/lane-e diff --stat 5b863474 c6f18435; git diff 5b863474 c6f18435 -- Cargo.toml Cargo.lock deny.toml",
+     "result": "5 files: Cargo.lock (4 +-), Cargo.toml (2 +-), docs/DEPENDENCIES.md, docs/VERIFICATION.md, docs/research/update-2026-12-serde-json.md. The lock has one hunk: serde_json version 1.0.154 -> 1.0.157 and checksum e7e9cc8b... -> debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc. No other package, source or checksum changed. Cargo.toml: serde_json = \"1.0.157\". deny.toml: no diff (0 lines). fuzz/: no diff. Working tree clean."
+    },
+    {
+     "command": "curl -s -A 'dependency-version-check/1.0' https://crates.io/api/v1/crates/serde_json/1.0.157 and /crates/serde_json",
+     "result": "num 1.0.157, checksum debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc, yanked False, rust_version 1.71, created 2026-12-07T03:08:15Z. max_version = newest_version = 1.0.157. None of 1.0.152 to 1.0.157 is yanked. 1.0.155, 1.0.156 and 1.0.157 were published by dtolnay."
+    },
+    {
+     "command": "curl static.crates.io serde_json-1.0.157.crate and -1.0.154.crate into review/crate157, review/crate154; sha256sum (plus cargo's cached .crate files)",
+     "result": "debc07d7...eb9cc for 1.0.157 and e7e9cc8b...04bd6 for 1.0.154. Both equal the lock's checksums and ~/.cargo/registry/cache's copies."
+    },
+    {
+     "command": "diff -r review/un157/serde_json-1.0.157 ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.157",
+     "result": "Identical. The only difference is cargo's own `.cargo-ok` marker."
+    },
+    {
+     "command": "curl codeload.github.com/serde-rs/json/tar.gz/refs/tags/v1.0.157; GitHub API git/ref/tags/v1.0.157 -> tag object; diff -r tag tree vs unpacked crate",
+     "result": "The tag points at commit fb0e0849a5f39efdf2847519d762fd130ec9f290 (tagger date 2026-12-07T03:07:46Z, verification true), equal to the crate's .cargo_vcs_info.json sha1. src/, tests/ (except tests/crate), build.rs, README, licenses, .github and .gitignore are identical. Differences: Cargo.toml is cargo's normalized form and the tag's Cargo.toml equals the crate's Cargo.toml.orig byte for byte; Cargo.lock and .cargo_vcs_info.json exist only in the crate (cargo generates them); fuzz/ and tests/crate/ exist only in the tag, because they hold their own Cargo.toml and cargo leaves nested packages out. Nothing in the crate is unexplained."
+    },
+    {
+     "command": "GitHub API compare v1.0.154...v1.0.157",
+     "result": "18 commits: #1355 arbitrary precision, the NumberTestingExt move, #1361 Display buffering, 54ccea4805 MapKey bool peek (#1371), the trybuild bump, Release 1.0.155/156, the ignore_value unreachable-code deletion (#1381), the RawValue validation and nesting work (#1384), Release 1.0.157. 11 files, the same set as the crate diff."
+    },
+    {
+     "command": "diff -ru un154/src un157/src (509 lines, read in full); diff of build.rs, Cargo.toml and Cargo.toml.orig",
+     "result": "de.rs: MapKey::deserialize_bool `next_char()` -> `peek()` with eat_char in the t/f arms (the RUSTSEC-2026-0659 fix); parse_whitespace made pub(crate); the unreachable scratch.pop() removed; new ignore_raw_value under cfg(raw_value). error.rs: two new codes under cfg(raw_value). read.rs: starts_with_ascii_token under cfg(raw_value). raw.rs: validation in from_borrowed/from_owned (the module is cfg(raw_value)). number.rs: changes under cfg(arbitrary_precision). value/mod.rs: Display buffering, with the existing unsafe from_utf8_unchecked moved into write_str (sound, see nonblocking item 2). lib.rs: `include!(concat!(env!(\"OUT_DIR\"), \"/private.rs\"))`. No new unsafe besides that moved block, and no network, process or file-system code in src. build.rs does exist; it now also writes private.rs and private_test.rs into OUT_DIR from CARGO_PKG_VERSION_PATCH. Normal dependencies are unchanged; only the trybuild dev-dependency moved (1.0.108 -> 1.0.125)."
+    },
+    {
+     "command": "cd lane-e && cargo tree -i serde_json --target all -e normal,build,dev; cargo tree -i serde_json@1.0.154 --target all",
+     "result": "One version, serde_json v1.0.157 (dependents tor-dirmgr, tor-persist 0.49.0, tracing-subscriber 0.3.23, tornect-core, tornect). The query for serde_json@1.0.154 fails: only serde_json@1.0.157 exists."
+    },
+    {
+     "command": "cargo tree -e features -i serde_json --target all [--all-features]",
+     "result": "Only `serde_json feature \"default\"` and `\"std\"`. raw_value and arbitrary_precision are not enabled. I also confirmed raw_value gating in 1.0.154's src/value/de.rs:131-132, 1335-1336, 1364-1365, 1378-1379, which is the RUSTSEC-2026-0650 path."
+    },
+    {
+     "command": "cargo metadata --locked (host) and --locked --filter-platform x86_64-pc-windows-gnullvm; grep polling in Cargo.lock",
+     "result": "Both exit 0. polling is still 3.11.0, so the M1-105 hold and the windows-sys edges set by hand are untouched."
+    },
+    {
+     "command": "cargo-deny fetch (review-fetch.log); git -C ~/.cargo/advisory-dbs/advisory-db-3157b0e258782691 log -1; GitHub API rustsec/advisory-db commits",
+     "result": "fetch exit 0. The database on disk is c12b32d91533e8987f841fbe08cb8b77da0058fb 2026-12-08T09:22:59+01:00 'Assigned RUSTSEC-2026-0659 to serde_json', today's, and also the newest commit upstream (2026-12-08T08:22:59Z)."
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && /home/mx/Tornect/target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny --offline check advisories",
+     "result": "exit 0. Last line: `advisories ok` (log target/tmp/logs/serde-json-review-advisories.log)."
+    },
+    {
+     "command": "cd /home/mx/Tornect/target/wt/lane-e && .../cargo-deny --offline check",
+     "result": "exit 0. Last line: `advisories ok, bans ok, licenses ok, sources ok`. 0 error lines, 51 warning[duplicate], 7 warning[license-not-encountered], the same counts the author reports (log serde-json-review-check-all.log)."
+    },
+    {
+     "command": "Advisory files RUSTSEC-2026-0649/-0650/-0659.md in the database on disk",
+     "result": "0659: patched >= 1.0.156, unaffected < 1.0.105, keyword undefined-behavior, HashMap<bool,_> trigger; going through Value is not affected. 0649: patched >= 1.0.157, unaffected < 1.0.131 (RawValue from Map). 0650: patched >= 1.0.157, unaffected < 1.0.29, denial-of-service (nested RawValue token). This matches the documents."
+    },
+    {
+     "command": "git grep -nE '(HashMap|BTreeMap|IndexMap|Map|HashSet|BTreeSet)\\s*<\\s*bool' -- '*.rs'; git grep serde_json in *.rs; read tracing-subscriber-0.3.23 fmt/format/json.rs",
+     "result": "No bool-keyed map (exit 1). Tornect's JSON parsing goes into SessionRecord, PathSummary, PathCounts, Value and TornectId (test). tracing-subscriber's JSON formatter (enabled by telemetry.rs:429 `.json()`) serializes with serde_json::Serializer, not Value Display, and parses only string-keyed maps. The graph-wide search was not repeated; I rely on the research's search for it."
+    },
+    {
+     "command": "Author's logs in /home/mx/Tornect/target/tmp/logs (serde-json-test-core.log, -test-app.log, -after-check-all.log); CI log lines in serde-json-ci-gate.log",
+     "result": "Core: 399 passed; 0 failed (27 session_log ok lines), with 'Compiling serde_json v1.0.157'. App: 976 passed; 0 failed, id_prints_each_form_as_designed ok. after-check-all ends 'advisories ok, bans ok, licenses ok, sources ok'. CI gate log lines 18372/18481/18576 are the three error[vulnerability] headers and 18707 is 'advisories FAILED, bans ok, licenses ok, sources ok', against database c12b32d91533 (line 396). The author's numbers match."
+    },
+    {
+     "command": "git log -3 --format='%an <%ae>' and the commit bodies",
+     "result": "Both commits are by Mxrider007 <34582896+Mxrider007@users.noreply.github.com>, with no trailer and no tool or model name."
+    },
+    {
+     "command": "Full gate (cargo xtask verify), CI on c6f18435, the other crates' tests, a byte comparison of `tornect id --json` with 1.0.154, a nightly fuzz build, any build with 1.0.157 by me",
+     "result": "NOT RUN"
+    }
+   ],
+   "read": "The full diff 5b863474..c6f18435: Cargo.toml, Cargo.lock, the DEPENDENCIES.md row, the VERIFICATION.md row and the whole research note docs/research/update-2026-12-serde-json.md. docs/notes/decisions.md M1-105. The full source diff of the published serde_json crates 1.0.154 -> 1.0.157 (all of src/, build.rs, Cargo.toml and Cargo.toml.orig). 1.0.157's build.rs. The 1.0.154 ignore_value code (src/de.rs:1102-1170) and its RawValue gating in src/value/de.rs. The three advisory files in the database on disk. crates.io API data for the versions. The GitHub tag object and the compare API for v1.0.154...v1.0.157. The tag archive for v1.0.157, diffed against the crate. tracing-subscriber 0.3.23 json.rs (its uses of serde_json). Tornect's serde_json call sites (git grep), and main.rs:1095-1105 and 2515-2535 (id --json and its test). The author's logs (test-core, test-app, after-check-all) and the CI gate log at the cited lines. Every file I downloaded is in /home/mx/Tornect/target/tmp/research/serde-json/review/. My logs are /home/mx/Tornect/target/tmp/logs/serde-json-review-{fetch,advisories,check-all}.log.",
+   "not_read": "The 1.0.155 and 1.0.156 crate files: not downloaded, because 1.0.154 was diffed straight to 1.0.157. The tests/ diff of the crate beyond the file list. The bundled Cargo.lock beyond a check that no package name or source changed (only versions moved). The rustsec.org and GitHub issue and release pages: I read the advisory texts from the database files instead. The 'issued' dates of -0649 and -0650: the local database is a shallow clone with one commit. The graph-wide search for bool-keyed maps across 825 packages: not repeated, I relied on the research's search. tor-dirmgr and tor-persist sources. The macOS and Windows CI jobs. The DEPENDENCIES.md and VERIFICATION.md rows outside the diff. Nothing was built or tested by me."
+  },
+  "refute:serde-json": {
+   "verdict": "I could not refute the claim. With the features Tornect builds (alloc, default, std), the only thing serde_json 1.0.157 does differently from 1.0.154 is the error text when JSON text goes into a map with a bool key type, and no code in Tornect or its dependents does that. The author already named this change and it is the advisory fix. A side-by-side run of both versions over 68,679 inputs gave the same results in every column except that bool-key column: 672 real sessions.log lines, every cut-short version of the first 40 of them, those lines with an unknown nested member added, 12,000 generated values with three damaged copies each, and hand-written edge cases. That covers parsing into Value, the skipping of unknown fields, a struct that skips unknown fields, from_slice, from_reader, and the Display / {:#} / padded output. The `tornect id --json` shape, with a short and a long non-ASCII keystore path, printed byte-identical under both versions. Every check the author lists has a log that matches what was reported, and the test programs they ran are the ones the final commit builds. No blocking finding.",
+   "blocking": [],
+   "nonblocking": [
+    {
+     "title": "The bool-key error text also changes its column and which key it names, not only 'the whole key'",
+     "detail": "Old and new give the same success or failure on every bool-keyed input (50,986 failures under both, 247 successes under both), but 261 error texts differ. Besides showing the whole key, the reported column moves in some cases: {\"\":1} gave 'EOF while parsing a string at line 1 column 6' and now gives 'invalid type: string \"\", expected a boolean at line 1 column 3'. Escaped keys also read differently: {\"true\":1} named \"u0074rue\" and now names \"true\". Nothing in Tornect or its dependents puts JSON into a bool-keyed map, so nobody sees this. Only the documents are affected: they describe the change as 'names the whole key'.",
+     "evidence": "/home/mx/Tornect/target/tmp/research/serde-json/refute/diff.txt (810 lines, 261 changed records, all in the B= column); per-column count: Counter({'B=': 261}); Ok/Err pairs: 50986 ERR/ERR, 247 OK/OK, 11873 SKIP/SKIP",
+     "fix": "Optional: in docs/research/update-2026-12-serde-json.md §6.2 item 1, add that the column of that error can change too. No code change."
+    },
+    {
+     "title": "The ledger's 'bytes of tornect id --json against 1.0.154's: NOT RUN' can now cite an equivalent comparison",
+     "detail": "I printed the id_json shape (same keys and types, with a 56-character ID, a link, a device ID, a fingerprint, created, and two keystore paths: a short one and a 300+ byte non-ASCII one, longer than the 128-byte buffer) through Display and {:#}, built against 1.0.154 and against 1.0.157. The output is byte-identical (sha256 a8b69156... for both). For every Value that parsed (22,636 of them), Display equalled to_string and {:#} equalled to_string_pretty under both versions (0 mismatches), and the hashes match between versions. This used a scratch program, not the tornect binary itself.",
+     "evidence": "grep IDJSON out-old.txt | sha256sum == grep IDJSON out-new.txt | sha256sum == a8b69156f2fd0f614fdda11e12b77250d07f94b56d8c25c4fbaa37779808b9da; grep -c 'disp_eq=false\\|alt_eq=false' out-old.txt out-new.txt -> 0 / 0",
+     "fix": "Optional: in the VERIFICATION.md row, replace that NOT RUN with this comparison, naming it as a scratch program that rebuilds the same Value, not `tornect id --json` itself."
+    },
+    {
+     "title": "The ledger says 'Checks on the tree of 62f1e1ba', but the core test started before that commit existed",
+     "detail": "serde-json-checks-summary.log shows test-core running 04:50:02-05:17:00, and 62f1e1ba was committed at 05:17:20. I rebuilt both test programs at HEAD c6f18435 without running them: nothing recompiled (tornect_core-eefc47ad68311f51, tornect-48174489174fd853). Those are the same programs named in the author's logs, so the reported results do apply to the final code. Only the wording is loose.",
+     "evidence": "cg test -p tornect-core --no-run: 'Finished ... in 1.01s', Executable .../tornect_core-eefc47ad68311f51 (same file as serde-json-test-core.log:64); cg test -p tornect --no-run: 'Finished ... in 3.01s', .../tornect-48174489174fd853 (same as serde-json-test-app.log:24); git log: 62f1e1ba 2026-12-08 05:17:20 -0500",
+     "fix": "Optional: write 'on the working tree that became 62f1e1ba (the same test programs at c6f18435)'."
+    },
+    {
+     "title": "fuzz/Cargo.lock still locks serde_json 1.0.154 (already named by the author)",
+     "detail": "No CI workflow runs cargo-deny on fuzz/ (ci.yml and advisories.yml check only the workspace), and no fuzz target calls serde_json directly. It comes in through tornect-core, so nothing fails today. The fuzz builds still compile the code the advisory covers.",
+     "evidence": "git grep -n '1\\.0\\.154' -- ':!Cargo.lock' ':!docs/*' -> fuzz/Cargo.lock:3823; grep -rln serde_json fuzz/fuzz_targets -> none",
+     "fix": "A follow-up one-line lock change (cd fuzz && cargo update -p serde_json --precise 1.0.157), built with the nightly fuzz toolchain."
+    }
+   ],
+   "checks": [
+    {
+     "command": "diff -ru serde_json-1.0.154 serde_json-1.0.157 (~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/)",
+     "result": "Changed: build.rs, Cargo.lock, Cargo.toml, src/de.rs, src/error.rs, src/lib.rs, src/number.rs, src/raw.rs, src/read.rs, src/value/mod.rs, tests/test.rs; new: tests/regression/issue1364.rs. src/ser.rs is not changed (also identical to 1.0.151, the version v0.1.0-slice.2 locked). The number.rs deserialize_any change sits inside #[cfg(feature = \"arbitrary_precision\")]. The raw.rs, read.rs and error.rs changes are raw_value-gated."
+    },
+    {
+     "command": "Reading ignore_value in serde_json-1.0.154/src/de.rs:1102-1214 (the deleted scratch.pop() branch)",
+     "result": "The branch cannot be reached. `enclosing` is set to Some(frame) at the end of every pass, so it is None only on the first pass, right after scratch.clear(). ignore_integer and ignore_str do not touch self.scratch (grep -n scratch de.rs: the only uses near there are 1103, 1145, 1156 and 1192). The differential run agrees: the I= (skipped value) and K= (struct with unknown fields) columns are identical for all 68,679 inputs."
+    },
+    {
+     "command": "cargo metadata --all-features (serde_json resolve node); cargo tree -e features -i serde_json --target all --all-features",
+     "result": "[('registry+...#serde_json@1.0.157', ['alloc', 'default', 'std'])]; the feature tree shows only 'default' and 'std'. raw_value, arbitrary_precision and preserve_order are off."
+    },
+    {
+     "command": "grep -rn serde_json --include=*.rs (lane-e); git grep for deserialize_bool / IgnoredAny / Map<bool in crates apps xtask",
+     "result": "Uses outside tests: session_log.rs:930 (from_str::<Value> object check), 1357 (to_string), 1477 (from_str::<SessionRecord>); unattended/store.rs:729 (from_str::<SessionRecord>); main.rs:1100 (Display of the id_json Value); unattended.rs:419/2350/2483 (to_string, to_string_pretty). No deserialize_bool, no bool-keyed map. Telemetry uses tracing-subscriber .json() (telemetry.rs:429)."
+    },
+    {
+     "command": "Search of the dependents for bool keys and JSON paths (tor-*/arti-* 0.49.0, tracing-subscriber 0.3.23): bool newtypes, `type X = bool`, deserialize_bool callers, the types stored through tor-persist",
+     "result": "Hits: tor-netdoc NumericBoolean(pub bool) (not serde) and a tracing-subscriber test ShouldEnable(bool). Maps in the persisted types: ParetoTimeoutState time_histogram BTreeMap<MsecDuration,u16>, unknown_fields HashMap<String,JsonValue> (guard.rs, sample.rs, pareto.rs, guardmgr lib.rs), hsservice HashMap<TimePeriod,...>/<IptLocalId,...>. tracing-subscriber json.rs:175/410 is Value / BTreeMap<&str,Value> and uses its own Serializer, never Display for Value. No bool keys: the exposure claim stands for these crates."
+    },
+    {
+     "command": "cd lane-e && cg test -p tornect-core session_log",
+     "result": "exit 0; 'test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 371 filtered out; finished in 3.15s' (27 session_log::tests plus unattended::readiness::tests::the_session_log_row_says_where_the_log_broke); it reused the author's program tornect_core-eefc47ad68311f51, built with 1.0.157. This shows that this version's writer and reader agree on the chain, rotation, torn-line handling, old lines keeping their bytes, and path_summary members that older readers ignore. Log: /home/mx/Tornect/target/tmp/logs/serde-json-refute-core-session-log.log"
+    },
+    {
+     "command": "Side-by-side probe: one main.rs built twice (old/Cargo.toml serde_json =1.0.154, new/Cargo.toml =1.0.157, serde =1.0.229), cg build --offline --release; ./probe-{old,new} corpus/sessions-lines.txt; diff",
+     "result": "strings confirms probe-old links serde_json-1.0.154 and probe-new links 1.0.157. Both 'inputs=68679 real_lines=672', exit 0. The 672 real lines are sessions.log lines found under target/tornect-test and target/tmp. 810 diff lines = 261 changed records, every one in the bool-keyed-map column B= (error text only, no success/failure flips). The V=, I=, K=, S= and R= columns are identical: parse into Value with re-serialize, Display, {:#} and padded-Display hashes, is_object, IgnoredAny, a struct that skips unknown fields, from_slice, from_reader. The IDJSON lines are byte-identical. Files: /home/mx/Tornect/target/tmp/research/serde-json/refute/{src/main.rs,out-old.txt,out-new.txt,diff.txt}"
+    },
+    {
+     "command": "cd lane-e && cg test -p xtask",
+     "result": "exit 0; 'test result: ok. 109 passed; 0 failed; 2 ignored' in 12.20s. Includes licences::tests::every_crate_in_both_build_graphs_maps_to_a_licence_text (licence file maps to the 1.0.157 graph) and the DEPENDENCIES.md checks (the_cargo_deny_pin_matches_the_docs, the_pinned_commit_matches_the_file_and_the_docs, the_llvm_mingw_pin_matches_the_docs). The author had not run this. Log: /home/mx/Tornect/target/tmp/logs/serde-json-refute-xtask.log"
+    },
+    {
+     "command": "cd lane-e && cargo-deny --offline check advisories (database ~/.cargo/advisory-dbs/advisory-db-3157b0e258782691)",
+     "result": "Database c12b32d91533e8987f841fbe08cb8b77da0058fb 2026-12-08T09:22:59+01:00 'Assigned RUSTSEC-2026-0659 to serde_json'; 'advisories ok', exit 0"
+    },
+    {
+     "command": "Recounts in the author's logs under /home/mx/Tornect/target/tmp/logs/",
+     "result": "test-core: 'Compiling serde_json v1.0.157', 399 passed, 27 session_log ok lines, 14 id ok lines. test-app: 'Compiling serde_json v1.0.157', 976 passed, id_prints_each_form_as_designed and id_shows_the_link_and_prints_an_invitation ok. clippy, winlint and doc: Finished, 0 warning/error lines. after-check-all: 'advisories ok, bans ok, licenses ok, sources ok', 0 error lines, 51 warning[duplicate] and 7 warning[license-not-encountered], the same as check-all before the change, which had 3 error[vulnerability] (lines 17976, 18085, 18180). checks-summary: every step exit 0. All counts match the author's report."
+    },
+    {
+     "command": "cg test -p tornect --no-run / cg test -p tornect-core --no-run at HEAD c6f18435",
+     "result": "Nothing recompiled; the programs are tornect-48174489174fd853 and tornect_core-eefc47ad68311f51, the ones in the author's logs, so the reported test results apply to the final commit."
+    },
+    {
+     "command": "tornect-signal / -net / -proto / -session / -capture / -codec / -platform tests, cargo xtask verify, CI, fuzz targets",
+     "result": "NOT RUN"
+    }
+   ],
+   "read": "The source diff of serde_json 1.0.154 to 1.0.157 in the registry, in full. ignore_value and MapKey::deserialize_bool in both versions. The arbitrary_precision gating in number.rs. Every serde_json call in the lane-e tree. session_log.rs around 920-935 and 1465-1495. main.rs id_output, id_json and the two id tests. The JSON formatter in tracing-subscriber 0.3.23 (json.rs 160-200, 395-440). The persisted Arti types' map fields (pareto.rs, guard.rs, sample.rs, guardmgr lib.rs, hsservice ipt_set.rs and pow/v1.rs) and the serde_json lines of tor-dirmgr sqlite.rs. The xtask tests that read DEPENDENCIES.md and Cargo.lock. Both CI workflows (fuzz and deny steps). The author's diff to DEPENDENCIES.md and VERIFICATION.md, and §5-8 of the research note. The author's logs: test-core, test-app, clippy, winlint, doc, checks-summary, the cargo-deny logs from before and after the change, and the advisory logs. Git log and status of lane-e, and the serde_json version locked by tag v0.1.0-slice.2 (1.0.151).",
+   "not_read": "The 1.0.155 and 1.0.156 crates on their own (only 1.0.154 to 1.0.157 was diffed). The tor-persist load_store.rs body and the full Deserialize code of GuardSets, VanguardSets and the hsservice StateRecord, beyond their map fields. The tor-dirmgr ProtoStatuses type. §1-4 of the research note. The CI run 48030430038 log itself (I relied on the author's local logs). docs/notes/decisions.md and docs/audit. No full gate, no tests of the other workspace crates, no live Tor run, no fuzz build. Scratch files are left only under /home/mx/Tornect/target/tmp/research/serde-json/refute/ and the two logs /home/mx/Tornect/target/tmp/logs/serde-json-refute-*.log; the lane-e tree is clean (git status empty)."
   }
  }
 }
