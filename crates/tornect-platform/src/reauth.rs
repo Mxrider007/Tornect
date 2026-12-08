@@ -564,10 +564,15 @@ fn verdict(action_id: &str, result: &AuthorizationResult) -> Result<(), ReAuthEr
 #[cfg(target_os = "linux")]
 fn call_error(action_id: &str, text: String) -> ReAuthError {
     if text.contains("is not registered") {
+        // The instruction must reach `tornect unattended` whole, inside the
+        // IPC detail's `MAX_STRING` characters together with the guard's
+        // "re-authentication: re-authentication unavailable: ", so polkit's
+        // own words go to the log only.
+        tracing::info!(polkit = %text, "a polkit action is not registered");
         ReAuthError::Unavailable(format!(
-            "polkit action `{action_id}` is not registered on this host — install \
-             org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the \
-             source) into /usr/share/polkit-1/actions/ and restart polkit ({text})"
+            "polkit action `{action_id}` is not registered: copy org.tornect.policy (polkit/ in \
+             the Linux release zip, packaging/polkit/ in the source) to \
+             /usr/share/polkit-1/actions/ and restart polkit"
         ))
     } else {
         ReAuthError::Failed(text)
@@ -971,6 +976,26 @@ mod tests {
             call_error("org.tornect.grant", "the bus went away".to_owned()),
             ReAuthError::Failed(_)
         ));
+    }
+
+    /// The instruction for a missing policy reaches the person whole: the
+    /// guard's refusal carries it to `tornect unattended` as an IPC detail,
+    /// which is cut at `MAX_STRING` characters, and on 2026-12-05 the user
+    /// read "... and restar (0x0100)". The longest shipped action id is used.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_missing_policy_instruction_survives_the_ipc_cap() {
+        use tornect_core::unattended::guard::GuardError;
+        use tornect_core::unattended::ipc::{IpcResponse, codes};
+
+        let text = "org.freedesktop.PolicyKit1.Error.Failed: Action org.tornect.autostart is not \
+                    registered"
+            .to_owned();
+        let refusal = GuardError::ReauthFailed(call_error("org.tornect.autostart", text));
+        let sent = IpcResponse::fail(1, codes::G_REAUTH_FAILED, refusal.to_string());
+        let detail = sent.detail.expect("a refusal has a detail");
+        assert_eq!(detail, refusal.to_string(), "the detail was cut");
+        assert!(detail.ends_with("and restart polkit"), "{detail}");
     }
 
     /// Track D S1/S6: a second access-increasing op while a dialog is open is

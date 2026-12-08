@@ -195,12 +195,24 @@ impl IpcResponse {
     /// A failure with a code and detail. The detail is cut to [`MAX_STRING`]
     /// characters: nested error texts (a failed-closed load, refused options) can
     /// exceed the wire bound, and a response the host cannot encode would leave the
-    /// CLI without an answer — the decoder enforces the same bound.
+    /// CLI without an answer — the decoder enforces the same bound. It is cut at
+    /// the last word that fits, and ends with an ellipsis, so a cut instruction
+    /// never ends in a word that reads as another one.
     #[must_use]
     pub fn fail(id: u64, code: u16, detail: impl Into<String>) -> Self {
         let detail: String = detail.into();
         let detail = if detail.chars().count() > MAX_STRING {
-            detail.chars().take(MAX_STRING).collect()
+            let mut cut: String = detail.chars().take(MAX_STRING - 1).collect();
+            let at_space = detail
+                .chars()
+                .nth(MAX_STRING - 1)
+                .is_some_and(char::is_whitespace);
+            if !at_space && let Some(space) = cut.rfind(char::is_whitespace) {
+                cut.truncate(space);
+            }
+            cut.truncate(cut.trim_end().len());
+            cut.push('…');
+            cut
         } else {
             detail
         };
@@ -1864,6 +1876,35 @@ mod tests {
             .bool(true)
             .unwrap();
         assert_eq!(decode_request(&e.into_writer()).unwrap().op, IpcOp::Status);
+    }
+
+    /// A detail longer than the wire's bound is cut at a word, and says so
+    /// with an ellipsis: an instruction never ends in the middle of a word
+    /// that reads as another one ("restar").
+    #[test]
+    fn a_cut_detail_ends_at_a_word_with_an_ellipsis() {
+        let long = "copy the policy file and restart polkit ".repeat(10);
+        let detail = IpcResponse::fail(1, codes::G_PRECONDITION, long.trim_end())
+            .detail
+            .unwrap();
+        assert!(detail.chars().count() <= MAX_STRING, "{detail}");
+        assert!(detail.ends_with('…'), "{detail}");
+        let kept = detail.trim_end_matches('…').trim_end();
+        assert!(long.starts_with(kept), "{detail}");
+        assert_eq!(
+            long[kept.len()..].chars().next(),
+            Some(' '),
+            "cut in a word: {detail}"
+        );
+        // One word longer than the bound is cut where it must be.
+        let word = IpcResponse::fail(1, codes::G_PRECONDITION, "x".repeat(MAX_STRING + 9))
+            .detail
+            .unwrap();
+        assert_eq!(word.chars().count(), MAX_STRING);
+        assert!(word.ends_with('…'));
+        // A detail within the bound is left as it is.
+        let short = IpcResponse::fail(1, codes::G_PRECONDITION, "no txn").detail;
+        assert_eq!(short.as_deref(), Some("no txn"));
     }
 
     #[test]
