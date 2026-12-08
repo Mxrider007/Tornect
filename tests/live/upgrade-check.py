@@ -966,11 +966,23 @@ def main():
     for hn, home in (("H", H), ("V", V)):
         n, good, bad = log_chain(home)
         if hn == "V" and n == 0:
-            # A viewer's sessions.log holds only its router-port lines: where no router
-            # mapped a port there is no line, and no chain to check. The host's is never empty.
-            result("SKIPPED", "log-chain-V",
-                   "V sessions.log: no records (a viewer writes only its router-port lines, "
-                   "and no router mapped a port here)")
+            # A viewer writes sessions.log only for its router-port lines and for its own
+            # unattended attempts. An empty log is nothing to check only if it was empty at
+            # every snapshot of the run and no unattended connect ran from V: a log that held
+            # records earlier and holds none now was lost, and that is a failure.
+            empty = hashlib.sha256(b"").hexdigest()
+            held = [t for t in snaps
+                    if snaps[t].get("V:logs/sessions.log", empty) not in (empty, "special")]
+            if held or grant_ok:
+                result("FAIL", "log-chain-V",
+                       "V sessions.log: no records at the end, although "
+                       + (f"it held some at {', '.join(held)}" if held
+                          else "an unattended connect ran from V, which writes a line there"))
+            else:
+                result("SKIPPED", "log-chain-V",
+                       "V sessions.log: no records at any snapshot of this run (no "
+                       "router-port line and no unattended attempt was written), so there "
+                       "is no chain to check")
             continue
         result("PASS" if n and not bad else "FAIL", f"log-chain-{hn}",
                f"{hn} sessions.log: {n} records, {good} links match the previous line's "
