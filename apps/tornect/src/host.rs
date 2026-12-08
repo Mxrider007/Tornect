@@ -105,8 +105,10 @@ impl HostLock {
         Ok(Self { _file: file })
     }
 
-    /// Who holds the lock: `Some` while a host runs for `paths` (naming its pid
-    /// where the platform lets another process read it), `None` otherwise.
+    /// Who holds the lock: `Some` while a host runs for `paths`, and while
+    /// `tornect rotate-id` holds it for the length of a rotation (naming the
+    /// holder's pid where the platform lets another process read it), `None`
+    /// otherwise.
     #[must_use]
     pub fn holder(paths: &Paths) -> Option<String> {
         let mut file = std::fs::File::open(paths.host_lock()).ok()?;

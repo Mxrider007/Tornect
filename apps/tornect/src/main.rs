@@ -1168,12 +1168,16 @@ const ROTATE_NEEDS_TORNECT_CLOSED: &str = "a running Tornect is hosting from thi
 /// `tornect rotate-id --yes` up to the rotation itself (audit app-cli-host-7).
 /// It takes the host lock and holds it to the end: a host that runs here,
 /// with or without its unattended store (M1-46), holds that lock, so the
-/// command refuses beside it; and a host started while the command runs
-/// cannot take it, so it refuses to start ("another `tornect host` is already
-/// running") rather than serve an ID that is being replaced. Holding the lock
-/// is what makes the check hold right up to the rotation: no host can start
-/// between the check and the rotation. `before_rotation` runs last thing
-/// before it (tests start a host there).
+/// command refuses beside it; and a `tornect host` started while the command
+/// runs cannot take it, so it refuses to start ("another `tornect host` is
+/// already running") rather than serve an ID that is being replaced:
+/// `tornect host` takes the lock before it loads its identity. Holding the
+/// lock is what makes the check hold right up to the rotation for every host
+/// that takes the lock first. The window does not: it loads its identity
+/// when it opens and takes the lock later, so a window that opened before or
+/// during the rotation can still host the old ID until it is closed (the
+/// review of group r2-host-cli-3, open). `before_rotation` runs last thing
+/// before the rotation (tests start a host there).
 fn rotate_id_unless_hosting(
     paths: &Paths,
     before_rotation: impl FnOnce(),
