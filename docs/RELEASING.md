@@ -99,7 +99,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `README-release.md` exactly as committed and refuses no marker in it, and a `TODO-GROUPS`
    comment left in the notes template marks a sentence that step 4a would publish unchecked. The
    xtask test `the_release_documents_hold_no_marker_a_release_would_ship` (in `xtask/src/dist.rs`, run by the gate) fails on an `@@` in
-   `README-release.md` and on a `@@TODO-GROUPS@@` in `NOTES-v0.1.0-slice.3.md`; the grep stays the
+   `README-release.md`, on a `@@TODO-GROUPS@@` in `NOTES-v0.1.0-slice.3.md` and on an `@@` in
+   `NOTES-v0.1.0-slice.3-changes.md`, which is published as committed (step 4a); the grep stays the
    check of the release commit, since dist itself refuses neither. dist
    needs llvm-mingw 20260908 (`$LLVM_MINGW`, else
    `~/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64`; its clang must be the pinned one),
@@ -257,6 +258,20 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `README-release.md`, `docs/PLAN.md` Part C and `docs/VERIFICATION.md`, upgrading nothing (items
    3 and 4), and keep the download-location sentence (item 8). `grep '@@' <notes.md>` must print
    nothing. Step 6 publishes this file; the committed template keeps the markers.
+   A release page holds at most 125,000 characters: that is GitHub's limit as other projects report
+   the Releases API's answer (422, "body is too long (maximum is 125000 characters)"); this project
+   has not tried it. So `wc -m <notes.md>` must print fewer than 125,000 before step 6. For
+   `v0.1.0-slice.3` the template's body (from its first line that starts with `# `) is kept at or
+   under 108,000 characters by the xtask test `the_beta_notes_fit_a_release_page`, and its section
+   "What is new since slice.2" is a summary whose full text is the committed file
+   `packaging/release/NOTES-v0.1.0-slice.3-changes.md`, linked at the tag
+   (https://github.com/Mxrider007/Tornect/blob/v0.1.0-slice.3/packaging/release/NOTES-v0.1.0-slice.3-changes.md;
+   decision M1-141). That file is part of the notes and follows their rules (items 3 and 4), holds
+   no marker (`the_release_documents_hold_no_marker_a_release_would_ship` fails on an `@@` in it)
+   and is published as committed, at the
+   tag: bringing the notes up to a commit means the summary, in one sentence for each change a
+   tester meets, and the full text in that file, whose appendix lists the documentation-only
+   commits that *Security reviews*' paragraph "Not reviewed" refers to.
 5. Tag the commit that `BUILD-INFO.txt` names, then push the tag:
    `git tag -a v<version>-slice.<N> <commit> -m "Tornect <version>, slice pre-release <N>"`.
 6. Publish (the owner, or someone the owner has approved to publish):
@@ -268,7 +283,8 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `packaging/release/NOTES-v0.1.0-slice.3.md`, the beta: its title on the release page also says
    "beta" (the owner's wish; `docs/notes/CONTINUATION.md`, NEXT 5), so its command takes
    `--title "Tornect 0.1.0 (slice 3, beta)"` unless the owner asks for another form, and the tag
-   keeps its form.
+   keeps its form. Its second file, `packaging/release/NOTES-v0.1.0-slice.3-changes.md`, is neither
+   filled nor attached: the page links it at the tag that step 5 pushed (step 4a).
    `v0.1.0-slice.2` was published on 2026-12-01 from `NOTES-v0.1.0-slice.2.md`, and
    `v0.1.0-slice.1` was never published; both notes stay in the tree as those releases' record
    only.
