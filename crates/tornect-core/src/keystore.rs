@@ -758,6 +758,28 @@ mod tests {
         );
     }
 
+    /// The second check of followups-b2, note 2: the temporary file a writer
+    /// is filling is locked, so a sweep leaves it alone however old it looks
+    /// (a writer stalled in a slow `sync_all`), and takes it once the writer
+    /// let it go.
+    #[test]
+    fn a_writers_temporary_file_is_locked_against_the_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let tmp = dir
+            .path()
+            .join("host-identity.ed25519-seed.secret.4242-7.tmp");
+        let held = write_temporary(&tmp, &[7u8; 32]).unwrap();
+        held.file()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        assert_eq!(store.sweep_temporaries(), 0);
+        assert!(tmp.exists(), "a live writer's file was swept");
+        drop(held);
+        assert_eq!(store.sweep_temporaries(), 1);
+        assert!(!tmp.exists());
+    }
+
     #[test]
     fn corrupt_seed_is_reported() {
         let dir = tempfile::tempdir().unwrap();
