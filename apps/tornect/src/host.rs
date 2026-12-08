@@ -363,6 +363,12 @@ fn start_panic_key(
     };
     let pressed = presses.pressed();
     tokio::spawn(async move {
+        if cfg!(target_os = "linux") && !WINDOW_HOST.load(Ordering::SeqCst) {
+            eprintln!(
+                "asking the desktop to let Tornect watch the panic key {text}; if it shows a \
+                 dialog, answer it there: until then the key does nothing"
+            );
+        }
         let state = tornect_platform::hotkey::bind(chord, pressed).await;
         tracing::info!(row = state.row(), "panic key");
         if let Some(line) = panic_key_unbound_line(state, &text, WINDOW_HOST.load(Ordering::SeqCst))

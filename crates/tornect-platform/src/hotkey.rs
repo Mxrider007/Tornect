@@ -329,28 +329,38 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
     use futures::Stream;
 
     const ID: &str = "tornect-panic";
-    let bound = async {
+    let opened = within(BIND_WAIT, async {
         let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
         let session = portal
             .create_session(CreateSessionOptions::default())
             .await
             .map_err(|e| e.to_string())?;
-        let trigger = chord.portal_trigger();
-        let shortcut = NewShortcut::new(ID, "End every session Tornect shares")
-            .preferred_trigger(trigger.as_str());
-        let answer = portal
+        Ok::<_, String>((portal, session))
+    })
+    .await;
+    let (portal, session) = match opened {
+        Ok(opened) => opened,
+        Err(e) => return portal_state(Err(e)),
+    };
+    let trigger = chord.portal_trigger();
+    let shortcut = NewShortcut::new(ID, "End every session Tornect shares")
+        .preferred_trigger(trigger.as_str());
+    let answer = within(BIND_WAIT, async {
+        portal
             .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
             .await
             .map_err(|e| e.to_string())?
             .response()
-            .map_err(|e| e.to_string())?;
-        let listed = answer.shortcuts().iter().any(|s| s.id() == ID);
-        Ok::<_, String>((portal, session, listed))
-    }
+            .map_err(|e| e.to_string())
+    })
     .await;
-    let (portal, session, listed) = match bound {
-        Ok(bound) => bound,
-        Err(e) => return portal_state(Err(e)),
+    let listed = match answer {
+        Ok(answer) => answer.shortcuts().iter().any(|s| s.id() == ID),
+        Err(e) => {
+            // Closing the session takes a dialog still up down with it.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
+            return portal_state(Err(e));
+        }
     };
     let state = portal_state(Ok(listed));
     if state != KeyState::Bound {
@@ -375,6 +385,50 @@ async fn bind_here(chord: Chord, pressed: Pressed) -> KeyState {
         tracing::warn!("the GlobalShortcuts portal stopped: the panic key is no longer bound");
     });
     state
+}
+
+/// How long the GlobalShortcuts portal is waited for, its dialog included.
+#[cfg(any(target_os = "linux", test))]
+const BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `bound`, or an error once it has not answered within `wait`
+/// (platform-linux-ipc-3): the portal's requests never time out by
+/// themselves, and an unanswered dialog would leave the key unbound with
+/// nothing said (§B.6: the panic key works, or the host says it does not).
+#[cfg(any(target_os = "linux", test))]
+async fn within<T>(
+    wait: std::time::Duration,
+    bound: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(wait, bound).await.unwrap_or_else(|_| {
+        Err(format!(
+            "the desktop did not answer within {} s (a dialog of its own may be waiting)",
+            wait.as_secs()
+        ))
+    })
+}
+
+#[cfg(test)]
+mod bind_wait_tests {
+    use super::*;
+
+    /// platform-linux-ipc-3: a bind the desktop never answers (its dialog
+    /// is up and nobody answers it) ends after [`BIND_WAIT`] as "not bound",
+    /// so the host says that the key does nothing instead of saying nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_bind_ends_as_not_bound() {
+        let never = std::future::pending::<Result<bool, String>>();
+        let ended = tokio::time::timeout(BIND_WAIT * 2, within(BIND_WAIT, never)).await;
+        let Ok(answer) = ended else {
+            panic!("the bind still waited after twice {BIND_WAIT:?}");
+        };
+        let e = answer.as_ref().expect_err("nothing answered");
+        assert!(e.contains("60 s"), "{e}");
+        assert_eq!(portal_state(answer), KeyState::Unavailable);
+        // An answer in time is the portal's.
+        let quick = within(BIND_WAIT, async { Ok::<_, String>(true) }).await;
+        assert_eq!(portal_state(quick), KeyState::Bound);
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
