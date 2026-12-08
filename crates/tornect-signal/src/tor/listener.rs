@@ -122,16 +122,25 @@
 //! and the listener has no peer identity to account against before the
 //! envelope's signed `HELLO`. How long a stranger's signaling stream lives is
 //! the application's bound, which drops the stream when its handshake ends:
-//! a ping session ends at most `ping::SESSION_TIMEOUT` (120 s) after its first
-//! byte, and a handshake from a key the host does not pin ends at most
-//! `HELLO` (30 s) + `PAIR_REQUEST` (20 s) + the pairing popup (60 s) after it
-//! began, plus [`STREAM_WRITE_TIMEOUT`] for each write the peer stalls, about
-//! 170 s in all (`fsm::timeouts`). The listener holds the stream's guard
+//! one that never completes its first frame is dropped
+//! `dispatch::FIRST_FRAME_DEADLINE` (30 s) after the host took it, with
+//! nothing written, and one whose first frame is no valid `HELLO` gets an
+//! `ERROR` and is closed, one write the peer can stall for
+//! [`STREAM_WRITE_TIMEOUT`] (60 s in all); a ping session ends at most
+//! `ping::SESSION_TIMEOUT` (120 s) after its first byte; and a handshake from
+//! a key the host does not pin ends at most `HELLO` (30 s) + `PAIR_REQUEST`
+//! (20 s) + the pairing popup (60 s) after it began, plus
+//! [`STREAM_WRITE_TIMEOUT`] for each of its two writes the peer stalls
+//! (`HELLO_ACK`, `PAIR_REJECT`), 170 s in all (`fsm::timeouts`; a key the
+//! pairing limiter refuses gets its `PAIR_REJECT` in place of `HELLO_ACK`,
+//! sooner). The listener holds the stream's guard
 //! exactly as long as the stream exists. With [`MAX_SIGNALING_BEGINS_PER_CIRCUIT`]
 //! of them, and the idle clock running before, between and after them, one
 //! rendezvous holds a circuit slot for at most 3 × [`CIRCUIT_IDLE_TIMEOUT`] +
-//! 2 × 170 s, about 7 minutes, whatever its peer does, where before it held it
-//! for the host's whole life. A peer whose pairing or session the owner
+//! 2 × 170 s = 430 s, about 7 minutes, whatever its peer does, where before it
+//! held it for the host's whole life (the test
+//! `a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most`
+//! plays that stranger). A peer whose pairing or session the owner
 //! accepted is no stranger, and its session keeps its circuit for as long as
 //! the session lasts. Promoting authenticated streams out of the
 //! unauthenticated budget and the per-device temp-ban list remain the
@@ -142,8 +151,9 @@
 //! until Arti's circuit-build attempts give up (`hs_service_rendezvous_failures_max`
 //! = 2) or [`RENDEZVOUS_TIMEOUT`] fires, so ≈ [`MAX_CONCURRENT_HANDSHAKES`] /
 //! [`RENDEZVOUS_TIMEOUT`] ≈ 1 such introduction per second keeps it full — far
-//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.5
-//! rendezvous per second (64 per 120 s session budget). Without proof-of-work
+//! below the 25/s introduction rate limit — and the circuit budget needs ≈ 0.15
+//! rendezvous per second (64 per the ≈ 430 s one rendezvous can hold a slot,
+//! above). Without proof-of-work
 //! that is a lockout of every later client, which is why `tor.pow_defense` is
 //! on by default and refused rather than ignored when it cannot be honoured
 //! (decision M1-5). With it, the same flood only fills the slots: everything
@@ -1740,6 +1750,58 @@ mod tests {
         assert_eq!(end, CircuitEnd::Idle);
         assert_eq!(closed.elapsed(), IDLE);
         drop((media, services));
+    }
+
+    /// How long the host's application keeps a stranger's signaling stream
+    /// at most (module docs): a handshake from a key the host does not pin,
+    /// both of its writes stalled. A ping session (its first frame, then
+    /// `ping::SESSION_TIMEOUT`) and a stream with no valid first frame end
+    /// sooner.
+    fn strangers_signaling_stream() -> Duration {
+        use crate::fsm::timeouts::{HELLO, PAIR_REQUEST, POPUP};
+        let handshake = HELLO + PAIR_REQUEST + POPUP + STREAM_WRITE_TIMEOUT * 2;
+        let ping = crate::dispatch::FIRST_FRAME_DEADLINE + crate::ping::SESSION_TIMEOUT;
+        let no_hello = crate::dispatch::FIRST_FRAME_DEADLINE + STREAM_WRITE_TIMEOUT;
+        assert!(ping < handshake && no_hello < handshake);
+        handshake
+    }
+
+    /// Audit tor-embedding-1, the bound the module docs state: a stranger
+    /// that does all it can (each signaling stream opened a millisecond
+    /// before the idle clock runs out and kept as long as a stranger's
+    /// handshake can last, a media stream opened just before each one
+    /// closes, and round after round of that) holds its rendezvous circuit
+    /// for three idle periods and two such handshakes at most, 430 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_stranger_holds_a_circuit_for_three_idle_periods_and_two_handshakes_at_most() {
+        let hold = strangers_signaling_stream();
+        assert_eq!(hold, Duration::from_secs(170));
+        let bound = IDLE * 3 + hold * MAX_SIGNALING_BEGINS_PER_CIRCUIT;
+        let tick = Duration::from_millis(1);
+        let mut circuit = Circuit::start(IDLE);
+        circuit.close_each_after(hold);
+        for _round in 0..6 {
+            if circuit.ended_within(IDLE - tick).await.is_some() {
+                break;
+            }
+            circuit.begin(SIGNALING_PORT);
+            if circuit.ended_within(hold - tick).await.is_some() {
+                break;
+            }
+            circuit.begin(MEDIA_PORT);
+            // The signaling stream closes now.
+            if circuit.ended_within(tick).await.is_some() {
+                break;
+            }
+        }
+        let (end, after) = circuit
+            .ended_within(bound * 4)
+            .await
+            .expect("the circuit ends");
+        assert!(after <= bound, "held for {after:?}, more than {bound:?}");
+        // The stranger did hold it that long: the bound is the real one.
+        assert!(after + Duration::from_secs(1) >= bound, "{after:?}");
+        assert_eq!(end, CircuitEnd::Exhausted);
     }
 
     /// The lifetime budget holds what an honest viewer opens on its circuit
