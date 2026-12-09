@@ -68,9 +68,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    machines of one LAN, which stay NOT PERFORMED. The owner is to be told before publishing that
    the instruction was read as this waiver (asked in `docs/notes/CONTINUATION.md`, *PENDING OWNER
    ACTIONS*); the release is not published before the owner has been told in the conversation and
-   has not objected. The owner was told on 2026-12-08 and had not answered when this was written; the
-   release run records the answer in decision M1-123, and the release is not published over an
-   objection. Its notes say that none of the three was run. The rest of the blockers still
+   has not objected. The owner was told on 2026-12-08, several times, and once more right before the
+   tag on 2026-12-09, and had not answered; `v0.1.0-slice.3` was published on 2026-12-09 on that
+   reading (decision M1-123 records it). Its notes say that none of the three was run. The rest of the blockers still
    holds for it: the owner's call on the STUN servers' terms (made 2026-10-31; the list is
    unchanged, carried over); the live STUN check, and step B12's parts (1) and (2) and the review of
    step B11's part (1), on the build VM with the release commit and the release's own Linux binary
@@ -80,6 +80,12 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    `network.paranoid`, `none` with `--no-video`) run again with the release's own Linux binary,
    together with step B12's parts, into `@@LIVE_B12@@` (decision M1-123, amended 2026-12-08: it
    first carried them over without running them again); if they do not run, that marker says so.
+   In the release run of 2026-12-08 the live STUN check passed on the release commit; step B12's
+   part (1) and checkpoint A22's four parts passed on Tor only (no direct connection was shown);
+   step B12's part (2), the bridge, FAILED (the host never became reachable, and no connect through
+   it was tried); the review of step B11's part (1) passed on plain Tor, FAILED through obfs4, and
+   its window check was not performed (`docs/VERIFICATION.md`, *The release run of
+   `v0.1.0-slice.3`*; the page says the same).
 
 ## Steps
 
@@ -264,7 +270,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    nothing. Step 6 publishes this file; the committed template keeps the markers.
    A release page holds at most 125,000 characters: that is GitHub's limit as other projects report
    the Releases API's answer (422, "body is too long (maximum is 125000 characters)"); this project
-   has not tried it, and does not know how GitHub counts. So `LC_ALL=C.UTF-8 wc -m <notes.md>` (a
+   has not tried the limit itself, and does not know how GitHub counts (it took the page of
+   `v0.1.0-slice.3` with a body of 119,799 characters, and of 120,752 after the edit for the
+   release smoke test, both counted with `LC_ALL=C.UTF-8 wc -m`). So `LC_ALL=C.UTF-8 wc -m <notes.md>` (a
    UTF-8 locale, so that `wc -m` counts characters) must print fewer than 125,000 before step 6,
    and again before each `gh release edit --notes-file`. For
    `v0.1.0-slice.3` the template's body (from its first line that starts with `# `) is kept at or
@@ -291,15 +299,14 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    --notes-file <notes.md> target/dist/tornect-<version>-linux-x86_64.zip
    target/dist/tornect-<version>-windows-x86_64.zip target/dist/SHA256SUMS`. `<notes.md>` is the
    copy step 4a filled, outside the repository, of the release's template
-   `packaging/release/NOTES-v<version>-slice.<N>.md`. The next one is
-   `packaging/release/NOTES-v0.1.0-slice.3.md`, the beta: its title on the release page also says
-   "beta" (the owner's wish; `docs/notes/CONTINUATION.md`, NEXT 5), so its command takes
-   `--title "Tornect 0.1.0 (slice 3, beta)"` unless the owner asks for another form, and the tag
-   keeps its form. Its second file, `packaging/release/NOTES-v0.1.0-slice.3-changes.md`, is neither
-   filled nor attached: the page links it at the tag that step 5 pushed (step 4a).
-   `v0.1.0-slice.2` was published on 2026-12-01 from `NOTES-v0.1.0-slice.2.md`, and
-   `v0.1.0-slice.1` was never published; both notes stay in the tree as those releases' record
-   only.
+   `packaging/release/NOTES-v<version>-slice.<N>.md`. `v0.1.0-slice.3`, the beta, was published on
+   2026-12-09 (00:22 UTC, from the tag on `c3370f83`) from `packaging/release/NOTES-v0.1.0-slice.3.md`
+   with `gh release create v0.1.0-slice.3 --verify-tag --prerelease --title "Tornect 0.1.0 (slice 3,
+   beta)"`: its title on the release page also says "beta" (the owner's wish), and the tag kept its
+   form. Its second file, `packaging/release/NOTES-v0.1.0-slice.3-changes.md`, was neither filled
+   nor attached: the page links it at the tag (step 4a). `v0.1.0-slice.2` was published on
+   2026-12-01 from `NOTES-v0.1.0-slice.2.md`, and `v0.1.0-slice.1` was never published; the three
+   notes stay in the tree as those releases' record only.
 7. Download the three assets from the release page into an empty directory and run
    `sha256sum -c SHA256SUMS` there.
 8. Watch `.github/workflows/advisories.yml` (Advisories). Every day at 06:17 UTC, and when
