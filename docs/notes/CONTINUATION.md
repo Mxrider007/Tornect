@@ -101,8 +101,10 @@ the glibc floor that `cargo xtask dist` checks: the zips are built on Ubuntu 26.
   and `SHA256SUMS`. The three assets were downloaded again and checked, and GitHub's release smoke test (run
   48195366378) passed on Ubuntu 26.04 and on Windows Server 2025 (`--version`, `id`, `doctor`).
   `v0.1.0-slice.2` (2026-12-01) stays published beside it.
-- **`main`** is the release commit plus documentation and records only: the release run's rows in the ledger,
-  the notes template brought to the published text, the briefs and scripts of the last work, and this file.
+- **`main`** is the release commit plus documentation and records only: the release run's rows in the ledger
+  (its last section), the notes template brought to the published text, the briefs and scripts of the last
+  work, and this file. One sentence of the published page was corrected after publication (the ledger's
+  last row says which).
 - **What the beta holds beyond slice.2:** the dependency updates (Arti 0.49.0, lyrebird 0.10.0, Rust 1.96.1, the
   portal stack, serde_json 1.0.157 for three advisories of 2026-12-08), the first round of audit fixes and the
   follow-ups its security review asked for, and the fix groups that had never run: followups-a, -b1, -b2, -b3
@@ -179,9 +181,15 @@ the glibc floor that `cargo xtask dist` checks: the zips are built on Ubuntu 26.
    `after-beta-additions.md` (what the integration review, the trial runs and the last groups' reviews found
    after the briefs were written: the media bind lost to a slow Tor circuit, the window host that does not
    say why nothing was shared, the window's wording of a re-authentication that could not be asked, the
-   lows of groups integration-1 to integration-3, and others). One lane each (`fix/slice3-b`…, or new
-   branches), `fix-group.workflow.js`, then the gate, CI on a trial branch, and a documentation pass
-   (`docs-pass-b.workflow.js`, decisions from M1-147).
+   lows of groups integration-1 to integration-3, and others). One lane each, `fix-group.workflow.js`, then
+   the gate, CI on a trial branch, and a documentation pass (`docs-pass-b.workflow.js`, decisions from
+   M1-147). **Both were started on 2026-12-09 at 00:40 UTC**, `r2-host-cli-2` in lane A (`fix/slice3-a`) and
+   `linux-host-2` in lane B (`fix/slice3-b`), from `main` at `52957c2c`, with the briefs
+   `r2-host-cli-2-after-beta.md` and `linux-host-2-after-beta.md` (on the build VM, `target/tmp/briefs/`).
+   Until a lane's branch is pushed its work exists only on the build VM: look at `git -C target/wt/lane-a
+   log --oneline main..HEAD` and the same for lane B first, and at the tail of the orchestration log. Not
+   in either group: item 20 of `after-beta-additions.md` (the directory relays' "400" answers), which needs
+   research before a fix is designed.
 3. **Watch the published release** (`docs/RELEASING.md`, step 8): the daily Advisories workflow checks
    `main`'s lock; once `main`'s `Cargo.lock` moves on from the tag, check the tag's lock by hand.
 4. **After the test:** Rust 1.100.1 (it changes how the Windows gnullvm build links), egui 0.38, protocol
