@@ -551,6 +551,10 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
 - **No macOS version yet** (planned, M6).
 - A Wayland host shares the one screen picked in its dialog (no Screens menu), and no clipboard (`[services]
   wayland_clipboard`, off until checked on GNOME).
+- **On an X11 session the window needs the library libxkbcommon-x11** (the package `libxkbcommon-x11-0` on Debian and
+  Ubuntu). Without it the window stops at start with "Library libxkbcommon-x11.so could not be loaded.": seen in this
+  release's run under Xvfb on the build VM, which lacks it (so the window's check of the review of step B11 was not
+  performed; with it installed: not tried). A Wayland session and the command line do not use it.
 - **A GNOME host shares nothing while its screen is locked or blanked.** GNOME puts its lock screen up when the
   screen blanks for idleness even with automatic lock off, and refuses screen sharing until someone at the computer
   wakes or unlocks it. A session that is already sharing ends at that moment; its viewer is told only "screen
@@ -605,6 +609,17 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   did not prove a live session" (the host waits 10 s for the bind). Nothing is wrong with the pairing: connect again.
   It ended 2 of 33 sessions of the trial runs on 2026-12-08, both with a slice.2 viewer (whose line lacks "over
   Tor"); not new; a clearer sentence and one more try are planned after the beta (group r2-host-cli-2).
+- **A host can stay at "publishing" for many minutes and never print `REACHABLE`,** until its address is on every
+  directory relay that should hold it. Seen on the build VM on 2026-12-08: in a trial run (19:44 to 20:05 UTC, every
+  host, slice.2's binary and a trial build alike) and in this release's run (22:49 UTC, a fresh slice.2 host, 13 of
+  16 relays; 23:05 to 23:26 UTC, four starts in a row on one home, this release's and slice.2's binary alike, 15 of
+  16 each; the other uploads failed, at debug level with `could not build circuit to HsDir`, and in one start also 25
+  times with `HTTP status code 400: "Invalid HS descriptor. Rejected."`); the upgrade check's runs 1 and 2 failed so
+  (*What works live*). The Tor library still reported the service as bootstrapping (Tornect prints `REACHABLE` once
+  it says running). Each such host was stopped after five minutes; hosts on fresh homes started in that time were
+  reachable (one after 40 s), and the upgrade check passed on fresh homes from 00:03 UTC. If `REACHABLE` does not
+  come within five minutes, try the connection from the other computer anyway (not tried); if that fails, stop the
+  host, wait ten minutes and start it again (not tried on a home that stayed at publishing). Not new in this version.
 - **No session has been held between two machines,** and none on a Windows desktop (*Not verified*).
 - **The keep-awake switches do nothing yet:** "Keep this computer awake" and "Prevent idle lock while unattended
   access is on" (Settings › Security) are saved, but this build has no code that acts on them (keep-awake lands at
@@ -638,6 +653,9 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   the public obfs4 bridges was not proven on 2026-12-05 (*What works live*); Snowflake worked end to end that day.
   Seen on 2026-12-01 with slice.2's binary: a host through obfs4 not reachable within 30 minutes (Arti: "Too many
   preemptive onion service circuits failed"), then reachable after a restart.
+  In this release's run a host through obfs4 again did not become reachable: not in 300 s, twice, and not in 25
+  minutes nor in 14.5 more after a restart; no connect through an obfs4 bridge was made, and a connect's Tor made no
+  progress through obfs4 for 60 s and went in through Snowflake.
 - **Two starts in a row that needed a bridge put the bridge first:** with "Automatic", one slow start no longer
   does this (tor-embedding-2, fixed), but after two starts in a row on which Tor directly failed and a bridge worked,
   for example a host started at login before the network is up on two boots, or with a bridge an earlier version
