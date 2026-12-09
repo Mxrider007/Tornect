@@ -627,7 +627,8 @@ from the unpacked folder: `sudo install -m 0644 polkit/org.tornect.policy /usr/s
   it says running). Each such host was stopped after five minutes; hosts on fresh homes started in that time were
   reachable (one after 40 s), and the upgrade check passed on fresh homes from 00:03 UTC. If `REACHABLE` does not
   come within five minutes, try the connection from the other computer anyway (not tried); if that fails, stop the
-  host, wait ten minutes and start it again (not tried on a home that stayed at publishing). Not new in this version.
+  host, wait ten minutes and start it again (not tried on a home that stayed at publishing). The 400 answers'
+  cause is not established; the rest is not new in this version.
 - **No session has been held between two machines,** and none on a Windows desktop (*Not verified*).
 - **The keep-awake switches do nothing yet:** "Keep this computer awake" and "Prevent idle lock while unattended
   access is on" (Settings › Security) are saved, but this build has no code that acts on them (keep-awake lands at

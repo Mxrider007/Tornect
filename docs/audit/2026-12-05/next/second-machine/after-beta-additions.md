@@ -169,3 +169,7 @@ not established (its cause may be an upgrade defect; item 20).
   reachable in 25 + 14.5 minutes; no connect was tried).
 - The window's first-run check of step B11 needs a display with libxkbcommon-x11, or the real
   Wayland session with a person at it.
+- `docs/RELEASING.md`, step 6: its general `gh release create` command lacks the `--verify-tag` that both
+  published releases used (it makes GitHub refuse to create a tag that step 5 did not push). And the release
+  page's sentence "Not new in this version" about a host that stays at publishing was corrected after
+  publication: until item 20 is settled, no notes say that the 400 answers are not new.
