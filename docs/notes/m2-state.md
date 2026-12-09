@@ -58,7 +58,7 @@ check is the owner's call. Until both are settled:
    (`requests 1, errors 0`), `test result: ok. 1 passed`; pasted in the row and in
    `nat-traversal.md` §2.7. **Run again 2026-12-08** on the release commit `c3370f83` of
    `v0.1.0-slice.3`, on the build VM: the four entries each `srflx`, `test result: ok. 1 passed`
-   (pasted in the row).
+   (pasted in the row and, on 2026-12-09, in `nat-traversal.md` §2.7).
 3. **The Accept demo is pasted** from the dev VM and two machines on one LAN (design §15 step C2
    [VM]; ledger row "C2: the Accept demo on the dev VM", which runs the live demos of both phases
    with one build of the close's head). Two instances on one VM give `ROUTE tor no-path` (or

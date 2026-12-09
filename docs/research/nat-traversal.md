@@ -422,6 +422,18 @@ Operator key = registrable domain (design §5.3 `STUN_OPERATORS`). Terms read 20
   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
   ```
 
+  **The run of the release run of `v0.1.0-slice.3` (the build VM, 2026-12-08, on the release
+  commit `c3370f83`):** the same command (ledger row "Step B12: the live STUN check"):
+
+  ```text
+  live_stun: the refresh round resolved 4 of 4 names in 101 ms
+  live_stun: stun.cloudflare.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: stun.l.google.com:19302 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: global.stun.twilio.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  live_stun: stun.nextcloud.com:443 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+  ```
+
 ---
 
 ## 3. crab_nat 0.8.1 (PCP and NAT-PMP)
