@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The Windows lint, as CI runs it (x86_64-pc-windows-gnullvm with llvm-mingw 20260908), under the build lock.
+TORNECT_WINDOWS_LINT=1 exec /home/mx/Tornect/target/tools/locked cargo clippy --target x86_64-pc-windows-gnullvm --workspace --all-targets -- -D warnings

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Sums cargo's "test result:" lines of a log:  target/tools/sumtests <log>
+awk '/^test result:/{bins++; for(i=1;i<=NF;i++){ if($(i+1)=="passed;")p+=$i; if($(i+1)=="failed;")f+=$i; if($(i+1)=="ignored;")ig+=$i }} END{printf "%d passed, %d failed, %d ignored (%d test binaries and doc-test sets)\n", p,f,ig,bins}' "$1"

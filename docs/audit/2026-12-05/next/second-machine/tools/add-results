@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# add-results <worktree> <group>...: add target/tmp/results/<group>.json (the agents' full results
+# of a fix group) to docs/audit/2026-12-05/results/second-round.json of the given worktree.
+import json, sys
+wt = sys.argv[1]
+path = f"{wt}/docs/audit/2026-12-05/results/second-round.json"
+doc = json.load(open(path))
+res = doc["results"]
+added = []
+for g in sys.argv[2:]:
+    src = json.load(open(f"/home/mx/Tornect/target/tmp/results/{g}.json"))
+    for k, v in src.items():
+        if k in res and res[k] != v:
+            print(f"REPLACING {k}")
+        res[k] = v
+        added.append(k)
+open(path, "w").write(json.dumps(doc, indent=1, ensure_ascii=False))
+print("added", added, "total", len(doc["results"]))

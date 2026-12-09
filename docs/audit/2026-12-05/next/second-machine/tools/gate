@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# gate: fetches the advisory database, then runs the exclusive `cargo xtask verify` on the main
+# checkout (8 jobs, every build slot); the log is named in target/tmp/logs/LATEST-gate.
+main=/home/mx/Tornect
+cd "$main" || exit 2
+h=$(git rev-parse --short HEAD)
+log="$main/target/tmp/logs/gate-$(date -u +%Y%m%dT%H%M%SZ)-$h.log"
+echo "$log" > "$main/target/tmp/logs/LATEST-gate"
+{
+  echo "== gate on $h $(date -u +%FT%TZ) (queued; exclusive)"
+  echo "== git status --short:"; git status --short | head -20
+  "$main/target/tools/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny" fetch; echo "deny-fetch-exit=$?"
+  CARGO_BUILD_JOBS=8 TORNECT_LOCK_EXCLUSIVE=1 /usr/bin/time -v "$main/target/tools/cg" xtask verify; echo "gate-exit=$?"
+  echo "== done $(date -u +%FT%TZ); head now $(git rev-parse --short HEAD); status: $(git status --short | wc -l) changed path(s)"
+} > "$log" 2>&1
+grep -E '^(gate-exit|deny-fetch-exit)=|^verify: |cargo deny check|Elapsed|Maximum resident|^== done' "$log" | tr '\n' ' '; echo
+"$main/target/tools/sumtests" "$log"

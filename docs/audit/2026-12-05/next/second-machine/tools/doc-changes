@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""doc-changes <results.json>...: every doc_changes_needed entry of the given result files, grouped by document."""
+import json, sys, collections
+by = collections.OrderedDict()
+for p in sys.argv[1:]:
+    d = json.load(open(p, encoding="utf-8"))
+    for label, r in d.items():
+        if not isinstance(r, dict):
+            continue
+        for c in r.get("doc_changes_needed") or []:
+            by.setdefault(c.get("file", "?"), []).append((label, c.get("change", "")))
+for f, items in by.items():
+    print(f"\n## {f}\n")
+    for label, change in items:
+        print(f"- [{label}] {change}\n")

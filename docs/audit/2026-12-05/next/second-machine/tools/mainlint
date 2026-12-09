@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# mainlint [extra cargo test args...]: clippy, the Windows cross-lint, the documentation step and
+# xtask's tests on the main checkout, each through the build lock; one log, one summary line each.
+# With arguments, also runs `cg test <args>` at the end.
+main=/home/mx/Tornect
+cd "$main" || exit 2
+h=$(git rev-parse --short HEAD)
+log="$main/target/tmp/logs/main-lint-$(date -u +%Y%m%dT%H%M%SZ)-$h.log"
+echo "$log" > "$main/target/tmp/logs/LATEST-main-lint"
+{
+  echo "== main $h $(date -u +%FT%TZ)"
+  echo "== clippy"; "$main/target/tools/cg" clippy --workspace --all-targets -- -D warnings; echo "clippy-exit=$?"
+  echo "== winlint"; "$main/target/tools/winlint"; echo "winlint-exit=$?"
+  echo "== doc"; RUSTDOCFLAGS="-D warnings" "$main/target/tools/cg" doc --workspace --no-deps; echo "doc-exit=$?"
+  echo "== xtask tests"; "$main/target/tools/cg" test -p xtask; echo "xtask-exit=$?"
+  if [ $# -gt 0 ]; then echo "== test $*"; "$main/target/tools/cg" test "$@"; echo "test-exit=$?"; fi
+  echo "== done $(date -u +%FT%TZ)"
+} > "$log" 2>&1
+grep -E '^(clippy|winlint|doc|xtask|test)-exit=|^test result' "$log" | tr '\n' ' '
+echo

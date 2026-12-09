@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# ci-watch <run id>: wait for a CI run, then print its jobs and the test counts of the Linux gate,
+# the native Windows tests and macOS, read from the jobs' logs (saved under target/tmp/logs/ci/).
+run=$1
+main=/home/mx/Tornect
+d=$main/target/tmp/logs/ci
+mkdir -p "$d"
+cd "$main" || exit 2
+gh run watch "$run" --interval 60 > "$d/$run-watch.log" 2>&1
+gh run view "$run" --json status,conclusion,headSha,jobs | python3 -c "
+import json,sys
+r=json.load(sys.stdin); print(r['status'], r['conclusion'], r['headSha'][:8])
+for j in r['jobs']: print('  ', j['name'], j['databaseId'], j['status'], j['conclusion'])"
+for n in Gate "Windows, native" macOS; do
+  id=$(gh run view "$run" --json jobs --jq ".jobs[] | select(.name|test(\"$n\")) | .databaseId")
+  [ -n "$id" ] || continue
+  f=$d/$run-$(echo "$n" | tr 'A-Z, ' 'a-z__').log
+  gh api --allow-escape-sequences "repos/Mxrider007/Tornect/actions/jobs/$id/logs" > "$f" 2>/dev/null
+  python3 - "$f" "$n" <<'PY'
+import re,sys
+f,n=sys.argv[1:3]
+t=open(f,errors='replace').read()
+p=f_=i=0
+for m in re.finditer(r'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored', t):
+    p+=int(m.group(1)); f_+=int(m.group(2)); i+=int(m.group(3))
+extra=';'.join(sorted(set(re.findall(r'(advisories ok[^\n]*|verify: all gates green|verify: [^\n]*failed[^\n]*)', t))))
+print(f'  {n}: {p} passed, {f_} failed, {i} ignored | {extra[:300]}')
+PY
+done

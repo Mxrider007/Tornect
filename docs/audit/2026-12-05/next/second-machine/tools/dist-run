@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# dist-run: the exclusive `cargo xtask dist` on the main checkout (8 jobs, every build slot), into
+# an empty target/dist; the log is named in target/tmp/logs/LATEST-dist. Refuses a dirty tree.
+main=/home/mx/Tornect
+cd "$main" || exit 2
+h=$(git rev-parse --short HEAD)
+log="$main/target/tmp/logs/dist-$(date -u +%Y%m%dT%H%M%SZ)-$h.log"
+echo "$log" > "$main/target/tmp/logs/LATEST-dist"
+{
+  echo "== dist on $h ($(git rev-parse HEAD)) $(date -u +%FT%TZ) (queued; exclusive)"
+  if [ -n "$(git status --porcelain)" ]; then echo "the tree is not clean:"; git status --short; echo "dist-exit=not-run"; exit 3; fi
+  if [ -n "$(ls -A "$main/target/dist" 2>/dev/null)" ]; then echo "target/dist is not empty:"; ls -la "$main/target/dist"; echo "dist-exit=not-run"; exit 3; fi
+  echo "== environment names that a release build is sensitive to (none expected):"
+  env | grep -E '^(NASM|OPENH264|SQLITE3|LIBSQLITE3|CC|CXX|CFLAGS|CXXFLAGS|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_PROFILE|CARGO_TARGET|RUSTC|RUSTC_WRAPPER|RUSTUP_TOOLCHAIN|LZMA)[A-Za-z0-9_]*=' | sed 's/=.*/=<set>/'
+  echo "== end of that list"
+  CARGO_BUILD_JOBS=8 TORNECT_LOCK_EXCLUSIVE=1 /usr/bin/time -v "$main/target/tools/cg" xtask dist; echo "dist-exit=$?"
+  echo "== done $(date -u +%FT%TZ); head now $(git rev-parse --short HEAD); status: $(git status --short | wc -l) changed path(s)"
+  ls -la "$main/target/dist" | grep -v '^total'
+  ( cd "$main/target/dist" && sha256sum -c SHA256SUMS )
+} > "$log" 2>&1
+grep -E '^dist-exit=|Elapsed|Maximum resident|^== done|: OK$|FAILED' "$log" | tr '\n' ' '; echo

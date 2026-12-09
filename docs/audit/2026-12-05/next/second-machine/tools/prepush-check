@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# prepush-check <git dir> <range>: identity, message and privacy checks of the commits in a range.
+# Prints findings; exits 1 when one is found.
+set -u
+dir=$1; range=$2; bad=0
+want='Mxrider007 <34582896+Mxrider007@users.noreply.github.com>'
+n=$(git -C "$dir" rev-list --count "$range")
+echo "prepush-check: $n commit(s) in $range"
+while IFS=$'\t' read -r h a c; do
+  [ "$a" = "$want" ] && [ "$c" = "$want" ] || { echo "IDENTITY $h author=[$a] committer=[$c]"; bad=1; }
+done < <(git -C "$dir" log --no-merges --format='%h%x09%an <%ae>%x09%cn <%ce>' "$range")
+while IFS=$'\t' read -r h a c; do
+  [ "$a" = "$want" ] && [ "$c" = "$want" ] || { echo "IDENTITY(merge) $h author=[$a] committer=[$c]"; bad=1; }
+done < <(git -C "$dir" log --merges --format='%h%x09%an <%ae>%x09%cn <%ce>' "$range")
+msgs=$(git -C "$dir" log --format='%h %B' "$range")
+if echo "$msgs" | grep -n -i -E 'co-authored-by|signed-off-by|generated with|claude|anthropic|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b|\bmythos\b|chatgpt|\bgpt-|copilot|openai|\bllm\b|\bai agent\b' ; then echo "MESSAGE: forbidden words above"; bad=1; fi
+if echo "$msgs" | grep -n -E '^[A-Za-z-]+: .+ <[^>]+@[^>]+>$' ; then echo "MESSAGE: a trailer-like line above"; bad=1; fi
+host=$(hostname)
+added=$(git -C "$dir" diff "${range/../...}" 2>/dev/null | grep -E '^\+' | grep -v -E '^\+\+\+ ')
+[ -n "$host" ] && [ ${#host} -ge 3 ] && if echo "$added" | grep -q -i -F -- "$host"; then echo "PRIVACY: the host name appears in added lines ($(echo "$added" | grep -c -i -F -- "$host") line(s))"; bad=1; fi
+if echo "$added" | grep -n -E '/home/[a-z_][a-z0-9_-]*/' | grep -v -E '/home/(user|me|you|alice|bob|owner|tester|runner)/' | head -5 | grep . ; then echo "PRIVACY: a home path above"; bad=1; fi
+mails=$(echo "$added" | grep -o -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | sort -u | grep -v -E 'users\.noreply\.github\.com$|@example\.(com|org|net)$|@torproject\.org$|@rustsec\.org$|\.onion$' || true)
+[ -n "$mails" ] && { echo "PRIVACY? address-like strings in added lines (check each):"; echo "$mails" | sed 's/^/   /'; }
+[ -n "$host" ] && [ ${#host} -ge 3 ] && echo "$msgs" | grep -q -i -F -- "$host" && { echo "PRIVACY: the host name in a message"; bad=1; }
+# Private words that must never reach a commit (the owner's private address or handle) are not kept in
+# this copy: give them as an extended regular expression in PREPUSH_PRIVATE_WORDS.
+if [ -n "${PREPUSH_PRIVATE_WORDS:-}" ]; then
+  if echo "$added" | grep -q -i -E -- "$PREPUSH_PRIVATE_WORDS"; then echo "PRIVACY: a private word appears in added lines"; bad=1; fi
+  echo "$msgs" | grep -q -i -E -- "$PREPUSH_PRIVATE_WORDS" && { echo "PRIVACY: a private word in a message"; bad=1; }
+fi
+[ $bad = 0 ] && echo "prepush-check: ok" || echo "prepush-check: FINDINGS"
+exit $bad

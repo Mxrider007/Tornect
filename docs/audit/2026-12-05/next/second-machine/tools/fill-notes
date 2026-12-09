@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""fill-notes TEMPLATE VALUES.json OUT.md
+Fill the @@NAME@@ markers of a release-notes template in a copy outside the repository.
+- drops the template's leading HTML comment (docs/RELEASING.md step 4a);
+- every marker in the body must have a value, every value must be used;
+- a value that goes into a table row (a line starting with '|') must be one line without '|';
+- fails if any '@@' is left."""
+import json, re, sys
+tpl, vals, out = sys.argv[1:4]
+s = open(tpl, encoding='utf-8').read()
+if s.startswith('<!--'):
+    end = s.index('-->')
+    s = s[end + 3:].lstrip('\n')
+v = json.load(open(vals, encoding='utf-8'))
+found = set(re.findall(r'@@([A-Z0-9_]+)@@', s))
+missing = sorted(found - set(v)); unused = sorted(set(v) - found)
+err = []
+if missing: err.append('markers without a value: ' + ', '.join(missing))
+if unused: err.append('values without a marker: ' + ', '.join(unused))
+lines = s.split('\n')
+for i, line in enumerate(lines):
+    for name in re.findall(r'@@([A-Z0-9_]+)@@', line):
+        val = v.get(name)
+        if val is None: continue
+        if line.lstrip().startswith('|') and ('\n' in val or '|' in val):
+            err.append(f'line {i+1}: {name} goes into a table row but holds a newline or a bar')
+        if '@@' in val: err.append(f'{name}: the value itself holds @@')
+if err:
+    print('\n'.join(err)); sys.exit(1)
+for name, val in v.items():
+    s = s.replace(f'@@{name}@@', val)
+if '@@' in s:
+    print('a marker is left:', [l for l in s.split('\n') if '@@' in l][:5]); sys.exit(1)
+LIMIT = 125000  # GitHub rejects a release body longer than this (422, "body is too long")
+if len(s) > LIMIT - 500:
+    print(f'the filled notes hold {len(s)} characters: over {LIMIT - 500}, too close to or over GitHub\'s limit of {LIMIT}'); sys.exit(1)
+open(out, 'w', encoding='utf-8').write(s)
+print(f'wrote {out}: {len(s)} characters (GitHub\'s limit: {LIMIT}), {len(found)} markers filled')

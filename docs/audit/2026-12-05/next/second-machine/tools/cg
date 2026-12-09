@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cargo under the build lock:  target/tools/cg <cargo arguments>
+exec /home/mx/Tornect/target/tools/locked cargo "$@"

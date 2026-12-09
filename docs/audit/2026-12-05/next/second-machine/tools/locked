@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# locked <command...>: run a heavy command under the build lock (three slots), in its own systemd
+# scope, with the build VM's environment. TORNECT_LOCK_EXCLUSIVE=1 takes every slot (the gate, dist).
+main=/home/mx/Tornect
+mkdir -p "$main/target/tmp"
+top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+envs=(CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" CARGO_INCREMENTAL=0 TMPDIR="$main/target/tmp" RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}")
+if [ "$top" != "$main" ]; then
+  envs+=(CARGO_TARGET_DIR="$main/target/wt-target/$(basename "$top")" CARGO_PROFILE_DEV_DEBUG=0)
+fi
+if [ "${TORNECT_WINDOWS_LINT:-0}" = "1" ]; then
+  envs+=(PATH="$HOME/.local/opt/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64/bin:$PATH")
+fi
+exec 7>>"$main/target/.build.lock.3" 8>>"$main/target/.build.lock" 9>>"$main/target/.build.lock.2"
+if [ "${TORNECT_LOCK_EXCLUSIVE:-0}" = "1" ]; then
+  flock 8; flock 9; flock 7
+else
+  while :; do
+    if flock -n 8; then exec 9>&- 7>&-; break; fi
+    if flock -n 9; then exec 8>&- 7>&-; break; fi
+    if flock -n 7; then exec 8>&- 9>&-; break; fi
+    sleep 3
+  done
+fi
+systemd-run --user --scope --quiet -- env "${envs[@]}" "$@" 7>&- 8>&- 9>&-

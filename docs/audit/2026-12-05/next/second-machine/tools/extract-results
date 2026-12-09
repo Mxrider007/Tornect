@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""extract-results <journal.jsonl> <out.json>: the full result of every agent of one workflow run, keyed by its label."""
+import json, sys
+journal, out = sys.argv[1], sys.argv[2]
+labels, results = {}, {}
+for line in open(journal, encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    o = json.loads(line)
+    if o.get("type") == "started":
+        labels[o["agentId"]] = o.get("label") or o["agentId"]
+    elif o.get("type") == "result":
+        label = labels.get(o["agentId"], o["agentId"])
+        r = o.get("result")
+        if isinstance(r, str):
+            try:
+                r = json.loads(r)
+            except Exception:
+                pass
+        results[label] = r
+json.dump(results, open(out, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+print(out, list(results.keys()))
