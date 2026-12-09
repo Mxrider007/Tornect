@@ -56,7 +56,9 @@ check is the owner's call. Until both are settled:
    -- --ignored --nocapture`; ledger row "Step B12: the live STUN check"): four lines, each
    `srflx` or `no-nat`. **Done 2026-10-31** at `3bad7b18`: the four entries each `srflx`
    (`requests 1, errors 0`), `test result: ok. 1 passed`; pasted in the row and in
-   `nat-traversal.md` §2.7.
+   `nat-traversal.md` §2.7. **Run again 2026-12-08** on the release commit `c3370f83` of
+   `v0.1.0-slice.3`, on the build VM: the four entries each `srflx`, `test result: ok. 1 passed`
+   (pasted in the row).
 3. **The Accept demo is pasted** from the dev VM and two machines on one LAN (design §15 step C2
    [VM]; ledger row "C2: the Accept demo on the dev VM", which runs the live demos of both phases
    with one build of the close's head). Two instances on one VM give `ROUTE tor no-path` (or
@@ -97,6 +99,16 @@ check is the owner's call. Until both are settled:
    step B12's parts, its lines in the notes' `@@LIVE_B12@@` (decision M1-123, amended 2026-12-08:
    first written as carried over and not run again, as for slice.2). The owner's call of 2026-10-31 on the STUN servers' terms is
    carried over (the list is unchanged). The `m2a` and `m2` tags still wait for all three runs.
+   **2026-12-09:** `v0.1.0-slice.3` was published on 2026-12-09 from `c3370f83` under decision
+   M1-123: the owner, told again several times on 2026-12-08 and once more right before the tag,
+   had not answered. The three runs stay NOT PERFORMED. Run on 2026-12-08 on the build VM with the
+   release's own Linux binary, five checks at the same time: `live_stun` passed on the release
+   commit (blocker 2); step B12's part (1) and checkpoint A22's four one-VM parts passed on Tor
+   only (`ROUTE tor no-path`, `tor here-off`, `tor policy`, `none`; no direct connection shown);
+   step B12's part (2), the bridge, FAILED (the host never `REACHABLE`; no connect through it
+   tried); the review of step B11's part (1) passed on plain Tor, FAILED through obfs4, and its
+   window check was not performed (libxkbcommon-x11 missing under Xvfb). Ledger: *The release
+   run of `v0.1.0-slice.3`* and the rows of the earlier runs.
 
 No zip from `cargo xtask dist` goes to users and no `m2` tag is made before all three (for
 `v0.1.0-slice.2`, with the waivers of decisions M1-95 and M1-96; for `v0.1.0-slice.3`, with that
