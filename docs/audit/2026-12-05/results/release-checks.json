@@ -1,0 +1,741 @@
+{
+ "what": "What the release checks of v0.1.0-slice.3 returned on 2026-12-08: the five checks that docs/RELEASING.md asks for between `cargo xtask dist` and the tag, run on the release commit c3370f83 with the release's own zips and binaries (the zips and their smoke tests; the live STUN check; the live checks of step B12 and of checkpoint A22; the review of step B11, part (1); the upgrade and mixed-version check against the published v0.1.0-slice.2), each agent's full report, and the verdict of an independent reader who compared every reported line with the transcripts (verify:release-checks). The five checks ran at the same time on the build VM. A third run of the upgrade check, made afterwards by the orchestrator alone on the machine, is not in this file: docs/VERIFICATION.md records it. The transcripts and logs the reports name are on the build VM only (target/ is not in git).",
+ "results": {
+  "check:smoke": {
+   "summary": "Between 22:48 and 22:50 UTC on 2026-12-08 I ran RELEASING.md steps 3 and 4 on copies of target/dist (the two zips and SHA256SUMS), not on the originals. Everything passed. `sha256sum -c` printed OK for both zips. Both BUILD-INFO.txt name c3370f834b405f3ff87a591dc768b4cefe85a91b and neither says \"WITH UNCOMMITTED CHANGES\". Both also have the pinned rustc 1.96.1 and commit-hash lines, the same advisory database and six ignored advisories as dist's log, and a \"good\" lyrebird signature. The Linux smoke test (--version, id, doctor) passed from the unpacked zip with the four required doctor lines. The Wine smoke test passed too, including refusing a --home outside the profile folder and saying why; no Windows machine ran it. Neither zipped README holds \"@@\", the notes template holds no \"@@TODO-GROUPS@@\", none of my processes is still running, and `git status --short` printed nothing.",
+   "steps": [
+    {
+     "step": "Step 3: sha256sum -c SHA256SUMS on the copy; each zip's size (stat -c %s) and SHA-256",
+     "status": "pass",
+     "lines": "tornect-0.1.0-linux-x86_64.zip: OK\ntornect-0.1.0-windows-x86_64.zip: OK\nexit 0\n31807509 tornect-0.1.0-linux-x86_64.zip\n27921547 tornect-0.1.0-windows-x86_64.zip\nf06337c317768dc5ff401c98565de6b48dce8d35ac72f79fc10f34daf751a25d  tornect-0.1.0-linux-x86_64.zip\nd32c6b55b9dc439274dc133b3afa653909257d74393089d9c5cb51d3552e0d4c  tornect-0.1.0-windows-x86_64.zip",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-checksums.txt"
+    },
+    {
+     "step": "Step 3: BUILD-INFO.txt commit line in both zips (must be c3370f83's full hash, no WITH UNCOMMITTED CHANGES)",
+     "status": "pass",
+     "lines": "  commit        c3370f834b405f3ff87a591dc768b4cefe85a91b\n  commit time   1796768467 (2026-12-08 22:21:07 UTC); every file in the zip carries it\n(grep -c UNCOMMITTED in both BUILD-INFO.txt: 0 and 0)",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/linux/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt and /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/windows/tornect-0.1.0-windows-x86_64/BUILD-INFO.txt; grep in /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-files-licences-grep.txt"
+    },
+    {
+     "step": "Step 3: Toolchain rustc and commit-hash lines (both zips)",
+     "status": "pass",
+     "lines": "  rustc         rustc 1.96.1 (31fca3adb 2026-06-26)\n                commit-hash: 31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/linux/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt and /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/windows/tornect-0.1.0-windows-x86_64/BUILD-INFO.txt"
+    },
+    {
+     "step": "Step 3: advisories line and the ignored lines (identical in both BUILD-INFO.txt), against dist's last lines",
+     "status": "pass",
+     "lines": "  advisories    RustSec advisory-db 35cac1c5054654c38bccc4e77818412dd03f1f3d, committed 2026-12-08 11:47:55 UTC, 0 days before the source commit\n  ignored       RUSTSEC-2023-0071: direct dep of tor-llcrypto/tor-key-forge; Tornect only verifies RSA signatures (public key), never performs the private-key operations Marvin needs\n                RUSTSEC-2024-0436: proc-macro helper used at build time by transitive dependencies; no runtime exposure\n                RUSTSEC-2026-0192: reached only by winit's GNOME title-bar drawing of a local system font; no peer input\n                RUSTSEC-2026-0387: crypto-bigint 0.5 is reached only through elliptic-curve 0.13 under opaque-ke/voprf; with the ristretto255 suite no crypto-bigint code is called or linked\n                RUSTSEC-2026-0620: curve25519-dalek 4.1.3, reached only through opaque-ke/voprf: its AVX-512 backend needs a nightly rustc; the gate and release builds are stable (refused by xtask otherwise); the 5.x copy (Tornect's keys and Arti) is patched (5.1.0) and 5.0.x is banned\n                RUSTSEC-2026-0542: informational: humantime is unmaintained, required by arti-client 0.49 and its tor-* crates (directly and through humantime-serde); Tornect's own code does not use it; no vulnerability\ndist log (lines 19156, 19160-19166): `dist: done`; `    advisory check (for the release notes): RustSec advisory-db 35cac1c5054654c38bccc4e77818412dd03f1f3d, committed 2026-12-08 11:47:55 UTC, 0 days before the source commit` and six `    ignored by deny.toml (for the release notes): RUSTSEC-...` lines with the same six texts as BUILD-INFO's. The log contains no allow-old-advisory-db.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/linux/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt; /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-dist-log-lines.txt (from /home/mx/Tornect/target/tmp/logs/dist-20261208T222809Z-c3370f83.log)"
+    },
+    {
+     "step": "Step 3: lyrebird signature lines (both zips)",
+     "status": "pass",
+     "lines": "Linux:   source        lyrebird 0.10.0 from Tor Browser 16.0.3's tor-expert-bundle-linux-x86_64-16.0.3.tar.gz (sha256 a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7)\n  signature     good: made 2026-11-24 by 022DA248432D2A0E0F54E65E316C1FACD62D07D9, whose primary key is the pinned Tor Browser Developers key EF6E286DDA85EA2A4BA7DE684E2C6E8793298290\nWindows:   source        lyrebird 0.10.0 from Tor Browser 16.0.3's tor-expert-bundle-windows-x86_64-16.0.3.tar.gz (sha256 b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1)\n  signature     good: made 2026-11-24 by 022DA248432D2A0E0F54E65E316C1FACD62D07D9, whose primary key is the pinned Tor Browser Developers key EF6E286DDA85EA2A4BA7DE684E2C6E8793298290",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/linux/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt and /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/windows/tornect-0.1.0-windows-x86_64/BUILD-INFO.txt"
+    },
+    {
+     "step": "Step 3: Linux BUILD-INFO newest versions line (glibc floor)",
+     "status": "pass",
+     "lines": "  dynamic libraries  libstdc++.so.6, libgcc_s.so.1, libm.so.6, libc.so.6, ld-linux-x86-64.so.2\n  newest versions    GLIBC_2.43, GLIBCXX_3.4 and CXXABI_1.3.9: it needs a glibc and a libstdc++ that have them",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/linux/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt"
+    },
+    {
+     "step": "Step 3: Windows BUILD-INFO llvm-mingw lines and the nine hashed static files",
+     "status": "pass",
+     "lines": "  C/C++, link   llvm-mingw 20260908 (UCRT, ubuntu-22.04-x86_64 build): clang version 23.1.1 (https://github.com/llvm/llvm-project.git 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\n                release asset sha256 2258c745e3155870c80793f3e8c80b28fbde11b9ff73c4c78783635b3440b092: the pin's name in docs/DEPENDENCIES.md, not checked by dist, which checks clang's version line above and hashes the files below\n                static files the link names, hashed by dist:\n                  fa00dde44571f5de4ff0fcfbb186982a1fa7b98b0f87ece8a2a3c3807c3a0bef  x86_64-w64-mingw32/lib/crt2.o\n                  180518dfaa1e67576457c9082abf63727757d7a379d1dfe64d4374b09181aef5  x86_64-w64-mingw32/lib/crtbegin.o\n                  26e2692d7df56805ba08d4fbba1c95af6e576531a00f8d6a2f8322a4a3dbac38  x86_64-w64-mingw32/lib/crtend.o\n                  5599d88d71ba5ca539b9ffaad70f00a4627d000583cf1a4b888bab7955d2d899  x86_64-w64-mingw32/lib/libc++.a\n                  581e9b7d3559848246c0a90c5ac3612adfd25ec262373034b49bc7df6eff294f  x86_64-w64-mingw32/lib/libmingw32.a\n                  be99c19b66d108df9c6b8b159179a18e1a65f444deffbd7d4c87bfa034275720  x86_64-w64-mingw32/lib/libmingwex.a\n                  e5c4d7ef42a27cd733320f8a445d47d94cb9560989dc8be19deb5281915280c7  x86_64-w64-mingw32/lib/libmsvcrt.a\n                  cf06923dc2077befbde6e51c62acf972b5e6604a8a050bb521c0222ed4af562a  x86_64-w64-mingw32/lib/libunwind.a\n                  26c68a75e0de54f5b6f534b058afecbd148310e5c5f67cb4f8af549d816a9360  lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a\n  imported DLLs      34, all Windows' own: ...\n  PE timestamp       0 (lld --no-insert-timestamp)",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/windows/tornect-0.1.0-windows-x86_64/BUILD-INFO.txt"
+    },
+    {
+     "step": "Step 3: the files' SHA-256 against BUILD-INFO's 'Files (sha256)' list",
+     "status": "pass",
+     "lines": "Each sha256sum of the unpacked files matches BUILD-INFO's list. Linux: b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9  tornect; 129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711  pt/lyrebird; a2d9fa01fb2c65dcd3899d3dc148e02373f735c3bd3dcdd05d45b99acfbc5cce  polkit/org.tornect.policy. Windows: 01442b19c4571a57bc4bdb1599ed4a9ebe4c68ab9dfed5b6bb15caf6543ef802  tornect.exe; a4db7e0d98079297231b804dee9f530face815bc1127b19636a158eef77a417c  lyrebird.exe. Both zips: 162e18e99741ac95df5d1b61dd1ec442c121a4baf76ab46f770a2fb4c766a38e  README-release.md (cmp: identical)",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-files-licences-grep.txt"
+    },
+    {
+     "step": "Step 3: first lines of both THIRD_PARTY_LICENSES.txt",
+     "status": "pass",
+     "lines": "Third-party licences in Tornect 0.1.0 for Linux x86_64 (x86_64-unknown-linux-gnu)\n  Part 2  the 626 Rust crates from crates.io: 533 linked into tornect, 93 that only\n  Part 3  the licence texts: 389 different texts, each given once, numbered [1] to [389]\nThird-party licences in Tornect 0.1.0 for Windows x86_64 (x86_64-pc-windows-gnullvm)\n  Part 2  the 584 Rust crates from crates.io: 493 linked into tornect.exe, 91 that only\n  Part 3  the licence texts: 361 different texts, each given once, numbered [1] to [361]",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-files-licences-grep.txt"
+    },
+    {
+     "step": "Step 3: unzip -l of both zips against the README's table 'What is in this zip'",
+     "status": "pass",
+     "lines": "Linux (9 files): BUILD-INFO.txt, LICENSE, README-release.md, THIRD_PARTY_LICENSES.txt, THIRD_PARTY_NOTICES.md, polkit/org.tornect.policy, pt/lyrebird, pt/lyrebird.txt, tornect. Windows (8 files): BUILD-INFO.txt, LICENSE, README-release.md, THIRD_PARTY_LICENSES.txt, THIRD_PARTY_NOTICES.md, lyrebird.exe, lyrebird.txt, tornect.exe. The table lists `tornect` (`tornect.exe` on Windows), `pt/lyrebird` (`lyrebird.exe` beside `tornect.exe` on Windows), `pt/lyrebird.txt` (`lyrebird.txt` on Windows), `polkit/org.tornect.policy` (Linux only), `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.txt`, `BUILD-INFO.txt`, `README-release.md`. Every listed file is in each zip and neither zip holds anything else.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-unzip-l.txt"
+    },
+    {
+     "step": "Step 4 Linux: ./tornect --version, id, doctor from the unpacked zip in a fresh home (rel3-smoke-linux-h1); polkit file in zip",
+     "status": "pass",
+     "lines": "$ ./tornect --version\ntornect 0.1.0\nexit 0\n$ ./tornect --home <home> id\nGenerated a new Tornect ID (stored in <home>/state/keys).\nTornect ID : <56-character ID>.onion\nexit 0\n$ ./tornect --home <home> doctor\ntornect 0.1.0 (linux x86_64)\ntor: bridges=Auto last-worked=none lyrebird=<unpacked folder>/smoke/linux/tornect-0.1.0-linux-x86_64/pt/lyrebird extra-bridge-lines=0\ndirect connections: on (local network and internet)\npublic STUN servers: on, 4 in the list, one asked per session\nrouter port mapping: UPnP on, NAT-PMP on, PCP on\nnetwork: private IPv4 present\nexit 0\n-rw-r--r-- 1 <account> <account> 4710 Dec  8  2026 polkit/org.tornect.policy",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step4-linux.txt"
+    },
+    {
+     "step": "Step 4 Wine: tornect.exe --version, id, doctor via wine cmd /v:on /c in %USERPROFILE%\\tornect-rel3-smoke-h1 (no display)",
+     "status": "pass",
+     "lines": "$ env -u DISPLAY -u WAYLAND_DISPLAY wine cmd /v:on /c 'tornect.exe --version & echo exit !ERRORLEVEL!'\ntornect 0.1.0\nexit 0\n$ ... 'tornect.exe --home %USERPROFILE%\\tornect-rel3-smoke-h1 id & echo exit !ERRORLEVEL!'\nGenerated a new Tornect ID (stored in %USERPROFILE%\\tornect-rel3-smoke-h1\\state\\keys).\nTornect ID : <56-character ID>.onion\nexit 0\n$ ... 'tornect.exe --home %USERPROFILE%\\tornect-rel3-smoke-h1 doctor & echo exit !ERRORLEVEL!'\ntornect 0.1.0 (windows x86_64)\ncapture: gdi (GDI and SendInput)\ntor: bridges=Auto last-worked=none lyrebird=Z:\\<unpacked folder>\\tornect-0.1.0-windows-x86_64\\lyrebird.exe extra-bridge-lines=0\ndirect connections: on (local network and internet)\npublic STUN servers: on, 4 in the list, one asked per session\nrouter port mapping: UPnP on, NAT-PMP on, PCP on\nnetwork: private IPv4 present\nexit 0",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step4-wine.txt"
+    },
+    {
+     "step": "Step 4 Wine: --home outside the profile folder must be refused, saying why",
+     "status": "pass",
+     "lines": "$ ... 'tornect.exe --home Z:\\...\\target\\tornect-test\\rel3-smoke-wine-outside id & echo exit !ERRORLEVEL!'\nError: Z:\\...\\rel3-smoke-wine-outside is not inside your user folder (%USERPROFILE%): on Windows, Tornect gives a `--home` or `TORNECT_HOME` directory no private permissions of its own yet, so it takes one only inside your user folder, whose permissions keep other accounts out, and start at login serves the default Tornect directories only (review finding E2-2); use a directory inside your user folder, or none\nexit 1\n(the folder was not created: ls: cannot access ... No such file or directory)\nA second refusal, with C:\\rel3-smoke-outside doctor, printed the same Error text and exit 1, and no folder was created.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step4-wine-outside.txt"
+    },
+    {
+     "step": "Markers: grep '@@' in the zipped README-release.md; @@TODO-GROUPS@@ in the notes template",
+     "status": "pass",
+     "lines": "$ grep -n \"@@\" linux README-release.md\ngrep exit 1\n$ grep -n \"@@\" windows README-release.md\ngrep exit 1\n$ grep -n \"@@TODO-GROUPS@@\" packaging/release/NOTES-v0.1.0-slice.3.md\ngrep exit 1\n(The template's checklist comment, line 18, has the plain words \"no TODO-GROUPS comment in this file\", without @@, so it is not a marker. The template still has its intended @@ markers, which step 4a fills.)",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-files-licences-grep.txt"
+    },
+    {
+     "step": "End checks: no process left running; git status --short",
+     "status": "pass",
+     "lines": "$ pgrep -af \"rel3-smoke|live-s3-evidence/smoke\"\n(nothing)\n$ git -C /home/mx/Tornect status --short\n(nothing)\n(exit 0)",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/final-check.txt"
+    }
+   ],
+   "marker_text": "@@SMOKE_LINUX@@\nRun on the build VM (Ubuntu 26.04.1, GNOME 50 on Wayland) on 2026-12-08 at 22:49 UTC with the release's own binary from the unpacked Linux zip, in a fresh home: `./tornect --version` printed `tornect 0.1.0` (exit 0); `./tornect --home <home> id` printed `Tornect ID : <56-character ID>.onion` (exit 0); `./tornect --home <home> doctor` printed `tor: bridges=Auto last-worked=none lyrebird=<unpacked folder>/pt/lyrebird extra-bridge-lines=0`; `direct connections: on (local network and internet)`; `public STUN servers: on, 4 in the list, one asked per session`; `router port mapping: UPnP on, NAT-PMP on, PCP on`; `network: private IPv4 present` (exit 0). The tor: line names the zip's own pt/lyrebird, and the zip holds `polkit/org.tornect.policy`. Passed.\n@@SMOKE_WINE@@\nUnder Wine 10.0 on the build VM, 2026-12-08 22:49 UTC (Wine is not Windows: it shows only that tornect.exe starts, its imports resolve and it takes the bundled lyrebird.exe; no Windows machine ran this), from the unpacked Windows zip through `wine cmd /v:on /c`, home `%USERPROFILE%\\tornect-rel3-smoke-h1`: `--version` printed `tornect 0.1.0`; `exit 0`; `id` printed `Tornect ID : <56-character ID>.onion`; `exit 0`; `doctor` printed `tor: bridges=Auto last-worked=none lyrebird=<unpacked folder>\\lyrebird.exe extra-bridge-lines=0`; `direct connections: on (local network and internet)`; `public STUN servers: on, 4 in the list, one asked per session`; `router port mapping: UPnP on, NAT-PMP on, PCP on`; `network: private IPv4 present`; `exit 0`. A home outside the profile folder was refused, saying why: `Error: <folder> is not inside your user folder (%USERPROFILE%) ...`; `exit 1`. Passed.",
+   "values": [
+    {
+     "name": "@@COMMIT@@",
+     "value": "c3370f834b405f3ff87a591dc768b4cefe85a91b"
+    },
+    {
+     "name": "@@SIZE_LINUX@@",
+     "value": "31807509"
+    },
+    {
+     "name": "@@SIZE_WINDOWS@@",
+     "value": "27921547"
+    },
+    {
+     "name": "@@SHA256_LINUX@@",
+     "value": "f06337c317768dc5ff401c98565de6b48dce8d35ac72f79fc10f34daf751a25d"
+    },
+    {
+     "name": "@@SHA256_WINDOWS@@",
+     "value": "d32c6b55b9dc439274dc133b3afa653909257d74393089d9c5cb51d3552e0d4c"
+    },
+    {
+     "name": "@@NEWEST_VERSIONS_LINUX@@",
+     "value": "  newest versions    GLIBC_2.43, GLIBCXX_3.4 and CXXABI_1.3.9: it needs a glibc and a libstdc++ that have them"
+    },
+    {
+     "name": "@@ADVISORY_DB_LINE@@",
+     "value": "  advisories    RustSec advisory-db 35cac1c5054654c38bccc4e77818412dd03f1f3d, committed 2026-12-08 11:47:55 UTC, 0 days before the source commit"
+    },
+    {
+     "name": "@@IGNORED_ADVISORIES@@",
+     "value": "RUSTSEC-2023-0071: direct dep of tor-llcrypto/tor-key-forge; Tornect only verifies RSA signatures (public key), never performs the private-key operations Marvin needs\nRUSTSEC-2024-0436: proc-macro helper used at build time by transitive dependencies; no runtime exposure\nRUSTSEC-2026-0192: reached only by winit's GNOME title-bar drawing of a local system font; no peer input\nRUSTSEC-2026-0387: crypto-bigint 0.5 is reached only through elliptic-curve 0.13 under opaque-ke/voprf; with the ristretto255 suite no crypto-bigint code is called or linked\nRUSTSEC-2026-0620: curve25519-dalek 4.1.3, reached only through opaque-ke/voprf: its AVX-512 backend needs a nightly rustc; the gate and release builds are stable (refused by xtask otherwise); the 5.x copy (Tornect's keys and Arti) is patched (5.1.0) and 5.0.x is banned\nRUSTSEC-2026-0542: informational: humantime is unmaintained, required by arti-client 0.49 and its tor-* crates (directly and through humantime-serde); Tornect's own code does not use it; no vulnerability"
+    },
+    {
+     "name": "dist log: advisory check line (line 19160, exactly)",
+     "value": "    advisory check (for the release notes): RustSec advisory-db 35cac1c5054654c38bccc4e77818412dd03f1f3d, committed 2026-12-08 11:47:55 UTC, 0 days before the source commit"
+    },
+    {
+     "name": "dist log: ignored lines (lines 19161-19166, exactly)",
+     "value": "    ignored by deny.toml (for the release notes): RUSTSEC-2023-0071: direct dep of tor-llcrypto/tor-key-forge; Tornect only verifies RSA signatures (public key), never performs the private-key operations Marvin needs\n    ignored by deny.toml (for the release notes): RUSTSEC-2024-0436: proc-macro helper used at build time by transitive dependencies; no runtime exposure\n    ignored by deny.toml (for the release notes): RUSTSEC-2026-0192: reached only by winit's GNOME title-bar drawing of a local system font; no peer input\n    ignored by deny.toml (for the release notes): RUSTSEC-2026-0387: crypto-bigint 0.5 is reached only through elliptic-curve 0.13 under opaque-ke/voprf; with the ristretto255 suite no crypto-bigint code is called or linked\n    ignored by deny.toml (for the release notes): RUSTSEC-2026-0620: curve25519-dalek 4.1.3, reached only through opaque-ke/voprf: its AVX-512 backend needs a nightly rustc; the gate and release builds are stable (refused by xtask otherwise); the 5.x copy (Tornect's keys and Arti) is patched (5.1.0) and 5.0.x is banned\n    ignored by deny.toml (for the release notes): RUSTSEC-2026-0542: informational: humantime is unmaintained, required by arti-client 0.49 and its tor-* crates (directly and through humantime-serde); Tornect's own code does not use it; no vulnerability"
+    },
+    {
+     "name": "allow-old-advisory-db used",
+     "value": "no: the dist log has no 'allow-old-advisory-db' (grep in /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step3-dist-log-lines.txt)"
+    },
+    {
+     "name": "git status --short at the end",
+     "value": "(printed nothing; exit 0) at 2026-12-08 22:49:57 UTC"
+    }
+   ],
+   "addresses_in_transcripts": "No transcript holds an IPv4 address, an IPv6 address or this machine's host name. For each of step3-checksums.txt, step3-dist-log-lines.txt, step3-files-licences-grep.txt, step3-unzip-l.txt, step4-linux.txt, step4-wine.txt and step4-wine-outside.txt under /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/, I ran grep -cE '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b' (IPv4): 0 in every file. I ran grep -ciE '\\b([0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}\\b|::[0-9a-f]{1,4}' (IPv6): the only hits are the HH:MM:SS times in the `date -u` lines. I ran grep -ciF \"$(hostname)\": 0 in every file. The doctor output says only `network: private IPv4 present`. The transcripts do contain the build account's user name inside folder paths (the Linux home path, and C:\\users\\<account> under Wine); the lines above replace those paths with <home>, <unpacked folder> and %USERPROFILE%.",
+   "left_running": "(empty) pgrep -af \"rel3-smoke|live-s3-evidence/smoke\" printed nothing at 2026-12-08 22:49:57 UTC (/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/final-check.txt). These steps start no long-running process, and no wineserver of mine was left either.",
+   "not_done": [
+    "No real Windows machine was used: the Windows smoke test ran only under Wine 10.0, which is not Windows.",
+    "I wrote no separate logs under /home/mx/Tornect/target/tmp/logs/rel3-smoke-*.log: every step is a short command, and its full transcript is in /home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/.",
+    "This task had no live Tor or STUN step. doctor does not touch the network, so nothing here talked to Tor or STUN."
+   ]
+  },
+  "check:stun": {
+   "summary": "The live STUN test ran once through the build wrapper on release commit c3370f83, from 22:48:26 to 22:52:41 UTC on 2026-12-08. The test binary had to be built first, which took 4 min 14 s. It passed: the refresh round resolved 4 of 4 names in 101 ms, all four default servers answered `srflx` with requests 1 and errors 0, and the run ended `test result: ok. 1 passed`. The lines it printed contain no addresses, so nothing had to be replaced with \"<address>\". Nothing failed or was retried, and `git status --short` printed nothing at the end.",
+   "steps": [
+    {
+     "step": "Read the ledger row (grep -n \"Step B12: the live STUN check\" docs/VERIFICATION.md)",
+     "status": "pass",
+     "lines": "Row at line 2095: `| Step B12: the live STUN check (design §12.5 Phase B, §13 row 15, §5.4; crates/tornect-net/tests/live_stun.rs; ab3bea07) | VERIFIED (build) 2026-10-28 ...; the run VERIFIED 2026-10-31 on the dev VM (four srflx, below) |` (its form: the refresh-round line, then four `live_stun: <entry> srflx (...)` lines, then `test result: ok. 1 passed`)",
+     "transcript": "/home/mx/Tornect/docs/VERIFICATION.md"
+    },
+    {
+     "step": "cd /home/mx/Tornect && target/tools/cg test -p tornect-net --test live_stun -- --ignored --nocapture (commit c3370f83, 2026-12-08 22:48:26 to 22:52:41 UTC, exit 0)",
+     "status": "pass",
+     "lines": "    Finished `test` profile [optimized + debuginfo] target(s) in 4m 14s\n     Running tests/live_stun.rs (target/debug/deps/live_stun-7d9a7f7dd7fcecf9)\nrunning 1 test\nlive_stun: the refresh round resolved 4 of 4 names in 101 ms\nlive_stun: stun.cloudflare.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)\nlive_stun: stun.l.google.com:19302 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)\nlive_stun: global.stun.twilio.com:3478 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)\nlive_stun: stun.nextcloud.com:443 srflx (name resolved; resolves 1, unresolved 0, requests 1, errors 0, refused 0, ignored 0)\ntest every_default_stun_server_answers_a_bare_binding_request ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-stun-live.log (copy: /home/mx/Tornect/target/tornect-test/live-s3-evidence/stun/rel3-stun-live.log)"
+    },
+    {
+     "step": "Search the log for IPv4 or IPv6 addresses and this machine's host name",
+     "status": "pass",
+     "lines": "IPv4 pattern outside the Compiling lines: no match (rc=1). IPv6 pattern: matched only the two `date -u` time stamps (`10:48:26`, `10:52:41`), which are not addresses. Host name: no match (rc=1).",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-stun-live.log"
+    },
+    {
+     "step": "git -C /home/mx/Tornect status --short at the end",
+     "status": "pass",
+     "lines": "(printed nothing)",
+     "transcript": "none (run in this session's shell at 22:52:51 UTC)"
+    }
+   ],
+   "marker_text": "Run on the release commit c3370f83 on 2026-12-08 at 22:52 UTC on the dev VM with `cargo test -p tornect-net --test live_stun -- --ignored --nocapture`: PASSED. `live_stun: the refresh round resolved 4 of 4 names in 101 ms`; `live_stun: stun.cloudflare.com:3478 srflx (... requests 1, errors 0 ...)`; `live_stun: stun.l.google.com:19302 srflx (... requests 1, errors 0 ...)`; `live_stun: global.stun.twilio.com:3478 srflx (... requests 1, errors 0 ...)`; `live_stun: stun.nextcloud.com:443 srflx (... requests 1, errors 0 ...)`; `test result: ok. 1 passed; 0 failed`. The lines show no address.",
+   "values": [
+    {
+     "name": "@@LIVE_STUN@@",
+     "value": "Run on the release commit c3370f83 on 2026-12-08 at 22:52 UTC on the dev VM with `cargo test -p tornect-net --test live_stun -- --ignored --nocapture`: PASSED. `live_stun: the refresh round resolved 4 of 4 names in 101 ms`; `live_stun: stun.cloudflare.com:3478 srflx (... requests 1, errors 0 ...)`; `live_stun: stun.l.google.com:19302 srflx (... requests 1, errors 0 ...)`; `live_stun: global.stun.twilio.com:3478 srflx (... requests 1, errors 0 ...)`; `live_stun: stun.nextcloud.com:443 srflx (... requests 1, errors 0 ...)`; `test result: ok. 1 passed; 0 failed`. The lines show no address."
+    },
+    {
+     "name": "commit",
+     "value": "c3370f834b405f3ff87a591dc768b4cefe85a91b"
+    },
+    {
+     "name": "run window (UTC)",
+     "value": "2026-12-08 22:48:26 to 22:52:41 (build 4m 14s, test finished in 0.38s)"
+    },
+    {
+     "name": "git status --short at finish",
+     "value": "(empty)"
+    }
+   ],
+   "addresses_in_transcripts": "None found. The live_stun lines print no address or port, so \"<address>\" was not needed anywhere. In /home/mx/Tornect/target/tmp/logs/rel3-stun-live.log (and its copy in /home/mx/Tornect/target/tornect-test/live-s3-evidence/stun/): no IPv4 address (grep -nE '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b' with the Compiling lines left out gave rc=1). No IPv6 address (grep -nEi '([0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}' matched only the two date -u time stamps). No host name (grep -n -F \"$(hostname)\" gave rc=1).",
+   "left_running": "",
+   "not_done": [
+    "No Tornect home and no unpacked zip were used, because this task runs only the cargo test. The folder /home/mx/Tornect/target/tornect-test/live-s3-evidence/stun/ holds only a copy of the log.",
+    "The final pgrep -f on the home pattern matched only its own shell, so the empty left_running value comes from a process check that leaves its own grep out: ps -eo pid,args | grep -E '[r]el3-stun|[l]ive_stun-' printed nothing (rc=1)."
+   ]
+  },
+  "check:b11": {
+   "summary": "Between 22:48 and 23:09 UTC on 2026-12-08 I ran part (1) of the review of step B11 with the release's own Linux binary from my copy of the zip (`tornect` SHA-256 b44cb35b…, BUILD-INFO commit c3370f83), each run under strace. Passed: on plain Tor, the host and the connect each looked up a STUN name only after `tor: ready (via direct Tor)`, 6 lines each and the first 19 ms and 21 ms after it. Through obfs4, both host traces had no STUN name and no port-53 syscall. Failed: the obfs4 host reached `tor: ready (via obfs4 bridges)` but printed no REACHABLE in 300 s, also not on the retry ten minutes later in a second fresh home. The connect from the obfs4 home fell back to Snowflake, and its trace holds 62 `\\4stun` lines and 168 port-53 syscalls, all from lyrebird's Snowflake client and none naming Tornect's four servers, so the check fails as written. The window panicked at start under xvfb-run (`Library libxkbcommon-x11.so could not be loaded.`), so its first-run question never appeared. Part (2), background mode, was not performed (decision M1-123).",
+   "steps": [
+    {
+     "step": "0. Setup: copy and check the Linux zip, unpack it into my own folder, read BUILD-INFO",
+     "status": "pass",
+     "lines": "(date -u: Tue Dec  8 10:48:37 PM UTC 2026) `sha256sum -c SHA256SUMS --ignore-missing` on the copy: `tornect-0.1.0-linux-x86_64.zip: OK`. BUILD-INFO.txt: `  commit        c3370f834b405f3ff87a591dc768b4cefe85a91b` and `  b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9  tornect`. `sha256sum` of the unpacked tornect: `b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9`. `./tornect --version`: `tornect 0.1.0`.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/zip/tornect-0.1.0-linux-x86_64/BUILD-INFO.txt"
+    },
+    {
+     "step": "1a. obfs4 home rel3-b11-obfs4: `config init` (config.toml line 31 is `bridges = \"auto\"`), `printf obfs4 > state/tor-transport`, then `tornect doctor`",
+     "status": "pass",
+     "lines": "(date -u: Tue Dec  8 10:48:56 PM UTC 2026) The paths are replaced here with <the zip's> and <home>; the transcript holds the real ones:\ntor: bridges=Auto last-worked=obfs4 lyrebird=<the zip's>/pt/lyrebird extra-bridge-lines=0\ndirect connections: off while Tor uses a bridge (network.direct_with_bridges to override)\n  an earlier start needed a bridge, so Tor tries obfs4 bridges first and direct Tor last; if this network does not block Tor, `tornect --bridges off tor-check` checks direct Tor (the network can see that attempt) and, if it works, forgets the bridge\npublic STUN servers: off\nrouter port mapping: UPnP off, NAT-PMP off, PCP off\nnetwork: private IPv4 present\nThe retry home rel3-b11-obfs4b, set up the same way at 22:55:04 UTC, printed the same tor: and direct connections: lines and the same lines under them.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/doctor-obfs4.txt (retry home: /home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/doctor-obfs4b.txt)"
+    },
+    {
+     "step": "1b. obfs4 `tornect host` for 300 s under `strace -f -tt -s 256 -e trace=network,write` (22:49:18 to 22:54:19 UTC): which rung it used, REACHABLE, STUN names, port 53",
+     "status": "fail",
+     "lines": "tor: connecting via obfs4 bridges (1/3)...\ntor: ready (via obfs4 bridges)\npublishing onion service (PoW defense on; reachable after descriptor upload, typically ~10 s past bootstrap, up to 2 min on a cold start)...\nonion service: Shutdown\nonion service: Bootstrapping\nThen repeated Arti warnings: `WARN tor_circmgr::hspool: Too many preemptive onion service circuits failed; waiting a while.` and `Attempt 1: Unable to select a guard relay: No usable guards. Rejected 1/7 as down, then 0/6 as pending, then 6/6 as unsuitable to purpose, then 0/0 with filter.`\nREACHABLE never came. Ctrl-C at 300 s, and ptydrive printed `[ptydrive: the command ended with status 0]`.\nTrace (local times, UTC minus 5 h): line 3002 `1544116 17:50:26.093796 write(2, \"tor: ready (via \", 16) = 16` (22:50:26 UTC, 68 s after the start). Rung: obfs4 bridges, the first of three (`(1/3)`), so the remembered transport put the bridge first. The trace has 6015 lines; DNS label `\\4stun`: 0, any of the four names: 0, `htons(53)`: 0, case-insensitive `stun`: 0, EHOSTUNREACH: 0.\nRETRY (22:54:19 UTC plus ten minutes, in a second fresh home rel3-b11-obfs4b set up the same way, 23:04:22 to 23:09:23 UTC): `tor: connecting via obfs4 bridges (1/3)...`, `tor: ready (via obfs4 bridges)` (trace line 2621, 18:04:49.420187 local = 23:04:49 UTC), `onion service: Shutdown`, `onion service: Bootstrapping`, the same `Too many preemptive onion service circuits failed; waiting a while.` warnings and `Rejected 0/7 as down, then 0/7 as pending, then 7/7 as unsuitable to purpose`. No REACHABLE in 300 s. Its trace has 5408 lines; STUN name: 0, port 53: 0.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/host-obfs4.pty.log and host-obfs4.strace; retry: host-obfs4b.pty.log and host-obfs4b.strace (same folder)"
+    },
+    {
+     "step": "2. `tornect connect <the obfs4 host's ID>` from the same home (rel3-b11-obfs4), under strace, after the host stopped (22:54:42 to 22:56:50 UTC; it ended by itself before 240 s)",
+     "status": "fail",
+     "lines": "tor: connecting via obfs4 bridges (1/3)...\ntor: bootstrap  93% - stuck: Our internet connection seems filtered (our internet connection seems to be filtered)\ntor: obfs4 bridges did not work: no bootstrap progress for 60 s (Our internet connection seems filtered (our internet connection seems to be filtered))\ntor: connecting via Snowflake (2/3)...\ntor: ready (via Snowflake)\nError: The host is offline or has not finished publishing its Tornect ID. On the host, run `tornect host` and wait for REACHABLE (in the window: \"Reachable over Tor\"), then retry; a host that made a new ID is not found under its old one.\nCaused by:\n    host is offline (no onion-service descriptor found for that Tornect ID)\n[ptydrive: the command ended with status 1]\nTrace: 6205 lines; `tor: ready (via ` at line 4423 (17:56:31.559258 local = 22:56:31 UTC). None of Tornect's four names in either form (0 for `stun.cloudflare.com`, `stun.l.google.com`, `global.stun.twilio.com`, `stun.nextcloud.com` and their DNS-label forms). There are 62 lines with the DNS label `\\4stun` and 168 lines with `htons(53)`, all between 17:56:10 and 17:56:24 local, before `tor: ready`. Every one comes from a thread of PID 1548267. That PID is lyrebird's Snowflake client: thread 1548271 wrote `write(1, \"CMETHOD snowflake socks5 127.0.0.1:43425\\n\", 41)`, its netlink replies carry `nlmsg_pid=1548267`, a `SIGURG ... si_pid=1548267` line is there, and all those threads exited together at 17:56:50.213. The names it looked up are Snowflake's own STUN servers: stun.mixvoip.com (13), stun.uls.co.za (12), stun.epygi.com (9), stun.fitauto.ru (9), stun.voipgate.com (6), stun.m-online.net (4), stun.telnyx.com (3). Tornect itself looked up no STUN name. The trace still fails the check as written ('no STUN name, the DNS label \\4stun'), and this connect went through Snowflake, not obfs4.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/connect-obfs4.pty.log and connect-obfs4.strace"
+    },
+    {
+     "step": "3a. Plain Tor: fresh home rel3-b11-plain, `tornect host` for 300 s under strace (22:49:18 to 22:54:19 UTC)",
+     "status": "pass",
+     "lines": "tor: connecting via direct Tor (1/3)...\ntor: ready (via direct Tor)\nNOTICE direct connections are on: a computer you accept learns this computer's IP address (set network.paranoid = true to relay every session through Tor)\nREACHABLE\nonion service reachable (Running); waiting for pings\nTrace (2200 lines): `tor: ready (via ` at line 1223: `1544118 17:49:45.828519 write(2, \"tor: ready (via \", 16) = 16`, then line 1224 `write(2, \"direct Tor\", 10)` (22:49:45 UTC, 27 s after the start). No STUN name and no port-53 line before line 1223. 6 lines with a STUN name after it: 1243, 1244, 1246 (stun.l.google.com) and 1263, 1264, 1265 (stun.nextcloud.com). The first is line 1243, `1544822 17:49:45.847260 sendmmsg(25, ... \\4stun\\1l\\6google\\3com ...`, 18.7 ms after line 1223; the resolver connect to port 53 at line 1242 is 17.9 ms after it. Port-53 lines: 6, all after line 1223. REACHABLE at trace line 1727 (17:49:53.176083 local = 22:49:53 UTC). Case-insensitive `stun`: 6, EHOSTUNREACH: 0.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/host-plain.pty.log and host-plain.strace"
+    },
+    {
+     "step": "3b. Plain Tor: fresh home rel3-b11-plainc, `tornect connect <ID of the plain host, then down>` under strace (22:54:42 to 22:56:08 UTC; it ended by itself before 240 s)",
+     "status": "pass",
+     "lines": "tor: connecting via direct Tor (1/3)...\ntor: ready (via direct Tor)\nconnecting to <56-character ID>.onion (rendezvous usually takes 5-30 s, up to 60 s)...\nError: could not reach the host over Tor: tor: Onion Service not reachable (due to service, or Tor network, behaviour): Failed to obtain hidden service circuit to […]3id.onion: Failed to obtain hidden service circuit to […]3id.onion: Unable to connect to hidden service using any Rendezvous Point / Introduction Point: Tried to make circuit to hidden service 6 times, but all attempts failed\n[ptydrive: the command ended with status 1]\nTrace (1794 lines): `tor: ready (via ` at line 1119: `1547737 17:55:08.652672 write(2, \"tor: ready (via \", 16) = 16` (22:55:08 UTC). No STUN name and no port-53 line before it. 6 STUN-name lines after it: 1139, 1140, 1141 (stun.cloudflare.com) and 1156, 1157, 1158 (global.stun.twilio.com). The first is line 1139, `1547924 17:55:08.674067 sendmmsg(21, ... \\4stun\\ncloudflare\\3com ...`, 21.4 ms after line 1119. Port-53 lines: 6, all after it.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/connect-plain.pty.log and connect-plain.strace"
+    },
+    {
+     "step": "4. The window: fresh home rel3-b11-window, `xvfb-run -a env -u WAYLAND_DISPLAY strace ... tornect --home <home>` (no subcommand), planned for 200 s with the first-run question up",
+     "status": "fail",
+     "lines": "2026-12-08T22:49:19.336846Z  WARN winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; Xft options won't reload automatically\n2026-12-08T22:49:19.461857Z ERROR tornect::start_error: panicked at /cargo/registry/src/index.crates.io-1949cf8c6b5b557f/xkbcommon-dl-0.4.2/src/x11.rs:59:28: Library libxkbcommon-x11.so could not be loaded.\nthread 'main' (1544165) panicked at /cargo/registry/src/index.crates.io-1949cf8c6b5b557f/xkbcommon-dl-0.4.2/src/x11.rs:59:28:\nLibrary libxkbcommon-x11.so could not be loaded.\nexit 101\nIt started at 22:49:18 UTC and ended at 22:49:19 UTC. The first-run question never appeared. The trace has 61 lines (only an X11 socket connect, `connect(4, {sa_family=AF_UNIX, sun_path=@\"/tmp/.X11-unix/X99\"}, 21) = 0`): no STUN name and no port 53, but the program did not get as far as the check needs. This build VM has `libxkbcommon.so.0` and no libxkbcommon-x11 (`ldconfig -p` lists only `libxkbcommon.so.0`). I did not retry it or work around it, for example on the real Wayland desktop.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b11/window.out.log and window.strace"
+    },
+    {
+     "step": "Part (2) of the row, background mode",
+     "status": "not-run",
+     "lines": "NOT PERFORMED for this release (decision M1-123), as the task says; I did not attempt it.",
+     "transcript": "none"
+    },
+    {
+     "step": "Cleanup: processes and git status",
+     "status": "pass",
+     "lines": "`pgrep -af '[r]el3-b11'` printed nothing (rc=1) at Tue Dec  8 11:09:31 PM UTC 2026. `git -C /home/mx/Tornect status --short` printed nothing (rc=0).",
+     "transcript": "none (command output in this session)"
+    }
+   ],
+   "marker_text": "Review of step B11 part (1) with the release's Linux binary, 2026-12-08, 22:48-23:09 UTC. Through obfs4 (fresh home, `bridges = \"auto\"`, `state/tor-transport` holding `obfs4`; `doctor`: `tor: bridges=Auto last-worked=obfs4 lyrebird=<the zip's>/pt/lyrebird extra-bridge-lines=0`; `direct connections: off while Tor uses a bridge (network.direct_with_bridges to override)`), `tornect host`: `tor: connecting via obfs4 bridges (1/3)...`; `tor: ready (via obfs4 bridges)`, no STUN name and no syscall to port 53 in the trace, but no `REACHABLE` in 300 s (FAILED; Arti: `Too many preemptive onion service circuits failed; ...`), nor on the retry ten minutes later. `connect` from that home, host down: obfs4 stalled, `tor: ready (via Snowflake)`, `Error: The host is offline or has not finished publishing its Tornect ID. ...`; none of Tornect's four STUN names, but 62 lines with the label `\\4stun` from lyrebird's Snowflake client (its own STUN servers, before Tor): FAILED as written. Plain Tor: host `tor: ready (via direct Tor)` at trace line 1223, no STUN name before, 6 lines after (first after 19 ms), `REACHABLE`; connect to a down host: line 1119, none before, 6 after (21 ms). The window FAILED: `Library libxkbcommon-x11.so could not be loaded.` Part (2): NOT PERFORMED (decision M1-123).",
+   "values": [
+    {
+     "name": "tornect SHA-256 (unpacked from the copied Linux zip)",
+     "value": "b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9"
+    },
+    {
+     "name": "BUILD-INFO commit",
+     "value": "c3370f834b405f3ff87a591dc768b4cefe85a91b"
+    },
+    {
+     "name": "obfs4 host: tor: ready line, rung",
+     "value": "`tor: ready (via obfs4 bridges)` after `tor: connecting via obfs4 bridges (1/3)...`: the first rung was obfs4 (both runs)"
+    },
+    {
+     "name": "obfs4 host REACHABLE",
+     "value": "not within 300 s (22:49:18-22:54:19 UTC); not on the retry either (23:04:22-23:09:23 UTC)"
+    },
+    {
+     "name": "plain host: line of tor: ready in trace",
+     "value": "1223 (host-plain.strace); first STUN-name line 1243, 18.7 ms later; 6 STUN-name lines in all, all after it"
+    },
+    {
+     "name": "plain connect: line of tor: ready in trace",
+     "value": "1119 (connect-plain.strace); first STUN-name line 1139, 21.4 ms later; 6 STUN-name lines in all, all after it"
+    },
+    {
+     "name": "obfs4-home connect: STUN lines",
+     "value": "62 lines with \\4stun and 168 with htons(53), all from lyrebird's Snowflake client (PID 1548267), none naming Tornect's four servers; the connect fell back to Snowflake (2/3)"
+    },
+    {
+     "name": "window trace",
+     "value": "61 lines, no STUN name and no port 53, but the program panicked within about 1 s (libxkbcommon-x11.so missing); the first-run question never appeared"
+    },
+    {
+     "name": "pairing codes",
+     "value": "none: no connect reached a host (both hosts were down by design), so no pairing ran"
+    },
+    {
+     "name": "date -u at finish",
+     "value": "Tue Dec  8 11:10:02 PM UTC 2026"
+    },
+    {
+     "name": "git status --short at finish",
+     "value": "(empty)"
+    }
+   ],
+   "addresses_in_transcripts": "The host name is in no transcript: `grep -ci \"$(hostname)\"` gave 0 for every file. IPv4: none in any pty transcript, doctor output or log under target/tmp/logs/rel3-b11-*.log, apart from host-obfs4.pty.log, which holds one partly redacted bridge address (`146.x.x.x:22`, first octet only, in an Arti warning). The strace files hold IPv4 addresses (the resolver, relays, bridges, DNS answers): host-obfs4.strace 363 matching lines, host-obfs4b.strace 317, host-plain.strace 23, connect-obfs4.strace 1758, connect-plain.strace 17. They also hold IPv6 addresses (`AF_INET6` lines with `inet_pton`): host-obfs4 2, host-obfs4b 2, host-plain 4, connect-obfs4 46, connect-plain 2. window.strace and window.out.log hold none. The DNS answers in the plain traces also hold addresses in binary form. Greps used: `grep -cE '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b'`, `grep -cE '\\b[0-9]{1,3}\\.x\\.x\\.x\\b'`, `grep -c 'AF_INET6, \"'`, `grep -ci \"$(hostname)\"`. Every line quoted above has its addresses replaced by \"<an address>\" or left out.",
+   "left_running": "",
+   "not_done": [
+    "Step 1: the obfs4 host never printed REACHABLE in 300 s; the retry ten minutes later in a second fresh home (rel3-b11-obfs4b) failed the same way. Arti: 'Too many preemptive onion service circuits failed' and 'No usable guards'.",
+    "Step 2: the connect from the obfs4 home did not stay on obfs4 ('obfs4 bridges did not work: no bootstrap progress for 60 s') and fell back to Snowflake. Its trace holds 62 \\4stun lines and 168 port-53 syscalls from lyrebird's Snowflake client, so 'no STUN name in the trace' fails as written. None is one of Tornect's four names. I did not retry this step: the error was the expected one for a stopped host.",
+    "Step 4: the window panicked at start under xvfb-run (Library libxkbcommon-x11.so could not be loaded), and the first-run question never appeared. This VM has no libxkbcommon-x11 runtime library. I did not retry it or work around it.",
+    "Part (2), background mode: NOT PERFORMED (decision M1-123).",
+    "No pairing codes: no session or pairing happened in this task."
+   ]
+  },
+  "check:upgrade": {
+   "summary": "Done 2026-12-08, 22:48 to 23:28 UTC. The published v0.1.0-slice.2 assets passed `sha256sum -c` (both zips OK); its zip names commit 4ea8a8373ad04ad498279678dbb702ae8fc636c1, and its tornect's SHA-256 matches the ledger (fa51e7d6...09628f). The upgrade check FAILED in both of its runs. Run 1: 0 PASS, 0 SKIPPED, 1 FAIL; slice.2's fresh host could not publish (\"could not build circuit to HsDir\"). Run 2, the one allowed retry after a ten-minute wait: 9 PASS, 2 SKIPPED, 8 FAIL. Step 1 and step 3's home checks passed, with pairing code 275 482 on both sides. But every host on the home slice.2 had created (slice.3 in steps 3, 4b and 5b; slice.2 rolled back in 4a) printed no REACHABLE within 300 s, so no session between the two versions ran. Step 6b's FAIL is a defect in the script: its host did print REACHABLE. The eight exit times after Ctrl-C were all 0.35 to 0.42 s, every host REACHABLE first, exit status 0. They were measured during the ten-minute wait between the two runs, not after the check as the task ordered.",
+   "steps": [
+    {
+     "step": "1. Download the published v0.1.0-slice.2 and check it: sha256sum -c, unpack, BUILD-INFO commit, SHA-256 of tornect",
+     "status": "pass",
+     "lines": "tornect-0.1.0-linux-x86_64.zip: OK; tornect-0.1.0-windows-x86_64.zip: OK; BUILD-INFO.txt: `  commit        4ea8a8373ad04ad498279678dbb702ae8fc636c1`; `fa51e7d6cf66967a6f579be90cffc32874b2bb2a71f882bff5ecb0a2eb09628f  .../slice2-unpacked/tornect-0.1.0-linux-x86_64/tornect` (equals the ledger's value). This release's unpacked tornect (from a copy of target/dist's Linux zip, which also passed sha256sum -c): b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9, BUILD-INFO commit c3370f834b405f3ff87a591dc768b4cefe85a91b. Downloaded 22:48:29 UTC.",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/upgrade/step1-transcript.txt"
+    },
+    {
+     "step": "2. upgrade-check.sh, run 1 (UPG3_LOG_FILTER=debug; homes under target/tornect-test/rel3-upgrade-check via UPG3_TEST_DIR), 22:49 to 22:54 UTC, exit 1",
+     "status": "fail",
+     "lines": "upgrade-check run 20261208-174923\nFAIL 1-host-reachable: no REACHABLE in 300 s: 2026-12-08T22:54:02.504159Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: could not build circuit to HsDir attempt=8 can_retry=true | 2026-12-08T22:54:13.480656Z DEBUG tor_circmgr::hspool: launching 2 NAIVE  and 0 GUARDED circuits | 2026-12-08T22:54:13.486677Z DEBUG tor_circmgr::build: Spawning reactor... | 2026-12-08T22:54:14.253006Z DEBUG tor_circmgr::build: Spawning reactor... (log upg3-20261208-174923-s1-host-old.log)\n  [17:54:24] host s1-host-old: ended after Ctrl-C (0)\n== summary\nFAIL 1-host-reachable\n1 failed, 0 skipped, 0 passed; summary log upg3-20261208-174923-summary.log\n\nWhat slice.2's host printed: it bootstrapped Tor (`tor: ready (via direct Tor)` at 22:49:29) and got period 20794's descriptor onto its HSDirs (`reuploading descriptor in 1h 52m time_period=TimePeriod { interval_num: 20794 ...`). It never printed REACHABLE: 23 `failed to upload a hidden service descriptor` lines followed, until Ctrl-C at 22:54:24 (`Ctrl-C: shutting down`, status 0). This is the HsDir pattern of the known outage, so I waited ten minutes (to 23:04:30) and ran the check once more.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-upgrade-check.log (copy: /home/mx/Tornect/target/tornect-test/live-s3-evidence/upgrade/rel3-upgrade-check-run1.copy.log); report /home/mx/Tornect/target/tmp/logs/upg3-20261208-174923-summary.log; host log /home/mx/Tornect/target/tmp/logs/upg3-20261208-174923-s1-host-old.log"
+    },
+    {
+     "step": "2. upgrade-check.sh, run 2 (the one retry), step lines",
+     "status": "fail",
+     "lines": "upgrade-check run 20261208-180439\nPASS 1-old-pair-session-media: paired with codes 275 482 (both sides); session accepted (host answered a); ROUTE tor no-path; PATH - 4001 ms; MEDIA OK pictures=266 units=266 keyframes=1 errors=0 size=1280x720 fps=13.2 kbps=6; host SESSION ROUTE e4e32a2e4cad1711 tor; viewer end ['MEDIA ENDED (by you)', 'SESSION ENDED (by you)']; logs upg3-20261208-180439-s1-viewer-old.log\nSKIPPED 2-unattended: granting needs the OS re-authentication (polkit) that cannot be answered here; exact output: New unattended password: | Repeat it: | Error: re-authentication: re-authentication unavailable: polkit action `org.tornect.grant` is not registered on this host — install org.tornect.policy (polkit/ in the Linux release zip, packaging/polkit/ in the source) into /usr/share/polkit-1/actions/ and restar (0x0100) | This operation increases access, so it needs OS re-authentication (§B.8.6.2). (exit 1, log upg3-20261208-180439-s2-ua-grant-old.log)\nPASS 3-id: H fubu5i5o… (was fubu5i5o…) device ildzdbkf… (was ildzdbkf…) created=False; V mu6bbd42… (was mu6bbd42…) device os2txgol… (was os2txgol…) created=False; logs upg3-20261208-180439-s3-id-h-new.log, upg3-20261208-180439-s3-id-v-new.log\nPASS 3-doctor-h: exit 0; problem lines []; notes []; config: <home H> [ok] config: <home H>/config.toml [present] device_name=\"upg3 host A\" paranoid=false lan_only=false host identity: present device identity: present sessions.log: <home H>/logs/sessions.log (6 records) (...)\nPASS 3-doctor-v: exit 0; problem lines []; notes []; config: <home V> [ok] config: <home V>/config.toml [present] device_name=\"upg3 viewer A\" paranoid=false lan_only=false host identity: present device identity: present sessions.log: <home V>/logs/sessions.log (0 records) (upg3-20261208-180439-s3-doctor-v-new.log)\nPASS 3-devices: NEW `devices --json` on H exit 0, identical to OLD's: True (upg3-20261208-180439-s1-devices-h-old.log, upg3-20261208-180439-s3-devices-h-new.log)\nPASS 3-config-show-h: OLD exit 0, NEW exit 0; effective config differs in 2 line(s): ['-punch_timeout_ms = 4000', '+punch_timeout_ms = 8000'] (upg3-20261208-180439-s3-config-h-old.log, upg3-20261208-180439-s3-config-h-new.log)\nPASS 3-config-show-v: OLD exit 0, NEW exit 0; effective config differs in 2 line(s): ['-punch_timeout_ms = 4000', '+punch_timeout_ms = 8000'] (upg3-20261208-180439-s3-config-v-old.log, upg3-20261208-180439-s3-config-v-new.log)\nPASS 3-unattended-status: NEW `unattended status` on H exit 0: Unattended access: OFF | Keystore: file | No device can connect without asking. (upg3-20261208-180439-s3-ua-status-new.log)\nFAIL 3-host-reachable: no REACHABLE in 300 s: 2026-12-08T23:10:40.792885Z  WARN tor_hsservice::publish::reactor: The peer says our HS descriptor upload request was invalid. This is a bug (maybe theirs; maybe ours): error: descriptor upload request failed: HTTP status code 400: \"Invalid HS descriptor. Rejected.\": Request failed from [scrubbed] via Circ 1.51: HTTP status code 400: \"Invalid HS descriptor. Rejected.\" | 2026-12-08T23:10:40.794738Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: descriptor upload request failed: HTTP status code 400: \"Invalid HS descriptor. Rejected.\" attempt=17 can_retry=true | 2026-12-08T23:10:42.494209Z DEBUG tor_hsservice::...\nFAIL 3-error-search: 50 parse/store/keystore/identity line(s) in 9 log(s)\nFAIL 4b-old-viewer-new-host: NEW host not reachable: no REACHABLE in 300 s: 2026-12-08T23:14:06.774573Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: could not build circuit to HsDir attempt=15 can_retry=true | 2026-12-08T23:14:10.679952Z DEBUG tor_circmgr::hspool: launching 1 NAIVE  and 0 GUARDED circuits | 2026-12-08T23:14:10.689933Z DEBUG tor_circmgr::build: Spawning reactor... | 2026-12-08T23:15:43.878699Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: could not build circuit to HsDir attempt=16 can_retry=true\nFAIL 6a-fresh-old-viewer-pairs-new-host: NEW host not reachable\nFAIL 5a-new-host-ends-new-viewer: NEW host not reachable\nFAIL 5b-new-host-ends-old-viewer: NEW host not reachable: no REACHABLE in 300 s: 2026-12-08T23:19:22.529082Z DEBUG tor_circmgr::build: Spawning reactor... | 2026-12-08T23:20:17.308596Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: could not build circuit to HsDir attempt=19 can_retry=true | 2026-12-08T23:20:23.250419Z DEBUG tor_circmgr::hspool: launching 1 NAIVE  and 0 GUARDED circuits | 2026-12-08T23:20:23.260470Z DEBUG tor_circmgr::build: Spawning reactor...\n  OLD host H reachable=False after 300 s; OLD host H2 reachable=False after 300 s\nFAIL 4a-new-viewer-old-host: OLD host not reachable: no REACHABLE in 300 s: 2026-12-08T23:23:44.319176Z DEBUG tor_circmgr::build: Spawning reactor... | 2026-12-08T23:24:18.871970Z DEBUG tor_hsservice::publish::backoff: failed to upload a hidden service descriptor: could not build circuit to HsDir attempt=13 can_retry=true | 2026-12-08T23:24:44.859808Z DEBUG tor_circmgr::hspool: launching 1 NAIVE  and 0 GUARDED circuits | 2026-12-08T23:24:44.868295Z DEBUG tor_circmgr::build: Spawning reactor...\nFAIL 6b-fresh-new-viewer-pairs-old-host: OLD host not reachable: no REACHABLE in 300 s: 2026-12-08T23:25:05.852978Z DEBUG tor_circmgr: Launching a circuit to test build times. | 2026-12-08T23:25:05.870949Z DEBUG tor_circmgr::build: Spawning reactor... | 2026-12-08T23:25:25.523323Z DEBUG tor_proto::channel::reactor: Reactor stopped error=IO error on channel with peer channel_id=UniqId(0) | 2026-12-08T23:25:34.201201Z DEBUG tor_proto::channel::reactor: Reactor stopped channel_id=UniqId(1)\nPASS log-chain-H: H sessions.log: 6 records, 5 links match the previous line's sha256, broken at lines none\nSKIPPED log-chain-V: V sessions.log: no records at any snapshot of this run (no router-port line and no unattended attempt was written), so there is no chain to check\n(I wrote <home H> and <home V> in place of this machine's paths in the two doctor lines; the log holds the full paths.)",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-upgrade-check-run2.log; report /home/mx/Tornect/target/tmp/logs/upg3-20261208-180439-summary.log"
+    },
+    {
+     "step": "2. upgrade-check.sh, run 2, summary and exit status",
+     "status": "fail",
+     "lines": "left-over processes (pgrep -af 'tornect[^ ]* --home [^ ]*/upg3-20261208-180439'): none\nthis machine's host name appears 0 time(s) in this run's logs\n\n== summary\nPASS 1-old-pair-session-media\nSKIPPED 2-unattended\nPASS 3-id\nPASS 3-doctor-h\nPASS 3-doctor-v\nPASS 3-devices\nPASS 3-config-show-h\nPASS 3-config-show-v\nPASS 3-unattended-status\nFAIL 3-host-reachable\nFAIL 3-error-search\nFAIL 4b-old-viewer-new-host\nFAIL 6a-fresh-old-viewer-pairs-new-host\nFAIL 5a-new-host-ends-new-viewer\nFAIL 5b-new-host-ends-old-viewer\nFAIL 4a-new-viewer-old-host\nFAIL 6b-fresh-new-viewer-pairs-old-host\nPASS log-chain-H\nSKIPPED log-chain-V\n8 failed, 2 skipped, 9 passed; summary log upg3-20261208-180439-summary.log\n(exit 1, ended 23:25:50 UTC)",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-upgrade-check-run2.log; /home/mx/Tornect/target/tornect-test/live-s3-evidence/upgrade/upgrade-run2-exit.txt"
+    },
+    {
+     "step": "2. Run 2: step 1's pairing codes in the two programs' own logs",
+     "status": "pass",
+     "lines": "host (slice.2): `code: 275 482   <- must match the code on that device`; viewer (slice.2): `PAIRING: the host now shows a code. It must be exactly 275 482.` and `Did it show 275 482? Type `yes` only if the codes matched (50 s):`; then host `SESSION LIVE e4e32a2e4cad1711`, `SESSION ROUTE e4e32a2e4cad1711 tor`; viewer `MEDIA BOUND 1280x720 (control) quality=balanced fps<=15 kbps=1500 cap=1920x1080`, `ROUTE tor no-path`, `PATH - 4001 ms`",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/upg3-20261208-180439-s1-host-old.log; /home/mx/Tornect/target/tmp/logs/upg3-20261208-180439-s1-viewer-old.log"
+    },
+    {
+     "step": "2. Run 2: why steps 3 to 6 failed, from the hosts' debug logs",
+     "status": "fail",
+     "lines": "Step 3, slice.3's host on home H (created by slice.2 and published by slice.2 at about 23:05): `tor: ready (via direct Tor)`, `Using existing identity for service tornect-fubu5i5o`, the same Tornect ID as under slice.2, then 25 times `WARN tor_hsservice::publish::reactor: The peer says our HS descriptor upload request was invalid. This is a bug (maybe theirs; maybe ours): error: descriptor upload request failed: HTTP status code 400: \"Invalid HS descriptor. Rejected.\"` (first at 23:06:02, last at 23:10:40). Period 20795 still went through: `descriptor uploaded successfully to 8/8 HSDirs ... interval_num: 20795` at 23:06:51; period 20794 never reached 8 of 8; `Ctrl-C: shutting down`, status 0. All 50 hits of 3-error-search are these HTTP 400 lines (25 WARN, 25 DEBUG), all from upg3-20261208-180439-s3-host-new.log. Steps 4b and 5b (slice.3) and 4a (slice.2 rolled back), all on home H: no HTTP 400 lines; each logged `descriptor uploaded successfully to 8/8 HSDirs ... interval_num: 20795` and 15 per-HSDir successes in all, then 29, 39 and 20 lines of `failed to upload a hidden service descriptor: could not build circuit to HsDir`; no REACHABLE. 6a and 5a reuse 4b's host, so they did not run. Step 6b: the fresh slice.2 host on H2 printed `descriptor uploaded successfully to 8/8 HSDirs ... interval_num: 20794`, `onion service status state=Running reachable=true` and `REACHABLE` at 23:21:27, 40 s after it started. The script still printed `OLD host H2 reachable=False after 300 s`. Cause: wait_reachable (tests/live/upgrade-check.py lines 295-312) gives each host a deadline of host.started + 300 s, and steps 4a/6b wait for host A and then host B in sequence. Host A used the whole 300 s, so host B's loop never ran. 6b's FAIL is a defect in the script, and 6b's session never ran.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/upg3-20261208-180439-s3-host-new.log, -s4-host-new.log, -s5b-host-new.log, -s4a-host-old.log, -s6b-host-old-fresh.log (all under /home/mx/Tornect/target/tmp/logs/)"
+    },
+    {
+     "step": "3. Exit time after Ctrl-C, slice.2 (OLD), four runs in fresh homes: `tornect --home <home> host --capture test-card` under ptydrive, ^C through ptydrive's FIFO about 2 s after REACHABLE, then pgrep on the --home path every 50 ms until no process is left",
+     "status": "pass",
+     "lines": "[22:55:38 UTC] old-1: REACHABLE after 19.7 s / [22:55:41 UTC] old-1: EXIT TIME 0.40 s after Ctrl-C / ptydrive says status 0; process left: False\n[22:56:08 UTC] old-2: REACHABLE after 26.9 s / [22:56:10 UTC] old-2: EXIT TIME 0.36 s after Ctrl-C / status 0\n[22:57:32 UTC] old-3: REACHABLE after 81.3 s / [22:57:34 UTC] old-3: EXIT TIME 0.41 s after Ctrl-C / status 0\n[22:57:48 UTC] old-4: REACHABLE after 13.8 s / [22:57:50 UTC] old-4: EXIT TIME 0.41 s after Ctrl-C / status 0\nEach host log: `^CCtrl-C: shutting down`, `[ptydrive: the command ended with status 0]`",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/upgrade/exit-times-transcript.txt; host logs /home/mx/Tornect/target/tmp/logs/rel3-upgrade-exit-old{1,2,3,4}.log"
+    },
+    {
+     "step": "3. Exit time after Ctrl-C, this release (NEW), four runs in fresh homes, same method (each round ran one OLD and one NEW host at once)",
+     "status": "pass",
+     "lines": "[22:55:29 UTC] new-1: REACHABLE after 10.4 s / [22:55:32 UTC] new-1: EXIT TIME 0.42 s after Ctrl-C / ptydrive says status 0; process left: False\n[22:56:01 UTC] new-2: REACHABLE after 20.3 s / [22:56:04 UTC] new-2: EXIT TIME 0.42 s after Ctrl-C / status 0\n[22:56:21 UTC] new-3: REACHABLE after 11.0 s / [22:56:24 UTC] new-3: EXIT TIME 0.36 s after Ctrl-C / status 0\n[22:57:48 UTC] new-4: REACHABLE after 14.2 s / [22:57:51 UTC] new-4: EXIT TIME 0.35 s after Ctrl-C / status 0\nEach host log: `^CCtrl-C: shutting down`, `[ptydrive: the command ended with status 0]`",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/upgrade/exit-times-transcript.txt; host logs /home/mx/Tornect/target/tmp/logs/rel3-upgrade-exit-new{1,2,3,4}.log"
+    },
+    {
+     "step": "Final cleanup checks",
+     "status": "pass",
+     "lines": "pgrep -af 'tornect-test/rel3-upgrade' and pgrep -af on both runs' upg3- homes: no process (23:27:25 UTC). `git -C /home/mx/Tornect status --short` printed nothing.",
+     "transcript": "none (shell output in this session)"
+    }
+   ],
+   "marker_text": "FAILED in two runs. Run 1 (upg3-20261208-174923-summary.log): 0 PASS, 0 SKIPPED, 1 FAIL, slice.2's fresh host printed no `REACHABLE` in 300 s (`could not build circuit to HsDir`). Run 2, the one retry (upg3-20261208-180439-summary.log): 9 PASS, 2 SKIPPED (2-unattended: polkit's policy is not installed here; log-chain-V: the viewer wrote no records), 8 FAIL: step 1 (code `275 482` on both sides) and step 3's id, doctor, devices, config and status checks passed, but every host on the home slice.2 had made (slice.3 in steps 3, 4b, 5b; slice.2 rolled back in 4a) printed no `REACHABLE` in 300 s (`HTTP status code 400: \"Invalid HS descriptor. Rejected.\"` in step 3, then `could not build circuit to HsDir`), so no mixed-version session ran; 6b's FAIL comes from the script's timing, since its host printed `REACHABLE`. All eight hosts (four per version) exited 0.35 to 0.42 s after Ctrl-C.",
+   "values": [
+    {
+     "name": "slice2_build_info_commit",
+     "value": "  commit        4ea8a8373ad04ad498279678dbb702ae8fc636c1"
+    },
+    {
+     "name": "slice2_tornect_sha256",
+     "value": "fa51e7d6cf66967a6f579be90cffc32874b2bb2a71f882bff5ecb0a2eb09628f (equals the ledger's value)"
+    },
+    {
+     "name": "slice2_sha256sum_c",
+     "value": "tornect-0.1.0-linux-x86_64.zip: OK; tornect-0.1.0-windows-x86_64.zip: OK"
+    },
+    {
+     "name": "slice3_tornect_sha256 (unpacked from a copy of target/dist's Linux zip)",
+     "value": "b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9; BUILD-INFO commit c3370f834b405f3ff87a591dc768b4cefe85a91b"
+    },
+    {
+     "name": "UPGRADE_CHECK run 1 counts",
+     "value": "0 PASS, 0 SKIPPED, 1 FAIL (1-host-reachable); exit 1; report /home/mx/Tornect/target/tmp/logs/upg3-20261208-174923-summary.log"
+    },
+    {
+     "name": "UPGRADE_CHECK run 2 counts",
+     "value": "9 PASS, 2 SKIPPED (2-unattended, log-chain-V), 8 FAIL (3-host-reachable, 3-error-search, 4b, 6a, 5a, 5b, 4a, 6b); exit 1; report /home/mx/Tornect/target/tmp/logs/upg3-20261208-180439-summary.log"
+    },
+    {
+     "name": "pairing codes (run 2, step 1)",
+     "value": "host `code: 275 482`; viewer `It must be exactly 275 482.`: they match"
+    },
+    {
+     "name": "exit times slice.2 (old-1..4)",
+     "value": "0.40 s, 0.36 s, 0.41 s, 0.41 s"
+    },
+    {
+     "name": "exit times this release (new-1..4)",
+     "value": "0.42 s, 0.42 s, 0.36 s, 0.35 s"
+    },
+    {
+     "name": "marker length",
+     "value": "891 characters, one line, no '|'"
+    },
+    {
+     "name": "git status --short at the end",
+     "value": "(empty)"
+    },
+    {
+     "name": "time stamps",
+     "value": "started 22:48:20 UTC, finished 23:28 UTC on 2026-12-08"
+    }
+   ],
+   "addresses_in_transcripts": "No file holds this machine's host name: I grepped every file below for `hostname`'s value and found 0, and the script reports 0 for each run too. IPv4: grep -o -E '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b'. IPv6: grep -o -i -P '(?<![\\w:.])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}(?![\\w:])'. The upgrade check's per-step debug logs hold IPv4 and IPv6 addresses, mostly Tor relays' addresses in Arti's channel lines: upg3-20261208-174923-s1-host-old.log (v4 and v6), and in run 2 the s1-host-old, s1-viewer-old, s3-host-new, s4-host-new, s4a-host-old, s5b-host-new and s6b-host-old-fresh logs and diff-s2-s3.txt and diff-s3-end.txt (v4 and v6). rel3-upgrade-check-run2.log and upg3-20261208-180439-summary.log hold one IPv4 address, a Tor relay's in a debug line the state diff quotes. With the stricter IPv6 pattern, no IPv4 or IPv6 address in: rel3-upgrade-check.log (run 1), upg3-20261208-174923-summary.log, the eight rel3-upgrade-exit-*.log, and my transcripts step1-transcript.txt, exit-times-transcript.txt and upgrade-run{1,2}-{start,exit}.txt. None of the lines I quote above contains an address. Two run-2 doctor lines held this machine's home paths, which I replaced with <home H> and <home V>.",
+   "left_running": "(empty: pgrep -af 'tornect-test/rel3-upgrade' and pgrep -af 'tornect[^ ]* --home [^ ]*/upg3-20261208-(174923|180439)' found no process at 23:27:25 UTC)",
+   "not_done": [
+    "The sessions between the two versions never ran: 4a (slice.3 viewer to slice.2 host), 4b (slice.2 viewer to slice.3 host), 5a/5b (slice.3 host ending mid-session) and 6a/6b (first pairing across versions) all FAILED before a connect, because the host was not REACHABLE (6b because of the script's timing). Whether a slice.2-paired home holds a session under slice.3 is therefore untested.",
+    "Not run a third time: run 2 was the one retry the rules allow after run 1's Tor failure.",
+    "Run 2 needs follow-up. Step 3's slice.3 host, started minutes after slice.2 had published the same onion identity, got 25 answers of `HTTP status code 400: \"Invalid HS descriptor. Rejected.\"` from HSDirs. Slice.2 rolled back on the same home (4a) got none of them, but also failed to reach 8 of 8 HSDirs for period 20794. I did not diagnose the 400s. One possible cause is a descriptor revision counter lower than the one slice.2 had just uploaded; that is an unverified hypothesis and needs research-verifier/net-engineer.",
+    "upgrade-check.py defect: wait_reachable (lines 295-312) gives each host a deadline of host.started + 300 s, and steps 4a/6b wait for two hosts in sequence. When the first times out, the second is never checked, so 6b reported a FAIL although its host was REACHABLE after 40 s. I changed no tracked file; this needs a fix and a CI or unit check.",
+    "The task ordered the exit-time measurements after the check. I ran them during the ten-minute wait between run 1 and run 2 (22:55-22:58 UTC), one slice.2 and one slice.3 host at a time, to stay inside the 80-minute limit.",
+    "Steps 2-unattended and 3-unattended-after-upgrade did not run, because polkit's org.tornect.policy is not installed on this VM; log-chain-V was SKIPPED because the viewer wrote no sessions.log records."
+   ]
+  },
+  "check:b12": {
+   "summary": "From 22:48 to 23:48 UTC on 2026-12-08 I ran B12 parts (1) and (2) and A22 parts (2) to (4). I used the release's own Linux binary from a copy of the zip (tornect SHA-256 b44cb35b…, BUILD-INFO commit c3370f83) and fresh homes rel3-b12-h (\"Heron\") and rel3-b12-v (\"Otter\"), paired once with code 715 318 on both sides. B12 part (1) passed on its third connect: ROUTE tor no-path, PATH - 4439 ms, SESSION ROUTE … tor, transport tor_relay / outcome no-path. The two connects before it failed: one with \"Tor did not answer in time\", the next with the known MEDIA FAILED media-bind limit. My driver also let one session question time out unanswered before that. A22 parts (2) to (4) passed. B12 part (2), the bridge, FAILED: the host came up through obfs4 with no NOTICE line, but its onion service never became REACHABLE (25 minutes, then 14.5 more minutes after a restart), so no connect through the bridge was made. Afterwards tor-check said TOR OK via direct and doctor was back to \"direct connections: on\". No transcript or logs/ folder holds an IP address or the host name.",
+   "steps": [
+    {
+     "step": "Setup: unzip a copy of the Linux zip, check the hash, make fresh homes (config init, device_name set to Heron and Otter so the two default names are not the same), run doctor on the defaults",
+     "status": "pass",
+     "lines": "tornect 0.1.0; BUILD-INFO: commit        c3370f834b405f3ff87a591dc768b4cefe85a91b; tornect SHA-256 b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9 (matches BUILD-INFO); zip SHA-256 f06337c3… matches SHA256SUMS; doctor: direct connections: on (local network and internet) / public STUN servers: on, 4 in the list, one asked per session / router port mapping: UPnP on, NAT-PMP on, PCP on / network: private IPv4 present",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/doctor-h-initial.txt"
+    },
+    {
+     "step": "Pairing with connect --pair-only (codes compared before answering)",
+     "status": "pass",
+     "lines": "host: code: 715 318   <- must match the code on that device ; viewer: PAIRING: the host now shows a code. It must be exactly 715 318. ; viewer: Did it show 715 318? Type `yes` only if the codes matched (50 s): ; PAIRED ; host: paired with \"Otter\"; it asked for no session",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-pair.log and rel3-b12-host1.log (copies in /home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/transcripts/)"
+    },
+    {
+     "step": "B12 (1) host on the defaults: tor ready, NOTICE, REACHABLE",
+     "status": "pass",
+     "lines": "tor: ready (via direct Tor) ; NOTICE direct connections are on: a computer you accept learns this computer's IP address (set network.paranoid = true to relay every session through Tor) ; REACHABLE (started 22:49:14, REACHABLE 22:49:28 UTC)",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-host1.log"
+    },
+    {
+     "step": "B12 (1) first session try at 22:50 UTC: a driver error on my side, not a program failure",
+     "status": "fail",
+     "lines": "host: note: accepting also lets \"Otter\" learn this computer's internet address (network.paranoid = true relays through Tor) ; The request from \"Otter\" closed without an answer (its time ran out, or the device went away), so it is refused. ; session refused for \"Otter\" (POPUP_TIMEOUT) ; viewer: Error: Nobody answered on the host in time. / session rejected (POPUP_TIMEOUT). My waiting script's pattern did not match the multi-line question, so nothing was typed.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-p1.log"
+    },
+    {
+     "step": "B12 (1) second connect at 22:52 UTC, to the REACHABLE host",
+     "status": "fail",
+     "lines": "connecting to <56-character ID>.onion (rendezvous usually takes 5-30 s, up to 60 s)... ; Error: Tor did not answer in time. Check the network on both ends and retry. ; Caused by: timed out while connecting to the host over Tor. Following the rules, I waited ten minutes and tried again.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-p1b.log"
+    },
+    {
+     "step": "B12 (1) retry at 23:03 UTC: the known slow-Tor-circuit media-bind limit",
+     "status": "fail",
+     "lines": "connected in 6.3 s ; SESSION LIVE 3cf3f2b278aac9f2 ; MEDIA FAILED: binding the media stream over Tor: the host closed the media stream without answering ; SESSION ENDED (no picture) ; host: media stream closed: it did not prove a live session ; viewer log: the onion media stream opened 34 s after it was asked for (23:03:50 to 23:04:24) ; sessions.log: transport null, outcome peer-silent, ms 35898. No ROUTE line was printed.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-p1c.log"
+    },
+    {
+     "step": "B12 (1) the connection made once more at 23:04 UTC (view only, Ctrl-C after 40 s)",
+     "status": "pass",
+     "lines": "host question: note: accepting also lets \"Otter\" learn this computer's internet address (network.paranoid = true relays through Tor) (answered v) ; viewer: MEDIA BOUND 1280x720 (view-only) quality=balanced fps<=15 kbps=1500 cap=1920x1080 ; ROUTE tor no-path ; PATH - 4439 ms ; MEDIA OK pictures=583 units=583 keyframes=1 errors=0 size=1280x720 fps=14.3 kbps=5 ; MEDIA ENDED (by you) ; host: SESSION ROUTE defe483c157c8daf tor ; jq: {\"transport\":\"tor_relay\",\"path_summary\":{\"outcome\":\"no-path\",\"ipv6\":false,\"ms\":5099,...}}. No direct connection was shown.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-p1d.log, rel3-b12-host1.log, /home/mx/Tornect/target/tornect-test/rel3-b12-h/logs/sessions.log"
+    },
+    {
+     "step": "A22 (2) connect --tor-only",
+     "status": "pass",
+     "lines": "MEDIA BOUND 1280x720 (view-only) quality=balanced fps<=15 kbps=1500 cap=1920x1080 ; ROUTE tor here-off ; PATH - 0 ms ; MEDIA OK pictures=233 units=233 keyframes=1 errors=0 size=1280x720 fps=14.6 kbps=7 ; MEDIA ENDED (by you) ; host: SESSION ROUTE 566e8fea0ea6568a tor ; jq: transport tor_relay, outcome off, ms 826",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-a22p2.log"
+    },
+    {
+     "step": "A22 (4) connect --no-video (run before (3), as on 2026-10-31)",
+     "status": "pass",
+     "lines": "SESSION LIVE ab54e567bcf2e8a4 ; ROUTE none ; session ping 1: rtt 565.2 ms ; session ping 2: rtt 566.2 ms ; SESSION ENDED (by you) ; no PATH line ; jq: transport null, outcome no-media, ms 573",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-a22p4.log"
+    },
+    {
+     "step": "A22 (3) network.paranoid = true, host restarted",
+     "status": "pass",
+     "lines": "host: tor: ready (via direct Tor), no NOTICE line, REACHABLE about 9 s after its start ; viewer: MEDIA BOUND 1280x720 (view-only) quality=balanced fps<=15 kbps=1500 cap=1920x1080 ; ROUTE tor policy ; PATH - 0 ms ; MEDIA OK pictures=227 units=227 keyframes=1 errors=0 size=1280x720 fps=14.7 kbps=7 ; MEDIA ENDED (by you) ; host: SESSION ROUTE 04729714a0a113e7 tor ; jq: transport tor_relay, outcome off, ms 0. The paranoid setting was removed afterwards.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-a22p3.log and rel3-b12-host2.log"
+    },
+    {
+     "step": "B12 (2) bridge host ([tor] bridges = \"obfs4\"), started 23:07:43 UTC: tor ready, no NOTICE, wait up to 25 minutes for REACHABLE",
+     "status": "fail",
+     "lines": "tor: connecting via obfs4 bridges (1/1)... ; tor: ready (via obfs4 bridges) (within 3 s) ; no NOTICE line (grep -c NOTICE = 0) ; onion service: Shutdown ; onion service: Bootstrapping ; onion service: Bootstrapping (introduction point errors (1)) at 23:22:56 ; onion service: Bootstrapping (introduction point errors (2)) at 23:27:39 ; many Arti lines: WARN tor_circmgr::hspool: Too many preemptive onion service circuits failed; waiting a while. and Unable to select a guard relay: No usable guards. Rejected 0/7 as down, then 0/7 as pending, then 7/7 as unsuitable to purpose ; no REACHABLE by 23:32:49 (25 minutes). Not reachable in 25 minutes.",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-host3.log"
+    },
+    {
+     "step": "B12 (2) bridge host restarted once more at 23:33:02 UTC (its first run had already been past 5 + 10 minutes)",
+     "status": "fail",
+     "lines": "tor: connecting via obfs4 bridges (1/1)... ; tor: ready (via obfs4 bridges) (14 s) ; no NOTICE line ; onion service: Shutdown ; onion service: Bootstrapping ; no REACHABLE by 23:47:32 (14.5 minutes); stopped there because of the time limit",
+     "transcript": "/home/mx/Tornect/target/tmp/logs/rel3-b12-host4.log"
+    },
+    {
+     "step": "B12 (2) connect from the viewer to the bridge host (expected ROUTE tor policy)",
+     "status": "not-run",
+     "lines": "NOT PERFORMED: the bridge host never printed REACHABLE in either run, so the task's connect-at-REACHABLE condition never came",
+     "transcript": "none"
+    },
+    {
+     "step": "B12 (2) doctor in the host home with bridges = \"obfs4\"",
+     "status": "pass",
+     "lines": "tor: bridges=Obfs4 last-worked=direct lyrebird=<zip>/pt/lyrebird extra-bridge-lines=0 ; direct connections: off while Tor uses a bridge (network.direct_with_bridges to override) ; public STUN servers: off ; router port mapping: UPnP off, NAT-PMP off, PCP off ; router ports left from an earlier run: 2 ; network: private IPv4 present. No indented line about a remembered bridge was printed under \"direct connections\".",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/doctor-h-obfs4.txt"
+    },
+    {
+     "step": "Host configuration restored (bridges = \"auto\", paranoid = false), then --bridges off tor-check and doctor",
+     "status": "pass",
+     "lines": "tor: connecting via direct Tor (1/1)... ; tor: ready (via direct Tor) ; TOR OK via direct in 1.5 s (exit 0) ; doctor afterwards: tor: bridges=Auto last-worked=none lyrebird=<zip>/pt/lyrebird extra-bridge-lines=0 ; direct connections: on (local network and internet) ; public STUN servers: on, 4 in the list, one asked per session ; router port mapping: UPnP on, NAT-PMP on, PCP on ; router ports left from an earlier run: 2 ; network: private IPv4 present",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/tor-check.txt and doctor-h-after.txt"
+    },
+    {
+     "step": "Address and host-name grep over every transcript, the doctor/tor-check outputs and both homes' logs/ folders",
+     "status": "pass",
+     "lines": "IPv4 pattern ([0-9]{1,3}\\.){3}[0-9]{1,3}: no hit ; '::' hits: Rust module paths only (tornect_signal::tor::node and the like) ; colon groups: timestamps only ; hostname (grep -F): no hit",
+     "transcript": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/transcripts/"
+    }
+   ],
+   "marker_text": "2026-12-08, 22:49 to 23:48 UTC, build VM with this release's Linux binary (`tornect` SHA-256 `b44cb35b…`, commit `c3370f83`), fresh homes \"Heron\" (host) and \"Otter\" (viewer), paired once with `connect --pair-only` (`715 318` on both sides). B12 (1): the host: `tor: ready (via direct Tor)`; `NOTICE direct connections are on: a computer you accept learns this computer's IP address (set network.paranoid = true to relay every session through Tor)`; `REACHABLE` after about 14 s; its question carried `note: accepting also lets \"Otter\" learn this computer's internet address (network.paranoid = true relays through Tor)`, answered view only. After a try the test driver left unanswered (`POPUP_TIMEOUT`), a connect FAILED: `Error: Tor did not answer in time. Check the network on both ends and retry.`; ten minutes later a session ended at once with `MEDIA FAILED: binding the media stream over Tor: the host closed the media stream without answering` (the known slow-circuit limit); made once more: `ROUTE tor no-path`; `PATH - 4439 ms`; `MEDIA OK pictures=583 units=583 keyframes=1 errors=0 size=1280x720 fps=14.3 kbps=5`; `MEDIA ENDED (by you)`; host `SESSION ROUTE defe483c157c8daf tor`; sessions.log `\"transport\":\"tor_relay\"`, `\"outcome\":\"no-path\"`, `\"ms\":5099`. A direct connection was NOT shown by this run. A22: (2) `--tor-only`: `ROUTE tor here-off`; `PATH - 0 ms`. (3) `network.paranoid = true`, host restarted: `ROUTE tor policy`; `PATH - 0 ms`. (4) `--no-video`: `ROUTE none`, no PATH line. B12 (2), the bridge, FAILED: the host printed `tor: ready (via obfs4 bridges)` and no NOTICE line, but its onion service was not REACHABLE in 25 minutes (`onion service: Bootstrapping (introduction point errors (2))`) nor in 14.5 minutes after a restart: the connect through it was NOT PERFORMED; `doctor` there: `direct connections: off while Tor uses a bridge (network.direct_with_bridges to override)`, with no indented line under it. Afterwards `--bridges off tor-check`: `TOR OK via direct in 1.5 s`; `doctor`: `direct connections: on (local network and internet)`. No IPv4 or IPv6 address and not the host name in the transcripts or either logs/ folder.",
+   "values": [
+    {
+     "name": "LIVE_B12 marker length",
+     "value": "2161 characters, one line, no '|'"
+    },
+    {
+     "name": "tornect SHA-256 (from the unpacked Linux zip)",
+     "value": "b44cb35bc162a2dce36743a217d6d9da7b5f83cb778407c9f815c92d82cef5f9"
+    },
+    {
+     "name": "Linux zip SHA-256",
+     "value": "f06337c317768dc5ff401c98565de6b48dce8d35ac72f79fc10f34daf751a25d (matches SHA256SUMS)"
+    },
+    {
+     "name": "pairing codes",
+     "value": "host `715 318`, viewer `715 318` (the same)"
+    },
+    {
+     "name": "B12 (1) PATH line",
+     "value": "PATH - 4439 ms (the 8 s window was not reached; sessions.log path_summary ms 5099)"
+    },
+    {
+     "name": "B12 (1) ROUTE line",
+     "value": "ROUTE tor no-path"
+    },
+    {
+     "name": "B12 (1) host SESSION ROUTE",
+     "value": "SESSION ROUTE defe483c157c8daf tor"
+    },
+    {
+     "name": "B12 (1) jq session_ended",
+     "value": "{\"transport\":\"tor_relay\",\"path_summary\":{\"outcome\":\"no-path\",\"ipv6\":false,\"ms\":5099,\"counts\":{...requests_sent:4, requests_received:0, established:false...}}}"
+    },
+    {
+     "name": "A22 jq in run order (failed bind, 1, 2, 4, 3)",
+     "value": "peer-silent/null/35898 ; tor_relay/no-path/5099 ; tor_relay/off/826 ; null/no-media/573 ; tor_relay/off/0"
+    },
+    {
+     "name": "bridge REACHABLE",
+     "value": "never: not reachable in 25 min (23:07:43 to 23:32:49 UTC), and not in 14.5 min after a restart (23:33:02 to 23:47:32 UTC)"
+    },
+    {
+     "name": "tor-check",
+     "value": "TOR OK via direct in 1.5 s"
+    },
+    {
+     "name": "git status --short at the end",
+     "value": "(printed nothing)"
+    },
+    {
+     "name": "finished at",
+     "value": "Tue Dec  8 11:48:42 PM UTC 2026"
+    }
+   ],
+   "addresses_in_transcripts": "None found. I ran grep -EnoH '([0-9]{1,3}\\.){3}[0-9]{1,3}' (IPv4), grep -Eoi '[0-9a-f]{0,4}::[0-9a-f:]*' and '[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,7}' (IPv6), and grep -F with this machine's host name over /home/mx/Tornect/target/tmp/logs/rel3-b12-*.log, /home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/*.txt and both homes' logs/ (sessions.log and tornect.2026-12-08.log). There was no IPv4 hit and no host-name hit. Every '::' hit is a Rust module path (for example tornect_signal::tor::node), and the colon groups are timestamps. The host transcripts also hold OpenH264 pointer values such as '0x0x74c8…', which are not addresses. The doctor and tor-check outputs hold this machine's paths and the line 'network: private IPv4 present', which names a kind of address, not an address. The transcripts and doctor files hold the full Tornect ID.",
+   "left_running": "(pgrep -af '/home/mx/Tornect/target/tornect-test/rel3-b12' printed nothing)",
+   "not_done": [
+    "B12 part (2): the viewer's connect through the obfs4 bridge (expected `ROUTE tor policy`) was NOT PERFORMED. The bridge host's onion service never became REACHABLE: 25 minutes in the first run, then 14.5 minutes after one restart, which I stopped at 23:47 UTC because of the 75-minute limit.",
+    "B12 part (1): a direct connection (`ROUTE direct internet`) was not shown; the session went `ROUTE tor no-path`.",
+    "The 'every 4 minutes' connect attempts on the bridge host did not run, because it never printed REACHABLE.",
+    "Doctor printed no indented line about a remembered bridge, either with bridges = \"obfs4\" (it said last-worked=direct) or after tor-check (last-worked=none). Every line it printed is in the steps.",
+    "I did not run the row 'Review of step B11: the live checks after step B12', part (1); it was not part of this task (key b12).",
+    "The first B12 part (1) session request timed out (POPUP_TIMEOUT) because my waiting script did not answer the host's question. This is a driver error on my side, not a program failure; it is shown in the steps and in the marker."
+   ]
+  },
+  "verify:release-checks": {
+   "verdict": "What the release notes may state, check by check. All five checks used the release's own artifacts. I hashed the tornect binary in b12/zip, b11/zip and upgrade/slice3-unpacked: each is b44cb35b…, the value in BUILD-INFO. The zip copies in smoke/dist, b11 and upgrade are byte-identical to target/dist (f06337c3… and d32c6b55…, sizes 31807509 and 27921547). git rev-parse c3370f83 gives c3370f834b405f3ff87a591dc768b4cefe85a91b. No rel3-, tornect, ptydrive, strace or wineserver process is running, git status --short prints nothing, no transcript or marker holds this machine's host name, and no proposed marker text holds an IP address.\n\nSMOKE: PASSED. You may publish @@COMMIT@@, @@SIZE_*@@, @@SHA256_*@@, @@NEWEST_VERSIONS_LINUX@@, @@ADVISORY_DB_LINE@@ and @@IGNORED_ADVISORIES@@ as reported. Each matches target/dist/SHA256SUMS, stat, both BUILD-INFO.txt files and dist log lines 19160-19166, and the log has no allow-old-advisory-db. @@SMOKE_LINUX@@ may be published as written, except for the OS version numbers. @@SMOKE_WINE@@ needs two fixes first. The refusal text must not be quoted with \"(%USERPROFILE%)\", because the program printed the real profile path. \"Wine 10.0\" must be shown in a transcript or removed.\n\nSTUN: PASSED. You may publish @@LIVE_STUN@@ as written. Every quoted line is in rel3-stun-live.log (exit 0), and the log holds no address.\n\nB12/A22: Part (1) PASSED on the third connect: ROUTE tor no-path, PATH - 4439 ms, MEDIA OK 583 pictures, SESSION ROUTE … tor, and sessions.log tor_relay/no-path/5099. Before it came one driver timeout, one \"Tor did not answer in time\" and one media-bind failure. A22 parts (2) to (4) PASSED. Part (2) FAILED: the bridge host was never REACHABLE, and the connect through the bridge was NOT PERFORMED. The marker may say all of this once three things are fixed: REACHABLE came about 16 s after the start, not 14 s. The notes must say that no connect through the bridge was ever tried, not that none was possible. They must also say that the checks ran at the same time on one VM.\n\nB11 part (1): MIXED. On plain Tor, both the host and the connect PASSED (STUN lookups only after tor: ready, at trace lines 1223 and 1119). The obfs4 host: no STUN name and no port-53 syscall, but no REACHABLE in either run, so FAILED. The connect from the obfs4 home went through Snowflake, so a connect through obfs4 was NOT shown. None of Tornect's four STUN names appears in its trace, but lyrebird's Snowflake client looked up its own STUN servers. The window did not get to its first-run question (it stopped because libxkbcommon-x11 is missing), so the window check did not run. Part (2): NOT PERFORMED (decision M1-123).\n\nUPGRADE: FAILED. You may publish the marker as written: run 1 gave 0 PASS, 0 SKIPPED, 1 FAIL; run 2 gave 9 PASS, 2 SKIPPED, 8 FAIL. No session between the two versions ran. 6b's FAIL is a script defect, confirmed at tests/live/upgrade-check.py lines 295-312 and 941-942. The exit times (0.35 to 0.42 s) are as reported. The notes must not attribute run 1 to a \"known outage\". They must disclose that the other checks were running at the same time. The HTTP 400 cause must stay marked as unverified.\n\nThe failed and not-performed parts (B12 part 2, B11 obfs4 and window, the upgrade check) are the release's own results. They belong in the notes as such, also under Known limitations, and not only in the \"What works live\" table.",
+   "blocking": [
+    {
+     "file": "smoke report, step 'Step 4 Wine: --home outside the profile folder' and marker @@SMOKE_WINE@@",
+     "where": "lines: \"Error: Z:\\...\\rel3-smoke-wine-outside is not inside your user folder (%USERPROFILE%): ...\"; the marker: `Error: <folder> is not inside your user folder (%USERPROFILE%) ...`; and the step-4 Wine line \"Generated a new Tornect ID (stored in %USERPROFILE%\\tornect-rel3-smoke-h1\\state\\keys).\"",
+     "wrong": "These are quoted as the program's output, but the program never printed %USERPROFILE%. It printed the expanded profile path, C:\\users\\<account>. A tester reading the backticked line would expect the literal text \"(%USERPROFILE%)\".",
+     "evidence": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/smoke/step4-wine-outside.txt: both refusals read \"... is not inside your user folder (C:\\users\\<account>): on Windows, ...\". step4-wine.txt: \"Generated a new Tornect ID (stored in C:\\users\\<account>\\tornect-rel3-smoke-h1\\state\\keys).\"",
+     "correct": "`Error: <folder> is not inside your user folder (C:\\users\\<user>): on Windows, Tornect gives a --home or TORNECT_HOME directory no private permissions of its own yet ...`; `exit 1` (the folder was not created). In the step lines, write <profile folder> wherever the output named it."
+    },
+    {
+     "file": "smoke marker @@SMOKE_WINE@@ and @@SMOKE_LINUX@@",
+     "where": "\"Under Wine 10.0 on the build VM\"; \"Run on the build VM (Ubuntu 26.04.1, GNOME 50 on Wayland)\"",
+     "wrong": "No transcript shows the Wine version or the OS and GNOME versions. These come from the machine description (CLAUDE.md), not from this run.",
+     "evidence": "step4-wine.txt runs no `wine --version`. step4-linux.txt's doctor prints only `session: wayland (ubuntu:GNOME)`, and no transcript reads /etc/os-release.",
+     "correct": "Either record `wine --version` and `/etc/os-release` (or `gnome-shell --version`) output in a transcript, or write \"Under Wine on the build VM\" and \"on the build VM (Ubuntu, GNOME on Wayland; doctor: `session: wayland (ubuntu:GNOME)`)\"."
+    },
+    {
+     "file": "b12 report, step 'B12 (1) host on the defaults' and marker @@LIVE_B12@@ (b12 part)",
+     "where": "\"REACHABLE (started 22:49:14, REACHABLE 22:49:28 UTC)\"; marker: \"`REACHABLE` after about 14 s\"",
+     "wrong": "The host started at 22:49:12, not 22:49:14, so REACHABLE came about 16 s after the start. The transcript holds no timestamps.",
+     "evidence": "/home/mx/Tornect/target/tmp/logs/rel3-b12-host1.start: \"Tue Dec  8 10:49:12 PM UTC 2026\". The host home's tornect.2026-12-08.log has its first line at 22:49:12.205887Z, \"Tor bootstrap complete\" at 22:49:21.713, and \"state=Running reachable=true\" at 22:49:28.476971Z.",
+     "correct": "`REACHABLE` about 16 s after the start (22:49:12 to 22:49:28 UTC, from the host's daily log), about 7 s after `tor: ready`."
+    },
+    {
+     "file": "b12 report, step 'B12 (2) connect from the viewer to the bridge host' and not_done; marker @@LIVE_B12@@",
+     "where": "\"NOT PERFORMED: the bridge host never printed REACHABLE in either run, so the task's connect-at-REACHABLE condition never came\"; not_done: \"The 'every 4 minutes' connect attempts on the bridge host did not run, because it never printed REACHABLE.\"",
+     "wrong": "The step gives the wrong reason. The established procedure was \"a connect at REACHABLE or every 4 minutes\", and in the 2026-12-01 run a connect succeeded through the bridge while the service state flapped. Here no connect was even attempted in 39.5 minutes of bridge-host uptime. The text suggests a connect was impossible; in fact none was tried.",
+     "evidence": "docs/VERIFICATION.md line 2096 (the B12 row, the 12-01 run): \"Restarted once more with a connect at `REACHABLE` or every 4 minutes\". The b12 report's own not_done names the every-4-minutes connects as skipped. rel3-b12-h/logs/sessions.log has no session_requested after 23:07:12 (the A22 (3) session, before the bridge host started at 23:07:43).",
+     "correct": "B12 (2): the bridge host printed `tor: ready (via obfs4 bridges)` and no NOTICE line, but its onion service was not REACHABLE in 25 minutes nor in 14.5 minutes after a restart; no connect through the bridge was attempted (the every-4-minutes connects of the 2026-12-01 procedure were not run): NOT PERFORMED."
+    },
+    {
+     "file": "b12 report, step 'Setup' and step 'Host configuration restored ... tor-check'",
+     "where": "\"tornect SHA-256 b44cb35b… (matches BUILD-INFO); zip SHA-256 f06337c3… matches SHA256SUMS\"; \"TOR OK via direct in 1.5 s (exit 0)\"",
+     "wrong": "These lines are not in the transcripts named. doctor-h-initial.txt holds neither a hash, a sha256sum -c result nor a --version line. b12/ holds no copy of the zip or of SHA256SUMS. tor-check.txt shows neither the command (`--bridges off`) nor an exit status.",
+     "evidence": "/home/mx/Tornect/target/tornect-test/live-s3-evidence/b12/doctor-h-initial.txt and tor-check.txt, read in full. What I could confirm myself: `sha256sum b12/zip/tornect-0.1.0-linux-x86_64/tornect` gives b44cb35b… (BUILD-INFO's value), and doctor's tor: line names lyrebird=.../live-s3-evidence/b12/zip/tornect-0.1.0-linux-x86_64/pt/lyrebird, so doctor ran the binary in that folder.",
+     "correct": "\"tornect in b12/zip hashes to b44cb35b… (BUILD-INFO's line; checked by the reader); doctor's tor: line names that folder's pt/lyrebird\". For tor-check: \"`TOR OK via direct in 1.5 s` (tor-check.txt; the command line and exit status were not recorded)\"."
+    },
+    {
+     "file": "b11 report, step '0. Setup'",
+     "where": "\"`sha256sum -c SHA256SUMS --ignore-missing` on the copy: `tornect-0.1.0-linux-x86_64.zip: OK` ... `sha256sum` of the unpacked tornect ... `./tornect --version`: `tornect 0.1.0`\" with transcript \"…/b11/zip/…/BUILD-INFO.txt\"",
+     "wrong": "The named transcript is only BUILD-INFO.txt. None of the quoted command outputs (date, sha256sum -c, sha256sum, --version) is in it or in any file in b11/. The pty logs and the straces (-e trace=network,write) do not record which binary ran.",
+     "evidence": "ls of /home/mx/Tornect/target/tornect-test/live-s3-evidence/b11 shows no setup transcript. What I could confirm myself: `sha256sum -c` on b11/SHA256SUMS gives the Linux zip OK; b11/zip/.../tornect hashes to b44cb35b…; doctor-obfs4.txt names lyrebird=.../b11/zip/.../pt/lyrebird; and window.out.log's panic path starts with /cargo/registry, the CARGO_HOME remap that dist applies, so it is not a debug build.",
+     "correct": "Cite the evidence that exists: \"b11/zip's tornect hashes to b44cb35b… (BUILD-INFO); the doctor outputs name b11/zip's pt/lyrebird; the window's panic path carries dist's /cargo remap. The setup commands' own output was not kept.\""
+    },
+    {
+     "file": "b11, b12 and upgrade reports (summaries and markers); upgrade step 'upgrade-check.sh, run 1'",
+     "where": "Every REACHABLE failure (B11 obfs4 hosts, B12 bridge hosts, upgrade steps 1(run 1), 3, 4b, 5b, 4a); upgrade: \"This is the HsDir pattern of the known outage\"",
+     "wrong": "No report says that the five checks ran at the same time on one VM with one public address, even though the failures may be read against slice.2's sequential runs of 2026-12-01. The \"known outage\" in the upgrade report is not recorded anywhere in docs/VERIFICATION.md, docs/notes/ or the notes template.",
+     "evidence": "Start times: B12 host1 at 22:49:12 (rel3-b12-host1.start). B11 host-obfs4, host-plain and window at 22:49:18 (b11/*.start). Upgrade run 1's host at 22:49:23 (upgrade-run1-start.txt). STUN test from 22:48:26. From 22:55 to 22:58, eight exit-time hosts overlapped the B11 connects (22:54:42 to 22:56:50). From 23:04:22 to 23:09:23, B11's obfs4b host overlapped B12 host2/host3 and upgrade run 2's hosts; B11 obfs4b and B12 host3 used obfs4 bridges together from 23:07:43. `grep -rni outage` over docs/VERIFICATION.md, docs/notes and the slice.3 template finds no such outage.",
+     "correct": "Add to each failed part, or once before @@LIVE_B12@@ and @@UPGRADE_CHECK@@: \"These checks ran at the same time on the build VM (up to four Tor clients with onion services at once, two of them through obfs4 bridges from 23:07 to 23:09 UTC); the failures were not repeated with the checks run one at a time.\" Remove \"known outage\" from the upgrade report, or cite the record."
+    }
+   ],
+   "notes": [
+    {
+     "file": "b11 marker @@LIVE_B12@@ (b11 part), step 2",
+     "where": "\"none of Tornect's four STUN names, but 62 lines with the label `\\4stun` from lyrebird's Snowflake client ...: FAILED as written\"",
+     "wrong": "\"As written\" is ambiguous in public notes. The ledger recipe (docs/VERIFICATION.md line 2087) defines a STUN name as \"a DNS query or a resolver request naming stun.cloudflare.com, stun.l.google.com, global.stun.twilio.com or stun.nextcloud.com\", and by that test this trace passes. The 2026-12-01 run's wording (\"no DNS label \\4stun\") fails it.",
+     "evidence": "My counts on connect-obfs4.strace: \\4stun 62, htons(53) 168, Tornect's four names 0. The labels are mixvoip, uls.co.za, fitauto, epygi, voipgate, telnyx and m-online. CMETHOD snowflake was written by TID 1548271. tor: ready (via Snowflake) is at line 4423.",
+     "correct": "\"... none of Tornect's four STUN names (the recipe's test: met), but 62 DNS queries for other STUN servers made by lyrebird's Snowflake client before Tor was ready (the 2026-12-01 run's stricter test, no `\\4stun` label: not met); Tor went in through Snowflake, so a connect through obfs4 was not shown.\""
+    },
+    {
+     "file": "b11 marker, the window",
+     "where": "\"The window FAILED: `Library libxkbcommon-x11.so could not be loaded.`\"",
+     "wrong": "Not hidden, but unclear. The check itself (no STUN lookup while the first-run question is up) never ran. The reason is an environment gap that the ledger already knows: rows 1364, 1465 and 1548 name Xvfb without libxkbcommon-x11. The real Wayland desktop was not tried. A related gap: the X11 window panics when that library is missing, and neither README-release.md nor the notes template mentions libxkbcommon-x11.",
+     "evidence": "window.out.log: exit 101, panic at xkbcommon-dl x11.rs:59. window.strace has 61 lines.",
+     "correct": "\"The window check was NOT PERFORMED: under xvfb-run the release's window stopped at start (`Library libxkbcommon-x11.so could not be loaded.`; this VM has no libxkbcommon-x11), so its first-run question never appeared.\" Consider stating the libxkbcommon-x11 requirement for X11 sessions."
+    },
+    {
+     "file": "b12 and b11 markers",
+     "where": "Two separate proposed texts",
+     "wrong": "The template has one @@LIVE_B12@@ marker for B12 (1)(2), B11 part (1) and A22 (1)-(4). The B12 text does not name A22 part (1) as such (it is B12 (1)'s run). The proposed lengths (2161 and 891 characters) were not checked by me.",
+     "evidence": "packaging/release/NOTES-v0.1.0-slice.3.md lines 77-79 and 276",
+     "correct": "Merge both into one line with no '|', and write \"A22 (1) = B12 (1)\"."
+    },
+    {
+     "file": "b11 report, step 2 lines and addresses_in_transcripts",
+     "where": "\"write(1, \\\"CMETHOD snowflake socks5 127.0.0.1:43425\\\\n\\\", 41)\" vs \"Every line quoted above has its addresses replaced\"",
+     "wrong": "A quoted ledger line holds a loopback IPv4 address, which contradicts the report's own claim. It is harmless and does not appear in the marker.",
+     "evidence": "connect-obfs4.strace line 987",
+     "correct": "Write \"CMETHOD snowflake socks5 <loopback>\" or drop the claim."
+    },
+    {
+     "file": "b12 report, addresses_in_transcripts",
+     "where": "\"There was no IPv4 hit\"",
+     "wrong": "rel3-b12-host4.log and rel3-b12-h/logs/tornect.2026-12-08.log each hold two partly redacted bridge addresses (first octet only, Arti's guard warnings). The B11 report counted the same kind of string; the B12 report does not mention them. They are not full addresses and do not appear in any marker.",
+     "evidence": "grep -cE '\\b[0-9]{1,3}\\.x\\.x\\.x' gives 2 in each of those files and 0 in the other B12 files.",
+     "correct": "Mention them, as the B11 report does."
+    },
+    {
+     "file": "upgrade report",
+     "where": "step 2 'why steps 3 to 6 failed' and not_done (HTTP 400)",
+     "wrong": "Accurate as an observation. It must stay marked as unverified. The revision-counter hypothesis fits the fact that a tor HSDir answers 400 \"Invalid HS descriptor. Rejected.\" when it refuses to store a descriptor, but it may also be a real upgrade defect: a slice.3 host on a home that slice.2 had just published from could not be reached for 5 minutes.",
+     "evidence": "My counts on s3-host-new.log: 25 WARN and 50 lines in all with \"Invalid HS descriptor\" (first 23:06:02, last 23:10:40); 8/8 upload for period 20795 only. s4/s5b/s4a: 0 lines with 400; 29/39/20 \"could not build circuit to HsDir\". s6b: 8/8 for both periods, reachable=true at 23:21:27 (40 s).",
+     "correct": "Keep it in the ledger as OPEN and name it under Known limitations (\"untested: whether a slice.2 home stays reachable right after the upgrade\")."
+    },
+    {
+     "file": "upgrade report",
+     "where": "exit-time steps; step 1 \"Downloaded 22:48:29 UTC\"; final cleanup",
+     "wrong": "exit-times-transcript.txt says \"started tornect host\" without naming the binary. That old-N used slice.2 is shown only indirectly: the old logs lack the line \"asking the desktop to let Tornect watch the panic key\". step1-transcript.txt starts at 22:48:55, not 22:48:29. The cleanup has no transcript. The exit times were measured inside the ten-minute wait before the retry, which adds Tor load to the wait.",
+     "evidence": "diff of rel3-upgrade-exit-old1.log and rel3-upgrade-exit-new1.log; step1-transcript.txt; upgrade-run1-exit.txt (22:54:26) and upgrade-run2-start.txt (23:04:39)",
+     "correct": "Record the binary paths in future runs. The disclosure in the report's not_done is sufficient for this release."
+    },
+    {
+     "file": "stun report",
+     "where": "marker command and \"on the dev VM\"",
+     "wrong": "The log does not record the command line: the run used target/tools/cg (the wrapper), and \"commit c3370f83\" is a line the driver wrote. The machine is the second build VM, while the slice.2-era rows say \"dev VM\". Minor.",
+     "evidence": "rel3-stun-live.log first lines",
+     "correct": "Acceptable as written. \"on the build VM\" would match the other markers."
+    },
+    {
+     "file": "smoke report",
+     "where": "Step 3 (RELEASING.md lines 210-213)",
+     "wrong": "The report does not say that it checked the notes' Requirements against the glibc floor. I checked: template line 428 says \"glibc 2.43 or newer\", which matches BUILD-INFO's GLIBC_2.43.",
+     "evidence": "packaging/release/NOTES-v0.1.0-slice.3.md line 428",
+     "correct": "No change needed."
+    },
+    {
+     "file": "all reports",
+     "where": "cleanup / git status / pgrep claims with transcript \"none\"",
+     "wrong": "Several end checks have no transcript (b11 cleanup, upgrade cleanup, stun git status).",
+     "evidence": "I re-checked now: pgrep -af 'rel3-' matches only my own shell; no tornect, ptydrive, strace or wineserver process; git status --short is empty at c3370f83.",
+     "correct": "Acceptable. Keep the end checks in a file next time."
+    }
+   ],
+   "read": "/home/mx/Tornect/CLAUDE.md (in context); /home/mx/Tornect/docs/RELEASING.md lines 84-130 and 196-287; /home/mx/Tornect/packaging/release/NOTES-v0.1.0-slice.3.md (template comment lines 1-104, rows 265-290, 438-490, 598-607); /home/mx/Tornect/packaging/release/NOTES-v0.1.0-slice.2.md (rows 100-111, grep); /home/mx/Tornect/packaging/release/README-release.md ('What is in this zip'); /home/mx/Tornect/docs/VERIFICATION.md rows 2087, 2095, 2096; /home/mx/Tornect/tests/live/upgrade-check.py lines 285-320 and the wait_reachable callers; /home/mx/Tornect/target/dist/SHA256SUMS (re-hashed both zips, stat sizes); smoke: step3-checksums.txt, step3-unzip-l.txt, step3-files-licences-grep.txt, step3-dist-log-lines.txt, step4-linux.txt, step4-wine.txt, step4-wine-outside.txt, final-check.txt, both unpacked BUILD-INFO.txt files (compared to the ones inside the zips; re-hashed the unpacked files); /home/mx/Tornect/target/tmp/logs/dist-20261208T222809Z-c3370f83.log lines 19150-19170 and grep for allow-old; stun: rel3-stun-live.log and its copy; b12: doctor-h-initial/obfs4/after.txt, tor-check.txt, id-h/v.txt, every rel3-b12-*.log, rel3-b12-h/logs/sessions.log (jq), both homes' daily logs (grep), config.toml vs host-config.orig.toml; b11: SHA256SUMS (sha256sum -c), *.start/*.end, doctor-obfs4(b).txt, all pty logs, all straces (counts, line positions, TIDs), window.out.log; upgrade: step1-transcript.txt, slice2-download (sha256sum -c, compared to the ledger's values), slice2 tornect hash, run1/run2 start/exit files, rel3-upgrade-check.log and its copy, rel3-upgrade-check-run2.log (all step, summary and error-search lines), the per-step host/viewer logs of run 2 (counts of 400s, HsDir failures, 8/8 uploads, REACHABLE), exit-times-transcript.txt, the eight rel3-upgrade-exit-*.log; address greps (IPv4, partial IPv4, IPv6-ish, host name) over all of these.",
+   "not_read": "The full text of the strace files, beyond the counts and lines I grepped. I took the attribution of every \\4stun line to lyrebird's process from the TIDs, the CMETHOD line and the report; strace -e trace=network,write records no clone/execve, so the process tree cannot be confirmed from the trace. The upgrade run-2 snapshot diffs (diff-s*.txt, snap/). The run-2 per-step logs other than the host logs and s1-viewer-old. The full daily logs of the B12 homes (only grepped). The rest of docs/VERIFICATION.md and the slice.3 notes body. I did not run `wine --version` or read /etc/os-release, so the Wine and OS version claims remain unconfirmed. I did not verify the proposed marker lengths (2161 and 891 characters). I did not see the task texts given to the five checkers, only what the reports say about them. Partway through, an address grep of mine blocked on the .ctl FIFOs in target/tmp/logs and ran into the time limit; I killed it (my own process) and confirmed nothing was left running."
+  }
+ }
+}
