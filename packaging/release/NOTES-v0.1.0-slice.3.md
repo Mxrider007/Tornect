@@ -1,4 +1,12 @@
-<!-- Template: the release run fills the marked fields in a copy outside the repository; this committed file keeps the markers.
+<!-- The release notes of v0.1.0-slice.3, the beta, as published on 2026-12-09
+     (https://github.com/Mxrider007/Tornect/releases/tag/v0.1.0-slice.3), from the tag on c3370f83: the release run
+     filled the markers below in a copy outside the repository as this comment describes (docs/RELEASING.md step
+     4a), and the published copy made three additions under *Known limitations* that the release run found itself (a
+     host that stays at "publishing"; a host through obfs4 in this run; libxkbcommon-x11 on an X11 session), which
+     are in this file since d05d8cbd. This file keeps the markers and is from now on the record of that release, as
+     the notes of slice.2 are of theirs; the checklist below is left as the release run used it (docs/VERIFICATION.md,
+     *The release run of v0.1.0-slice.3*).
+     Template: the release run fills the marked fields in a copy outside the repository; this committed file keeps the markers.
      The notes of v0.1.0-slice.3, the beta (docs/RELEASING.md step 4a; the title on the release page says "beta", the tag
      keeps its form). Written 2026-12-08 for the tree of main at 5b863474, and brought up to date the same day for
      groups followups-b3 and tor and the serde_json update (merged by 7a81c31a, 73857aed and 5f39ce7b), for

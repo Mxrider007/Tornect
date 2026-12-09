@@ -14,13 +14,13 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 > Much of it has not yet run on a real desktop, between two real networks or on a Windows
 > desktop: each pre-release's notes on the [releases page](https://github.com/Mxrider007/Tornect/releases)
 > and [`docs/VERIFICATION.md`](docs/VERIFICATION.md) say what was checked, and how.
-> `v0.1.0-slice.2` (2026-12-01) was the first published; `v0.1.0-slice.3`, the beta, is the one
-> made for the owner's test between a Linux and a Windows machine, with the dependency updates and
-> the fixes of an internal audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md) lists
-> every finding and where it stands). Its notes are [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md)
-> (the template the release run fills in), whose "What is new since slice.2" is a summary: the full
-> text is [`NOTES-v0.1.0-slice.3-changes.md`](packaging/release/NOTES-v0.1.0-slice.3-changes.md);
-> whether it is out yet, the releases page says.
+> `v0.1.0-slice.2` (2026-12-01) was the first published; `v0.1.0-slice.3`, the beta, published on
+> 2026-12-09, is the one made for the owner's test between a Linux and a Windows machine, with the
+> dependency updates and the fixes of an internal audit ([`docs/audit/2026-12-05/`](docs/audit/2026-12-05/README.md)
+> lists every finding and where it stands). Its notes on the releases page are the filled copy of
+> [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md) (the template, which keeps
+> the markers the release run filled), whose "What is new since slice.2" is a summary: the full
+> text is [`NOTES-v0.1.0-slice.3-changes.md`](packaging/release/NOTES-v0.1.0-slice.3-changes.md).
 
 ## Features
 
@@ -56,8 +56,8 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 - **Optional install and start at sign-in**, and a command line that hosts, connects (without a
   picture) and sets Tornect up.
 - **No telemetry.** Every pairing and session is written to a log on your own computer only.
-- **A log file for bug reports** (on `main`, not yet in a release): the window, `tornect host`
-  and `tornect connect` keep one a day for 7 days beside the session log, with names, IDs, keys
+- **A log file for bug reports** (since `v0.1.0-slice.3`): the window, `tornect host`,
+  `tornect connect` and `tornect open-link` keep one a day for 7 days beside the session log, with names, IDs, keys
   and addresses redacted in its fields; `--no-log-file` keeps none.
 
 ## Quick start
@@ -147,7 +147,7 @@ Each release has its notes on that page. Under `packaging/release/` are the temp
 made from, with the markers the release run fills: [`NOTES-v0.1.0-slice.2.md`](packaging/release/NOTES-v0.1.0-slice.2.md)
 for `v0.1.0-slice.2`, published on 2026-12-01, and
 [`NOTES-v0.1.0-slice.3.md`](packaging/release/NOTES-v0.1.0-slice.3.md) for `v0.1.0-slice.3`, the
-beta, with the full text of its "What is new since slice.2" in
+beta, published on 2026-12-09, with the full text of its "What is new since slice.2" in
 [`NOTES-v0.1.0-slice.3-changes.md`](packaging/release/NOTES-v0.1.0-slice.3-changes.md), which
 holds no marker; the guide inside every zip is [`packaging/release/README-release.md`](packaging/release/README-release.md).
 Which pre-releases are published, the releases page says;

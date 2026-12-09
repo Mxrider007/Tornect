@@ -116,7 +116,8 @@ Full texts: `docs/audit/2026-12-05/results/integration-review.json`, the finding
 
 These come from the live checks made with the release's own binaries (their record:
 `docs/VERIFICATION.md`, the release run's rows; the release page's *What works live* and *Known
-limitations*). None is new in this version, and none is in the beta.
+limitations*). No fix for any of them is in the beta. Whether item 20 is new in this version is
+not established (its cause may be an upgrade defect; item 20).
 
 ### For r2-host-cli-2
 
