@@ -300,8 +300,9 @@ a Linux x86_64 machine, and release notes written by hand from the release's tem
    target/dist/tornect-<version>-windows-x86_64.zip target/dist/SHA256SUMS`. `<notes.md>` is the
    copy step 4a filled, outside the repository, of the release's template
    `packaging/release/NOTES-v<version>-slice.<N>.md`. `v0.1.0-slice.3`, the beta, was published on
-   2026-12-09 (00:22 UTC, from the tag on `c3370f83`) from `packaging/release/NOTES-v0.1.0-slice.3.md`
-   with `gh release create v0.1.0-slice.3 --verify-tag --prerelease --title "Tornect 0.1.0 (slice 3,
+   2026-12-09 (00:22 UTC, from the tag on `c3370f83`) from the filled copy (step 4a) of
+   `packaging/release/NOTES-v0.1.0-slice.3.md`, with three additions under *Known limitations* that
+   the template holds since `d05d8cbd`, with `gh release create v0.1.0-slice.3 --verify-tag --prerelease --title "Tornect 0.1.0 (slice 3,
    beta)"`: its title on the release page also says "beta" (the owner's wish), and the tag kept its
    form. Its second file, `packaging/release/NOTES-v0.1.0-slice.3-changes.md`, was neither filled
    nor attached: the page links it at the tag (step 4a). `v0.1.0-slice.2` was published on

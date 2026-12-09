@@ -56,8 +56,8 @@ cannot, the session stays on Tor: slower, but it connects. Linux and Windows.
 - **Optional install and start at sign-in**, and a command line that hosts, connects (without a
   picture) and sets Tornect up.
 - **No telemetry.** Every pairing and session is written to a log on your own computer only.
-- **A log file for bug reports** (since `v0.1.0-slice.3`): the window, `tornect host`
-  and `tornect connect` keep one a day for 7 days beside the session log, with names, IDs, keys
+- **A log file for bug reports** (since `v0.1.0-slice.3`): the window, `tornect host`,
+  `tornect connect` and `tornect open-link` keep one a day for 7 days beside the session log, with names, IDs, keys
   and addresses redacted in its fields; `--no-log-file` keeps none.
 
 ## Quick start
